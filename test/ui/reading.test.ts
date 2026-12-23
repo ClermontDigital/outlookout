@@ -55,7 +55,7 @@ test('F6 goes round every area, and Shift+F6 goes back the same way', async () =
   await page.keyboard.press(`${MOD}+4`); await page.locator('.task-list').waitFor();
   const areas = new Set<string>(); for (let i = 0; i < 8; i++) { await page.keyboard.press('F6'); areas.add(await page.evaluate(() => document.activeElement!.closest('[data-pane]')?.getAttribute('aria-label') ?? '')); }
   assert.ok(areas.has('Task lists') && areas.has('Tasks') && areas.has('Apps'), [...areas].join());
-  await page.evaluate(() => (document.activeElement as HTMLElement).blur()); await page.keyboard.press(`${MOD}+1`); await until('Mail', async () => page.locator('.mw-list-scroll').isVisible());
+  await page.locator('.task-list input').first().focus(); await page.keyboard.press(`${MOD}+1`); await until('Mail, also from a text field', async () => page.locator('.mw-list-scroll').isVisible());
 });
 
 test('the space bar reads on: down the message, then to the next one, and back again', async () => {

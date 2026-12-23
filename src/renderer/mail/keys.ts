@@ -98,12 +98,12 @@ export function cyclePane(d: 1 | -1) {
 /** Put the keyboard in the message list, unless it is already somewhere useful. */
 export function focusList() { if (document.activeElement === document.body && !document.querySelector('dialog[open]')) document.querySelector<HTMLElement>('.mw-list-scroll')?.focus({ preventScroll: true }); }
 
-/** Listen for keys pressed in this window, wherever the focus is. While someone is typing, only the function keys. */
+/** Listen for keys pressed in this window, wherever the focus is. While someone is typing, only those that never belong to a text field. */
 export function useKeys(handle: (p: Press) => boolean) {
   useEffect(() => {
     const busy = () => !!document.querySelector('dialog[open]');
     const down = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || busy() || (isTyping(e.target) && !/^F\d+$/.test(e.key))) return;
+      if (e.defaultPrevented || busy() || (isTyping(e.target) && !/^F\d+$/.test(e.key) && !(mod(e) && !e.altKey && /^[1-4]$/.test(e.key)))) return;
       // On a button or a folder the space bar means that button or folder.
       if (e.key === ' ' && e.target !== document.body && !(e.target as Element).matches('.mw-reading')) return;
       if (handle(press(e))) e.preventDefault();
