@@ -1,5 +1,8 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import type { ElectronApplication, Page } from 'playwright-core';
 import type { Draft, Folder, MessageRow } from '../../src/shared/types.ts';
 import { launch } from './app.ts';
@@ -263,6 +266,36 @@ test('nothing jumps or gets in the way while people and files are added', async 
   await w.getByRole('button', { name: 'Remove plan.txt' }).click(); await w.getByText('plan.txt').waitFor({ state: 'detached' });
   assert.equal(await top(line), y);
   await call(main, 'compose.discard', id); await w.close({ runBeforeUnload: false });
+});
+
+test('a reply that goes somewhere other than the sender says so, and shows the real address', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'lookout-eml-')), mail = (n: string, heads: string[]) => { const f = path.join(dir, `${n}.eml`); writeFileSync(f, [...heads, `Subject: Reply test ${n}`, `Message-ID: <${n}@reply.example>`, 'Date: Tue, 22 Dec 2026 10:00:00 +1000', '', 'Hello'].join('\r\n')); return f; };
+  await call(main, 'import.start', 'eml', [
+    mail('trick', ['From: "PayPal" <service@paypal.com>', 'To: you@harrowfinch.example', 'Reply-To: "\u202Eservice@paypal.com" <drop@evil.example>']),
+    mail('list', ['From: Ann <ann@example.com>', 'To: gardeners@lists.example', 'List-Id: <gardeners.lists.example>', 'Reply-To: Gardeners <gardeners@lists.example>']),
+    mail('plain', ['From: Ann <ann@example.com>', 'To: you@harrowfinch.example', 'Reply-To: Ann at work <Ann@example.com>']),
+  ]);
+  const find = async (n: string) => { for (const f of await call<Folder[]>(main, 'folders.list')) if (f.name === 'Imported messages') return (await inFolder(f.id)).find(m => m.subject === `Reply test ${n}`); };
+  const reply = async (n: string) => { await until(`${n} to arrive`, () => find(n), 15_000); return open({ mode: 'reply', sourceId: (await find(n))!.id }); };
+  const said = (w: Page) => w.locator('.cw-notice').allInnerTexts(), shut = async (w: Page, id: number) => { await call(main, 'compose.discard', id); await w.close({ runBeforeUnload: false }); };
+
+  const a = await reply('trick');
+  assert.deepEqual(await a.w.locator('.cw-token > span').allInnerTexts(), ['service@paypal.com', '<drop@evil.example>']);
+  assert.deepEqual(await said(a.w), ['Replies to this message go to drop@evil.example, not to the sender.']);
+  assert.equal(await a.w.locator('.cw-notice.bad').count(), 0);
+  await a.w.getByRole('combobox', { name: 'To', exact: true }).fill('service@paypal.com;'); await a.w.keyboard.press(`${MOD}+s`);
+  await a.w.getByRole('combobox', { name: 'To', exact: true }).press('Enter');
+  assert.deepEqual(await said(a.w), ['Replies to this message go to drop@evil.example, as well as to the sender.']);
+  await a.w.getByRole('button', { name: /drop@evil/ }).focus(); await a.w.keyboard.press('Delete');
+  assert.deepEqual(await said(a.w), []);
+  await shut(a.w, a.id);
+
+  const b = await reply('list');
+  assert.deepEqual(await said(b.w), ['Replies to this message go to gardeners@lists.example, not to the sender.']);
+  assert.equal(await b.w.locator('.cw-token').innerText(), 'Gardeners');
+  await shut(b.w, b.id);
+  const c = await reply('plain'); assert.deepEqual(await said(c.w), []); await shut(c.w, c.id);
+  rmSync(dir, { recursive: true, force: true });
 });
 
 /** Answer some calls ourselves, for things the sample mailbox can't do. Returns a function that puts it back. */

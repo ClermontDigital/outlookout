@@ -29,7 +29,7 @@ export class Composer {
     const sigId = src ? s.signatureReply : s.signatureNew, sig = s.signatures.find(x => x.id === sigId)?.html;
     d.html = `${d.html || '<p><br></p>'}${sig ? `<div id="lookout-signature">${sig}</div>` : ''}`;
     if (src) {
-      const { p } = src, mine = this.mine(), not = (a: Address) => !mine.has(a.address.toLowerCase());
+      const p = tidy(src.p), mine = this.mine(), not = (a: Address) => !mine.has(a.address.toLowerCase());
       if (input.mode === 'forward') d.subject = `FW: ${strip(p.subject)}`;
       else {
         d.subject = `RE: ${strip(p.subject)}`;
@@ -187,6 +187,11 @@ export class Composer {
   }
 }
 
+/** Names without the marks that make text run backwards, which can dress one address up as another; and no reply address without an address. */
+function tidy(p: Parsed): Parsed {
+  const one = (a: Address) => ({ name: a.name.replace(/[\u202A-\u202E\u2066-\u2069]/g, '').trim(), address: a.address });
+  return { ...p, from: one(p.from), to: p.to.map(one), cc: p.cc.map(one), replyTo: p.replyTo.map(one).filter(a => a.address) };
+}
 const strip = (s: string) => s.replace(/^\s*((re|fw|fwd|aw|wg|sv|vs|tr|rv)\s*(\[\d+\])?:\s*)+/i, '');
 function quoteHead(p: Parsed) {
   const who = (a: Address[]) => a.map(x => x.name && x.name !== x.address ? `${esc(x.name)} &lt;${esc(x.address)}&gt;` : esc(x.address)).join('; ');

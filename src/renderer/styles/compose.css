@@ -8,7 +8,7 @@
 .cw-status { display: flex; flex: none; justify-content: space-between; gap: 12px; height: 24px; padding: 0 14px; align-items: center; font-size: 12px; color: var(--text); } .cw-status span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cw-failed { display: grid; place-content: center; justify-items: center; gap: 12px; flex: 1; padding: 24px; text-align: center; }
 
-.cw-notice { display: flex; flex: none; align-items: center; gap: 8px; padding: 6px 12px; background: var(--info-bg); color: var(--text); border-bottom: 1px solid var(--info-border); } .cw-notice > span { flex: 1; } .cw-notice > svg { flex: none; } .cw-notice.bad > svg { color: var(--danger); }
+.cw-notice { display: flex; flex: none; align-items: center; gap: 8px; padding: 6px 12px; background: var(--info-bg); color: var(--text); border-bottom: 1px solid var(--info-border); } .cw-notice > span { flex: 1; min-width: 0; overflow-wrap: anywhere; } .cw-notice > svg { flex: none; } .cw-notice.bad > svg { color: var(--danger); }
 
 /* Send and the address lines */
 .cw-head { display: flex; flex: none; gap: 10px; max-height: 45%; padding: 10px 14px 4px 12px; overflow: auto; }
@@ -22,6 +22,8 @@
 .cw-tokens { position: relative; display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 3px; min-width: 0; min-height: 29px; padding: 2px 4px; border-bottom: 1px solid var(--border); cursor: text; } .cw-tokens:focus-within { box-shadow: inset 0 -1px var(--accent); border-color: var(--accent); } .cw-tokens.over { background: var(--selected); }
 .cw-tokens .bare, .cw-tokens .bare:focus { flex: 1 1 110px; min-height: 24px; padding: 1px 2px; border: 0; outline: 0; }
 .cw-token { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; height: 24px; padding: 0 2px 0 8px; border: 1px solid var(--border); border-radius: calc(var(--radius) * 3); background: var(--pane-bg); cursor: default; } .cw-token > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* An address is never cut short: the end of it says whose it is. */
+.cw-token:has(> .real) { height: auto; min-height: 24px; } .cw-token > .real { overflow: visible; white-space: normal; overflow-wrap: anywhere; } .cw-token > span + .real { flex: 0 1 auto; color: var(--text2); } .cw-token > span:has(+ .real) { flex: 0 1000 auto; }
 .cw-token:hover { background: var(--hover); } .cw-token:focus { background: var(--selected); border-color: var(--accent); outline-offset: 0; }
 .cw-token.bad { color: var(--danger); border-color: var(--danger); } .cw-token > button { display: grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: none; } .cw-token > button:hover { background: color-mix(in srgb, currentColor 14%, transparent); }
 .cw-suggest { position: fixed; z-index: 50; min-width: 300px; max-width: 460px; margin: 0; padding: 4px; list-style: none; background: var(--ribbon-bg); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: 0 8px 24px rgb(0 0 0 / .22); position-anchor: --who; top: anchor(bottom); left: anchor(left); position-try-fallbacks: flip-block; }

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { Address, Draft, Importance } from '../../shared/types.ts';
+import type { Address, Draft, Importance, MessageDetail } from '../../shared/types.ts';
 import { call, isMac, isWindows, mod, on, shortcut } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { attempt, boot, openDialog, toast, useStore } from '../lib/store.ts';
@@ -12,7 +12,7 @@ import { ask } from '../dialogs/ask.tsx';
 import { DialogHost } from '../dialogs/DialogHost.tsx';
 import { announceSend } from '../dialogs/outbox.ts';
 import { Toasts } from '../dialogs/Toasts.tsx';
-import { display, isValid, token, type Token } from './addresses.ts';
+import { display, isValid, readable, same, token, type Token } from './addresses.ts';
 import { EmojiPicker, LinkDialog, TablePicker } from './insert.tsx';
 import { listed, Pictures, serialise } from './pictures.ts';
 import { addresses, RecipientField, type FieldHandle, type FieldName } from './RecipientField.tsx';
@@ -25,17 +25,24 @@ const FORGOT = /\b(attach(ed|ing|ment|ments)|enclosed)\b/i;
 
 export default function ComposeWindow({ id }: { id: number }) {
   const ready = useStore(s => s.ready);
-  const [draft, setDraft] = useState<Draft | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null), [source, setSource] = useState<MessageDetail | null>(null);
   const [failed, setFailed] = useState('');
-  useEffect(() => { Promise.all([boot(), call('compose.load', id)]).then(([, d]) => setDraft(d), e => setFailed((e as Error).message)); }, [id]);
+  useEffect(() => {
+    const load = async () => {
+      const d = await call('compose.load', id);
+      if (d.sourceId !== null && (d.mode === 'reply' || d.mode === 'replyAll')) setSource(await call('messages.get', d.sourceId).catch(() => null));
+      return d;
+    };
+    Promise.all([boot(), load()]).then(([, d]) => setDraft(d), e => setFailed((e as Error).message));
+  }, [id]);
   if (failed) return <div className="cw"><header className="cw-title"><span>Message</span></header><div className="cw-failed"><Icon name="error_circle" size={32} /><p>{failed}</p><Button onClick={() => window.close()}>Close</Button></div></div>;
-  return ready && draft ? <Compose draft={draft} /> : null;
+  return ready && draft ? <Compose draft={draft} source={source} /> : null;
 }
 
 interface Fields { accountId: string; to: Token[]; cc: Token[]; bcc: Token[]; subject: string; importance: Importance; readReceipt: boolean }
 type Panel = { kind: 'table' | 'emoji'; at: DOMRect } | { kind: 'link'; text: string; href: string } | null;
 
-function Compose({ draft }: { draft: Draft }) {
+function Compose({ draft, source }: { draft: Draft; source: MessageDetail | null }) {
   const id = draft.id;
   const settings = useStore(s => s.settings), accounts = useStore(s => s.accounts);
   const [f, setFields] = useState<Fields>(() => ({ accountId: draft.accountId, to: draft.to.map(token), cc: draft.cc.map(token), bcc: draft.bcc.map(token), subject: draft.subject, importance: draft.importance, readReceipt: draft.readReceipt }));
@@ -261,6 +268,9 @@ function Compose({ draft }: { draft: Draft }) {
     ]);
   };
   const row = listed(files, pictures), total = files.reduce((n, a) => n + a.size, 0);
+  // A message can ask for its replies to go somewhere else. Usual for lists and shops, and also how people get tricked, so say where.
+  const everyone = [...f.to, ...f.cc, ...f.bcc], isSender = (a: Address) => same(a, { name: '', address: source!.fromAddr });
+  const elsewhere = source ? everyone.filter(a => !isSender(a) && source.replyTo.some(r => same(r, a))).map(a => readable(a.address)) : [];
   const account = accounts.find(a => a.id === f.accountId);
   const field = (name: FieldName, next: () => void) => <RecipientField ref={fields[name]} name={name} tokens={f[name]} onChange={t => update({ [name]: t })} onMove={move} onPick={() => choose(name)} onNext={next} />;
   const hasFiles = (e: React.DragEvent) => e.dataTransfer.types.includes('Files');
@@ -282,6 +292,7 @@ function Compose({ draft }: { draft: Draft }) {
           <div className="cw-row"><label className="cw-label flat" htmlFor="subject">Subject</label><input ref={subject} id="subject" className="bare subject" value={f.subject} spellCheck onChange={e => update({ subject: e.target.value })} onKeyDown={e => { if (e.key === 'Enter' && !mod(e)) { e.preventDefault(); text.current.restore(); } }} /></div>
         </div>
       </div>
+      {elsewhere.length > 0 && <div className="cw-notice" role="status"><Icon name="info" size={16} /><span>Replies to this message go to {elsewhere.slice(0, 3).join(', ')}{elsewhere.length > 3 ? ` and ${elsewhere.length - 3} more` : ''}, {everyone.some(isSender) ? 'as well as' : 'not'} to the sender.</span></div>}
       {notice && <div className="cw-notice bad" role="alert"><Icon name="error_circle" size={16} /><span>{notice}</span><button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setNotice('')}><Icon name="dismiss" size={14} /></button></div>}
       {total > WARN && <div className="cw-notice" role="status"><Icon name="warning" size={16} /><span>The attachments add up to {bytes(total)}. Many mail systems refuse messages over 20–25 MB, so it may come back.</span></div>}
       {(row.length > 0 || adding > 0) && <ul className="cw-files" aria-label="Attachments">

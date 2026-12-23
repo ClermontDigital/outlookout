@@ -3,7 +3,7 @@ import type { Address } from '../../shared/types.ts';
 import { call } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { Avatar, openMenu } from '../lib/ui.tsx';
-import { display, isValid, parseList, plain, same, token, type Token } from './addresses.ts';
+import { display, isValid, misleads, parseList, plain, readable, same, token, type Token } from './addresses.ts';
 
 export type FieldName = 'to' | 'cc' | 'bcc';
 export const FIELD_LABELS: Record<FieldName, string> = { to: 'To', cc: 'Cc', bcc: 'Bcc' };
@@ -87,13 +87,13 @@ export const RecipientField = forwardRef<FieldHandle, Props>(function RecipientF
         onMove(dragged, name, chip ? Number(chip.dataset.key) : undefined); dragged = null;
       }}>
       {tokens.map((t, i) => {
-        const ok = isValid(t.address);
+        const ok = isValid(t.address), name = t.name !== t.address && t.name;
         return <span key={t.key} data-key={t.key} className={`cw-token${ok ? '' : ' bad'}${there.has(t.key) ? ' there' : ''}`} tabIndex={-1} role="button" draggable
           aria-label={`${display(t)}${ok ? '' : ', not a complete email address'}. Press Enter to edit, Delete to remove.`}
           title={ok ? display(t) : `“${t.address}” isn’t a complete email address. Double-click to fix it.`}
           onDragStart={e => { dragged = t.key; e.dataTransfer.setData('text/plain', display(t)); e.dataTransfer.effectAllowed = 'move'; }} onDragEnd={() => { dragged = null; }}
           onKeyDown={e => chipKey(e, t, i)} onDoubleClick={() => edit(t)} onContextMenu={e => { e.preventDefault(); e.stopPropagation(); menu(t, { x: e.clientX, y: e.clientY }); }}>
-          {!ok && <Icon name="error_circle" size={14} />}<span>{t.name || t.address}</span>
+          {!ok && <Icon name="error_circle" size={14} />}{name && <span>{name}</span>}{(!name || misleads(t)) && <span className="real">{name ? `<${readable(t.address)}>` : readable(t.address)}</span>}
           <button type="button" tabIndex={-1} aria-hidden="true" onClick={() => remove(t)}><Icon name="dismiss" size={12} /></button>
         </span>;
       })}
@@ -103,7 +103,7 @@ export const RecipientField = forwardRef<FieldHandle, Props>(function RecipientF
       {/* Only a mouse that really moves chooses: the list may open under one that is resting. */}
       {open && <ul id={`${id}list`} className="cw-suggest" role="listbox" aria-label="Suggestions">
         {found.map((a, i) => <li key={a.address} id={`${id}${i}`} role="option" aria-selected={i === active} onPointerMove={e => { if (e.movementX || e.movementY) setActive(i); }} onPointerDown={e => { e.preventDefault(); accept(a); }}>
-          <Avatar name={a.name} address={a.address} size={28} /><span><b>{a.name || a.address}</b>{a.name && <small>{a.address}</small>}</span></li>)}
+          <Avatar name={a.name} address={a.address} size={28} /><span><b>{readable(a.name) || a.address}</b>{a.name && <small>{a.address}</small>}</span></li>)}
       </ul>}
     </div>
   </div>;

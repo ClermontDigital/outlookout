@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Address, Contact } from '../../shared/types.ts';
-import { display, parseList, same } from '../compose/addresses.ts';
+import { display, parseList, readable, same } from '../compose/addresses.ts';
 import { FIELD_LABELS, type FieldName } from '../compose/RecipientField.tsx';
 import { call, mod } from '../lib/api.ts';
 import { Avatar, Button } from '../lib/ui.tsx';
@@ -21,7 +21,7 @@ export function AddressBook({ field = 'to', to = [], cc = [], bcc = [], onDone, 
     let live = true;
     const t = setTimeout(() => void call('contacts.list', q.trim() || undefined).then((cs: Contact[]) => {
       if (!live) return;
-      const all = cs.flatMap(c => c.emails.filter(Boolean).map(address => ({ name: c.name, address, company: c.company })));
+      const all = cs.flatMap(c => c.emails.filter(Boolean).map(address => ({ name: readable(c.name), address, company: c.company })));
       setTotal(all.length); setRows(all.slice(0, LIMIT)); setCursor(0); anchor.current = 0;
     }, e => { if (live) { setRows([]); setError((e as Error).message); } }), q ? 80 : 0);
     return () => { live = false; clearTimeout(t); };
