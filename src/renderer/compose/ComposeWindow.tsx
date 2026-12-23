@@ -192,10 +192,14 @@ function Compose({ draft, source }: { draft: Draft; source: MessageDetail | null
       return;
     }
     if (!people.length) { setNotice('Add at least one person to To, Cc or Bcc, then send again.'); fields.to.current?.focus(); return; }
-    const sure = async (title: string, body: string, yes: string) => await ask({ title, text: body, buttons: [{ id: 'no', label: 'Don’t send' }, { id: 'yes', label: yes, primary: true }] }) === 'yes';
+    // Not sending is what Enter does: it can be put right, and mail that has gone can't.
+    const no = { id: 'no', label: 'Don’t send', primary: true } as const, sure = async (title: string, body: string, yes: string) => await ask({ title, text: body, buttons: [{ id: 'yes', label: yes }, no] }) === 'yes';
     if (!v.subject.trim() && !await sure('Send without a subject?', 'This message has no subject, so it’s harder for people to find and more likely to be treated as junk.', 'Send anyway')) { subject.current?.focus(); return; }
-    if (FORGOT.test(`${v.subject && draft.mode === 'new' ? v.subject : ''}\n${text.current.ownText()}`) && !listed(filesNow.current, pictures).length && !text.current.hasOwnPictures()
-      && !await sure('Did you forget an attachment?', 'Your message mentions an attachment, but nothing is attached.', 'Send without it')) return;
+    if (FORGOT.test(`${v.subject && draft.mode === 'new' ? v.subject : ''}\n${text.current.ownText()}`) && !listed(filesNow.current, pictures).length && !text.current.hasOwnPictures()) {
+      const a = await ask({ title: 'Did you forget an attachment?', text: 'Your message mentions an attachment, but nothing is attached.', buttons: [{ id: 'yes', label: 'Send without it' }, { id: 'attach', label: 'Attach a file…' }, no] });
+      if (a === 'attach') void pick('attach');
+      if (a !== 'yes') return;
+    }
     if (draft.mode === 'replyAll' && people.length > 25 && !await sure(`Reply to all ${people.length} people?`, 'Everyone on this list will get your reply.', 'Send to everyone')) return;
     setSending(true);
     try {

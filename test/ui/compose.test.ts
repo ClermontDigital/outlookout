@@ -192,13 +192,25 @@ test('a pasted picture is stored as an attachment, shown again on reopening, and
   await call(main, 'compose.discard', id); await again.close({ runBeforeUnload: false });
 });
 
+/** What the next file dialog answers, in place of a person choosing something in it. */
+const choose = (...filePaths: string[]) => app.evaluate(({ dialog }, filePaths) => { const real = dialog.showOpenDialog; Object.assign(dialog, { showOpenDialog: async () => { Object.assign(dialog, { showOpenDialog: real }); return { canceled: false, filePaths }; } }); }, filePaths);
+
 test('files dropped on the window are attached; a promised attachment is asked about', async () => {
   const { w, id } = await open({ mode: 'new', to: [{ name: 'Ana', address: 'ana@example.com' }] });
   await w.getByRole('textbox', { name: 'Subject' }).fill('Plans');
   await text(w).click(); await text(w).pressSequentially('The plan is attached.');
   await w.keyboard.press(`${MOD}+Enter`);
-  await w.getByRole('heading', { name: 'Did you forget an attachment?' }).waitFor();
-  await w.getByRole('button', { name: 'Don’t send' }).click();
+  const forgot = w.getByRole('heading', { name: 'Did you forget an attachment?' }); await forgot.waitFor();
+  // Enter is what a hurried person presses, so it must not send.
+  assert.equal(await w.evaluate(() => document.activeElement?.textContent), 'Don’t send');
+  await w.keyboard.press('Enter'); await forgot.waitFor({ state: 'detached' });
+  // The file can be attached from there, and the message waits to be looked over.
+  const dir = mkdtempSync(path.join(tmpdir(), 'lookout-attach-')), file = path.join(dir, 'chosen.txt'); writeFileSync(file, 'the plan');
+  await choose(file); await w.keyboard.press(`${MOD}+Enter`); await w.getByRole('button', { name: 'Attach a file…' }).click();
+  await w.locator('.cw-files').getByText('chosen.txt').waitFor(); await forgot.waitFor({ state: 'detached' });
+  assert.equal((await call<MessageRow>(main, 'messages.get', id)).isDraft, true, 'it is still being written');
+  await w.getByRole('button', { name: 'Remove chosen.txt' }).click(); await until('it to go', async () => !(await call<Draft>(main, 'compose.load', id)).attachments.length);
+  rmSync(dir, { recursive: true, force: true });
   await w.locator('.cw-head').evaluate(el => { const d = new DataTransfer(); d.items.add(new File(['hello'], 'plan.txt', { type: 'text/plain' })); el.dispatchEvent(new DragEvent('drop', { dataTransfer: d, bubbles: true, cancelable: true })); });
   await w.locator('.cw-files').getByText('plan.txt').waitFor();
   assert.deepEqual((await call<Draft>(main, 'compose.load', id)).attachments.map(a => [a.name, a.size]), [['plan.txt', 5]]);
@@ -278,7 +290,7 @@ test('a reply that goes somewhere other than the sender says so, and shows the r
     mail('plain', ['From: Ann <ann@example.com>', 'To: you@harrowfinch.example', 'Reply-To: Ann at work <Ann@example.com>']),
   ];
   // Only files picked in a dialog are read, so pick them. The stand-in puts the real dialog back as it is used.
-  await app.evaluate(({ dialog }, filePaths) => { const real = dialog.showOpenDialog; Object.assign(dialog, { showOpenDialog: async () => { Object.assign(dialog, { showOpenDialog: real }); return { canceled: false, filePaths }; } }); }, files);
+  await choose(...files);
   await call(main, 'host.pickFiles', 'eml'); await call(main, 'import.start', 'eml', files);
   const find = async (n: string) => { for (const f of await call<Folder[]>(main, 'folders.list')) if (f.name === 'Imported messages') return (await inFolder(f.id)).find(m => m.subject === `Reply test ${n}`); };
   const reply = async (n: string) => { await until(`${n} to arrive`, () => find(n), 15_000); return open({ mode: 'reply', sourceId: (await find(n))!.id }); };
