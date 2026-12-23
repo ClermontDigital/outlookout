@@ -88,8 +88,8 @@ function savedBounds(): { width: number; height: number; x?: number; y?: number;
 
 /** The theme's colours from last time. A window is on screen before its settings arrive, and in a dark theme a light one would flash. */
 const lookFile = path.join(base, 'look.json'), isColor = (c: unknown): c is string => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c);
-let look = { bg: '#0F6CBD', fg: '#FFFFFF', page: '#F0F0F0' }, lookTimer: NodeJS.Timeout | undefined;
-try { const was = JSON.parse(readFileSync(lookFile, 'utf8')); if ([was.bg, was.fg, was.page].every(isColor)) look = { bg: was.bg, fg: was.fg, page: was.page }; } catch { /* the first start */ }
+let look = { bg: '#0F6CBD', fg: '#FFFFFF', page: '#F0F0F0' }, lookTimer: NodeJS.Timeout | undefined, kept = false;
+try { const was = JSON.parse(readFileSync(lookFile, 'utf8')); if ([was.bg, was.fg, was.page].every(isColor)) { look = { bg: was.bg, fg: was.fg, page: was.page }; kept = true; } } catch { /* the first start */ }
 const saveLook = () => { if (!lookTimer) return; clearTimeout(lookTimer); lookTimer = undefined; try { writeFileSync(lookFile, JSON.stringify(look)); } catch { /* cosmetic only */ } };
 app.on('will-quit', saveLook);
 
@@ -274,8 +274,8 @@ const host: Handlers<HostApi> = {
   },
   'host.showDataFolder': () => { void shell.openPath(dataDir); },
   'host.setTitleColors': (bg, fg, page) => {
-    if (![bg, fg, page].every(isColor) || (look.bg === bg && look.fg === fg && look.page === page)) return;
-    look = { bg, fg, page }; clearTimeout(lookTimer); lookTimer = setTimeout(saveLook, 500); // not at every step of a colour being dragged
+    if (![bg, fg, page].every(isColor) || (kept && look.bg === bg && look.fg === fg && look.page === page)) return;
+    look = { bg, fg, page }; kept = true; clearTimeout(lookTimer); lookTimer = setTimeout(saveLook, 500); // not at every step of a colour being dragged
     for (const w of BrowserWindow.getAllWindows()) w.setBackgroundColor(page);
     if (!mac) for (const w of BrowserWindow.getAllWindows()) try { w.setTitleBarOverlay({ color: bg, symbolColor: fg, height: 40 }); } catch { /* window without an overlay */ }
   },
