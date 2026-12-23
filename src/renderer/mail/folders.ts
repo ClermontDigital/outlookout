@@ -18,6 +18,12 @@ export const isMailbox = (a: Account) => a.kind !== 'local' || !!a.email;
 
 export const folderById = (id: number | 'inboxes' | null) => get().folders.find(f => f.id === id);
 export const byRole = (accountId: string, role: FolderRole) => get().folders.find(f => f.accountId === accountId && f.role === role);
+/** A folder and everything below it. */
+export function below(id: number): Folder[] { const all = new Set([id]); for (const x of all) for (const f of get().folders) if (f.parentId === x) all.add(f.id); return get().folders.filter(f => all.has(f.id)); }
+/** Whether a folder is Deleted Items or somewhere below it, so that whatever is deleted from it is gone for good. */
+export function inTrash(id: number | 'inboxes' | null | undefined): boolean { let f = folderById(id ?? null); for (let n = 0; f && n < 50; n++) { if (f.role === 'trash') return true; f = folderById(f.parentId); } return false; }
+/** A folder somebody has deleted, whether or not it is still in Deleted Items. */
+export const isDeleted = (id: number) => { const f = folderById(id); return !f || f.role !== 'trash' && inTrash(id); };
 export interface Node { folder: Folder; children: Node[] }
 export function tree(folders: Folder[], accountId: string): Node[] {
   const kids = new Map<number | null, Folder[]>();
@@ -31,7 +37,7 @@ export const flat = (nodes: Node[], depth = 0): { folder: Folder; depth: number 
 export const noteRecent = (id: number) => remember('recent-folders', [id, ...recall<number[]>('recent-folders', []).filter(x => x !== id)].slice(0, 6));
 /** Folder choices for the Move menu: recent ones, the account's own folders, then the full picker. */
 export function moveItems(accountId: string | undefined, from: number | undefined, pick: (id: number) => void, title = 'Move to folder', ok = 'Move'): MenuItem[] {
-  const usable = (f: Folder) => f.id !== from && f.role !== 'outbox' && f.role !== 'drafts';
+  const usable = (f: Folder) => f.id !== from && f.role !== 'outbox' && f.role !== 'drafts' && !isDeleted(f.id);
   const recent = recall<number[]>('recent-folders', []).map(folderById).filter((f): f is Folder => !!f && usable(f) && f.accountId === accountId).slice(0, 5);
   const seen = new Set(recent.map(f => f.id));
   const mine = accountId ? tree(get().folders, accountId).map(n => n.folder).filter(f => usable(f) && !seen.has(f.id)).slice(0, 14) : [];

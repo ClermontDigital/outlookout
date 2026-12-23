@@ -20,18 +20,18 @@ export function flatten(folders: Folder[], accountId: string): Node[] {
 }
 
 /** Searchable list of folders. Arrow keys work from the search box. */
-export function FolderPicker({ value, onChange, onChoose, accountId, exclude = [] }: { value: number | null; onChange: (id: number) => void; onChoose?: () => void; accountId?: string; exclude?: number[] }) {
+export function FolderPicker({ value, onChange, onChoose, accountId, exclude = [], top }: { value: number | null; onChange: (id: number) => void; onChoose?: () => void; accountId?: string; exclude?: number[]; /** A first choice with the number 0, for no folder at all. */ top?: string }) {
   const folders = useStore(s => s.folders), accounts = useStore(s => s.accounts);
   const [q, setQ] = useState('');
   const list = useRef<HTMLUListElement>(null);
-  const groups = useMemo(() => accounts.filter(a => !accountId || a.id === accountId).map(a => ({ account: a, nodes: flatten(folders, a.id).filter(n => n.folder.role !== 'outbox' && (!q || n.path.toLowerCase().includes(q.toLowerCase()))) })).filter(g => g.nodes.length), [folders, accounts, accountId, q]);
+  const groups = useMemo(() => accounts.filter(a => !accountId || a.id === accountId).map(a => ({ account: a, nodes: [...(top ? [{ folder: { id: 0, accountId: a.id, parentId: null, name: top, role: null, total: 0, unread: 0, favorite: false, position: 0 }, depth: 0, path: top }] : []), ...flatten(folders, a.id)].filter(n => n.folder.role !== 'outbox' && (!q || n.path.toLowerCase().includes(q.toLowerCase()))) })).filter(g => g.nodes.length), [folders, accounts, accountId, q, top]);
   const all = groups.flatMap(g => g.nodes).filter(n => !exclude.includes(n.folder.id));
   const step = (d: number) => { const i = all.findIndex(n => n.folder.id === value), n = all[Math.max(0, Math.min(all.length - 1, i < 0 ? 0 : i + d))]; if (n) { onChange(n.folder.id); list.current?.querySelector(`[data-id="${n.folder.id}"]`)?.scrollIntoView({ block: 'nearest' }); } };
   return <div className="picker" onKeyDown={e => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); step(e.key === 'ArrowDown' ? 1 : -1); }
     else if (e.key === 'Enter' && value !== null) { e.preventDefault(); onChoose?.(); }
   }}>
-    <input type="search" autoFocus placeholder="Search folders" aria-label="Search folders" value={q} role="combobox" aria-expanded="true" aria-controls="folder-list" aria-activedescendant={value ? `pick-${value}` : undefined}
+    <input type="search" autoFocus placeholder="Search folders" aria-label="Search folders" value={q} role="combobox" aria-expanded="true" aria-controls="folder-list" aria-activedescendant={value !== null ? `pick-${value}` : undefined}
       onChange={e => { setQ(e.target.value); const s = e.target.value.toLowerCase(), hit = accounts.flatMap(a => flatten(folders, a.id)).find(n => (!accountId || n.folder.accountId === accountId) && n.folder.role !== 'outbox' && !exclude.includes(n.folder.id) && n.folder.name.toLowerCase().includes(s)); if (s && hit) onChange(hit.folder.id); }} />
     <ul ref={list} id="folder-list" role="listbox" aria-label="Folders" className="pick-list">
       {groups.map(g => <li key={g.account.id} role="presentation">

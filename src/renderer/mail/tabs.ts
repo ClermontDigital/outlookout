@@ -1,11 +1,11 @@
 import { useMemo } from 'react';
-import type { MessageFilter, Settings } from '../../shared/types.ts';
+import type { Folder, MessageFilter, Settings } from '../../shared/types.ts';
 import { SKINS, THEMES } from '../../shared/themes.ts';
 import { call, command, shortcut } from '../lib/api.ts';
 import { attempt, get, openDialog, saveSettings, set, toast, useStore } from '../lib/store.ts';
 import type { MenuItem } from '../lib/ui.tsx';
 import * as act from './actions.ts';
-import { folderById, isMailbox } from './folders.ts';
+import { below, folderById, inTrash, isMailbox } from './folders.ts';
 import { plural } from './format.ts';
 import { setQuery, useMailList } from './list.ts';
 import type { RibbonGroup, RibbonItem, RibbonTab } from './ribbon-types.ts';
@@ -69,9 +69,10 @@ export function useMailTabs(): RibbonTab[] {
       { id: 'folder', label: 'Folder', groups: [
         { label: 'New', items: [{ id: 'new-folder', label: 'New Folder', icon: 'folder_add', size, tone: 'orange', disabled: !accounts.length, run: () => newFolder(f?.accountId, f?.id ?? null) }] },
         { label: 'Actions', items: [{ id: 'rename-folder', label: 'Rename Folder', icon: 'edit', size, disabled: !f || !!f.role, run: () => renameFolder(f!.id) },
+          { id: 'move-folder', label: 'Move Folder', icon: 'folder_arrow_right', size, tone: 'blue', disabled: !f || !!f.role, run: () => moveFolder(f!.id) },
           { id: 'delete-folder', label: 'Delete Folder', icon: 'delete', size, disabled: !f || !!f.role, run: () => void deleteFolder(f!.id) }] },
         { label: 'Clean Up', items: [{ id: 'mark-all', label: 'Mark All as Read', icon: 'mail_all_read', size, tone: 'blue', disabled: !f?.unread, run: () => markAllRead(f!.id) },
-          { id: 'empty', label: 'Empty Folder', icon: 'broom', size, disabled: !f?.total, run: () => void emptyFolder(f!.id) }] },
+          { id: 'empty', label: 'Empty Folder', icon: 'broom', size, disabled: !f || !canEmpty(f), run: () => void emptyFolder(f!.id) }] },
         { label: 'Favorites', items: [{ id: 'favorite', label: f?.favorite ? 'Remove from Favorites' : 'Add to Favorites', icon: f?.favorite ? 'star_off' : 'star', size, tone: 'orange', disabled: !f, run: () => void attempt(call('folders.favorite', f!.id, !f!.favorite)) }] }] },
       { id: 'view', label: 'View', groups: [
         { label: 'Layout', items: [pane, { id: 'folder-pane', label: 'Folder Pane', icon: 'panel_left', size, tone: 'blue', active: settings.folderPaneOpen, run: () => void saveSettings({ folderPaneOpen: !get().settings.folderPaneOpen }) },
@@ -95,15 +96,34 @@ export function newFolder(accountId: string | undefined, parentId: number | null
   setUi({ naming: { kind: 'new', accountId: a, parentId } });
 }
 export function renameFolder(id: number) { if (!get().settings.folderPaneOpen) void saveSettings({ folderPaneOpen: true }); setUi({ naming: { kind: 'rename', id } }); }
+/** "2 subfolders and 86 messages", as far as there are any. */
+const contents = (all: Folder[], what = 'subfolder') => { const f = all.length - 1, m = all.reduce((n, x) => n + x.total, 0); return [f && plural(f, what), m && plural(m, 'message')].filter(Boolean).join(' and '); };
 export async function deleteFolder(id: number) {
   const f = folderById(id); if (!f || f.role) return;
-  if (!await call('host.confirm', { message: `Delete the folder "${f.name}"?`, detail: f.total ? `${plural(f.total, 'message')} in it will be deleted too.` : undefined, ok: 'Delete folder', danger: true })) return;
+  const all = below(id), ids = new Set(all.map(x => x.id)), inside = contents(all), gone = inTrash(id), flat = get().folders.some(x => x.accountId === f.accountId && x.role === 'trash' && x.flat);
+  const rules = gone ? [] : (await call('rules.list').catch(() => [])).filter(r => r.enabled && r.actions.moveTo && ids.has(r.actions.moveTo));
+  const detail = gone ? inside ? `The folder and the ${inside} in it will be gone for good.` : 'It is empty, and will be gone for good.'
+    : [flat ? inside ? `The mail in it goes to Deleted Items. The ${all.length > 1 ? 'folders are' : 'folder is'} removed, as this account keeps no folders in there.` : '' : `It goes to Deleted Items${inside ? ` with the ${inside} in it` : ''}, and you can move it back from there.`,
+      rules.length ? `The ${rules.length > 1 ? 'rules' : 'rule'} ${rules.map(r => `“${r.name}”`).join(', ')} will stop sorting mail into it.` : ''].filter(Boolean).join(' ');
+  if (!await call('host.confirm', { message: `${gone ? 'Permanently delete' : 'Delete'} the folder "${f.name}"?`, detail: detail || undefined, ok: 'Delete folder', danger: true })) return;
   const inboxId = get().folders.find(x => x.accountId === f.accountId && x.role === 'inbox')?.id;
-  if (get().query.folder === id) setQuery({ folder: inboxId ?? 'inboxes', search: undefined, filter: 'all' });
-  await attempt(call('folders.delete', id));
+  if (ids.has(get().query.folder as number)) setQuery({ folder: inboxId ?? 'inboxes', search: undefined, filter: 'all' });
+  if (await attempt(call('folders.delete', id).then(() => true))) toast(gone ? `“${f.name}” is gone.` : `“${f.name}” ${flat ? 'is deleted' : 'is in Deleted Items now'}`, gone ? {} : { action: { label: 'Undo', run: () => void act.undo() }, ms: 7000 });
+}
+/** Into another folder of the same account; null is the top level. */
+export async function putFolder(id: number, parentId: number | null) {
+  const f = folderById(id), to = folderById(parentId); if (!f || f.parentId === parentId) return;
+  // Dropping it on Deleted Items is another way to delete it. If it's in there already, it only moves.
+  if (await attempt(call(to?.role === 'trash' && !inTrash(id) ? 'folders.delete' : 'folders.move', id, parentId).then(() => true))) toast(`“${f.name}” is ${to ? `in ${to.name}` : 'at the top level'} now`, { action: { label: 'Undo', run: () => void act.undo() }, ms: 7000 });
+}
+export function moveFolder(id: number) {
+  const f = folderById(id); if (!f || f.role) return;
+  setUi({ picker: { title: `Move the folder “${f.name}”`, ok: 'Move', accountId: f.accountId, exclude: [...below(id).map(x => x.id), f.parentId ?? 0], top: 'Not in another folder', pick: to => void putFolder(id, to || null) } });
 }
 export function markAllRead(id: number) { void attempt(call('folders.markAllRead', id)); }
+/** Deleted Items is emptied with the folders in it; of any other folder only its own mail goes. */
+export const canEmpty = (f: Folder) => f.total > 0 || f.role === 'trash' && below(f.id).length > 1;
 export async function emptyFolder(id: number) {
   const f = folderById(id); if (!f) return;
-  if (await call('host.confirm', { message: `Permanently delete everything in ${f.name}?`, detail: `${plural(f.total, 'message')} will be gone for good.`, ok: 'Empty folder', danger: true })) { await attempt(call('folders.empty', id)); toast(`${f.name} is empty.`); }
+  if (await call('host.confirm', { message: `Permanently delete everything in ${f.name}?`, detail: `${f.role === 'trash' ? contents(below(id), 'folder') : plural(f.total, 'message')} will be gone for good.`, ok: 'Empty folder', danger: true }) && await attempt(call('folders.empty', id).then(() => true))) toast(`${f.name} is empty.`);
 }

@@ -2,7 +2,7 @@ import type { ComposeMode, FlagState, Folder, MessageRow } from '../../shared/ty
 import { call, shortcut } from '../lib/api.ts';
 import { attempt, get, openDialog, set, toast } from '../lib/store.ts';
 import type { MenuItem } from '../lib/ui.tsx';
-import { byRole, folderById, isMailbox, moveItems } from './folders.ts';
+import { byRole, folderById, inTrash, isMailbox, moveItems } from './folders.ts';
 import { plural, senderOf } from './format.ts';
 import { list, setQuery } from './list.ts';
 import { setUi } from './ui-state.ts';
@@ -35,8 +35,10 @@ async function leave(t: Target, work: () => Promise<unknown>, done: string, canU
 
 export async function remove(t: Target, permanent = false) {
   if (!t.ids.length) return;
-  const forGood = permanent || folderOf(t)?.role === 'trash';
-  if (forGood && !await call('host.confirm', { message: `Permanently delete ${t.ids.length === 1 ? 'this message' : items(t)}?`, detail: `You won't be able to get ${t.ids.length === 1 ? 'it' : 'them'} back.`, ok: 'Delete', danger: true })) return;
+  // A search can find mail in Deleted Items and elsewhere at once.
+  const there = t.rows.length ? t.rows.filter(r => inTrash(r.folderId)).length : inTrash(get().query.folder) ? t.ids.length : 0, forGood = permanent || there > 0 && there >= t.rows.length;
+  if (forGood ? !await call('host.confirm', { message: `Permanently delete ${t.ids.length === 1 ? 'this message' : items(t)}?`, detail: `You won't be able to get ${t.ids.length === 1 ? 'it' : 'them'} back.`, ok: 'Delete', danger: true })
+    : there && !await call('host.confirm', { message: `Delete ${items(t)}?`, detail: `Some of them are in Deleted Items already. You won't be able to get those back.`, ok: 'Delete', danger: true })) return;
   await leave(t, () => call('messages.delete', t.ids, forGood), forGood ? `${items(t)} permanently deleted` : `${items(t)} moved to Deleted Items`, !forGood);
 }
 export const archive = (t: Target) => leave(t, () => call('messages.archive', t.ids), `${items(t)} archived`);

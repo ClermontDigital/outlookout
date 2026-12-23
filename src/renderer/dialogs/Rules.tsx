@@ -9,9 +9,13 @@ import { Dialog } from './Frame.tsx';
 import { plural } from '../mail/format.ts';
 import { ask } from './ask.tsx';
 import { flatten } from './Folders.tsx';
+import { isDeleted } from '../mail/folders.ts';
 
 type Edit = RuleInput & { position?: number };
 const blank = (): Edit => ({ name: '', enabled: true, stop: true, conditions: {}, actions: {} });
+
+/** The folder it files mail in has been deleted, and then a rule stands still. */
+const lost = (r: Edit) => !!r.actions.moveTo && !r.actions.delete && isDeleted(r.actions.moveTo);
 
 /** A rule in one sentence, for the list. */
 function describe(r: Edit): string {
@@ -50,7 +54,7 @@ export function Rules({ fromMessage, onClose }: { fromMessage?: number | Message
     {rules && !rules.length && <div className="empty"><Icon name="arrow_repeat_all" size={36} /><b>No rules yet</b><p>For example: move newsletters to a folder, or flag everything from your manager.</p></div>}
     <ul className="rule-list">{rules?.map((r, i) => <li key={r.id} className={r.enabled ? '' : 'off'}>
       <input type="checkbox" checked={r.enabled} aria-label={`Turn on ${r.name}`} onChange={e => void tryTo(() => save({ ...r, enabled: e.target.checked }))} />
-      <button type="button" className="rule-text" onClick={() => setEditing(r)}><b>{r.name}</b><small>{describe(r)}</small></button>
+      <button type="button" className="rule-text" onClick={() => setEditing(r)}><b>{r.name}</b><small>{describe(r)}</small>{lost(r) && <small className="rule-lost"><Icon name="warning" size={14} />Its folder has been deleted, so this rule does nothing.</small>}</button>
       <span className="acts">
         <button className="icon-btn" type="button" aria-label={`Move ${r.name} up`} title="Move up" disabled={!i} onClick={() => void swap(i, -1)}><Icon name="chevron_up" size={16} /></button>
         <button className="icon-btn" type="button" aria-label={`Move ${r.name} down`} title="Move down" disabled={i === rules.length - 1} onClick={() => void swap(i, 1)}><Icon name="chevron_down" size={16} /></button>
@@ -62,7 +66,7 @@ export function Rules({ fromMessage, onClose }: { fromMessage?: number | Message
 }
 
 function RuleEditor({ rule, onSave, onCancel, onClose }: { rule: Edit; onSave: (r: Edit) => Promise<void>; onCancel: () => void; onClose: () => void }) {
-  const [r, setR] = useState(rule), [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const was = lost(rule), [r, setR] = useState<Edit>(was ? { ...rule, actions: { ...rule.actions, moveTo: undefined } } : rule), [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const folders = useStore(s => s.folders), accounts = useStore(s => s.accounts), categories = useStore(s => s.categories);
   const when = (patch: Edit['conditions']) => { setError(''); setR(x => ({ ...x, conditions: { ...x.conditions, ...patch } })); };
   const then = (patch: Edit['actions']) => { setError(''); setR(x => ({ ...x, actions: { ...x.actions, ...patch } })); };
@@ -85,9 +89,10 @@ function RuleEditor({ rule, onSave, onCancel, onClose }: { rule: Edit; onSave: (
     </fieldset>
     <fieldset className="group"><legend>Then</legend>
       <div className="form-grid">
-        <label htmlFor="rule-move">move it to</label><select id="rule-move" value={r.actions.moveTo ?? ''} disabled={r.actions.delete} onChange={e => then({ moveTo: Number(e.target.value) || undefined })}><option value="">(leave it where it is)</option>{accounts.map(a => <optgroup key={a.id} label={accountLabel(a)}>{flatten(folders, a.id).filter(n => n.folder.role !== 'outbox').map(n => <option key={n.folder.id} value={n.folder.id}>{n.path}</option>)}</optgroup>)}</select>
+        <label htmlFor="rule-move">move it to</label><select id="rule-move" value={r.actions.moveTo ?? ''} disabled={r.actions.delete} onChange={e => then({ moveTo: Number(e.target.value) || undefined })}><option value="">(leave it where it is)</option>{accounts.map(a => <optgroup key={a.id} label={accountLabel(a)}>{flatten(folders, a.id).filter(n => n.folder.role !== 'outbox' && !isDeleted(n.folder.id)).map(n => <option key={n.folder.id} value={n.folder.id}>{n.path}</option>)}</optgroup>)}</select>
         <label htmlFor="rule-cat">give it the category</label><select id="rule-cat" value={r.actions.category ?? ''} onChange={e => then({ category: e.target.value || undefined })}><option value="">(none)</option>{categories.map(c => <option key={c.name}>{c.name}</option>)}</select>
       </div>
+      {was && !r.actions.moveTo && !r.actions.delete && <p className="field-error">The folder this rule moved mail to has been deleted. Choose another one.</p>}
       <Check label="mark it as read" checked={!!r.actions.markRead} onChange={v => then({ markRead: v || undefined })} />
       <Check label="flag it for follow-up" checked={!!r.actions.flag} onChange={v => then({ flag: v || undefined })} />
       <Check label="delete it" checked={!!r.actions.delete} onChange={v => then({ delete: v || undefined, ...(v ? { moveTo: undefined } : {}) })} />

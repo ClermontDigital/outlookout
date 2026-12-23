@@ -2,15 +2,16 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type { Account, Folder } from '../../shared/types.ts';
 import { call } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
-import { attempt, openDialog, saveSettings, useStore } from '../lib/store.ts';
+import { attempt, openDialog, saveSettings, toast, useStore } from '../lib/store.ts';
 import { focusAfter, openMenu, type MenuItem } from '../lib/ui.tsx';
 import * as act from './actions.ts';
-import { badge, folderIcon, isMailbox, tree, type Node } from './folders.ts';
+import { badge, below, folderIcon, inTrash, isMailbox, tree, type Node } from './folders.ts';
 import { count } from './format.ts';
 import { openFolder } from './list.ts';
-import { deleteFolder, emptyFolder, markAllRead, newFolder, renameFolder } from './tabs.ts';
+import { canEmpty, deleteFolder, emptyFolder, markAllRead, moveFolder, newFolder, putFolder, renameFolder } from './tabs.ts';
 import { getUi, recall, remember, setUi, useUi } from './ui-state.ts';
 
+const FOLDER = 'application/x-lookout-folder';
 /** One visible line of the tree. */
 type Line = { key: string; depth: number; label: string; icon?: string; open?: boolean; count?: number; folder?: Folder; account?: Account; all?: boolean; naming?: 'new' | 'rename' };
 
@@ -20,7 +21,7 @@ export function FolderPane() {
   const [closed, setClosed] = useState(() => new Set(recall<string[]>('closed-folders', [])));
   const [focus, setFocus] = useState<string | null>(null), [over, setOver] = useState<string | null>(null);
   const [chosen, setChosen] = useState<string | null>(null);
-  const box = useRef<HTMLDivElement>(null), timers = useRef({ open: 0, go: 0, type: 0, typed: '' });
+  const dragged = useRef<Folder | null>(null), box = useRef<HTMLDivElement>(null), timers = useRef({ open: 0, go: 0, type: 0, typed: '' });
   const toggle = (key: string, open?: boolean) => setClosed(c => { const n = new Set(c); if (open ?? n.has(key)) n.delete(key); else n.add(key); remember('closed-folders', [...n]); return n; });
 
   const lines = useMemo(() => {
@@ -56,7 +57,7 @@ export function FolderPane() {
   const tabStop = lines.some(l => l.key === focus) ? focus : active ?? lines[0]?.key;
 
   const go = (l: Line) => {
-    setChosen(l.key);
+    clearTimeout(timers.current.go); setChosen(l.key);
     if (isCurrent(l) && !searching) return;
     if (l.all) openFolder('inboxes'); else if (l.folder) openFolder(l.folder.id);
   };
@@ -93,17 +94,29 @@ export function FolderPane() {
     return [
       { label: 'New folder…', icon: 'folder_add', run: () => { toggle(`f:${f.id}`, true); newFolder(f.accountId, f.id); } },
       { label: 'Rename folder', icon: 'edit', shortcut: 'F2', disabled: !!f.role, run: () => { setClosed(c => { const n = new Set(c); n.delete(`acc:${f.accountId}`); return n; }); renameFolder(f.id); } },
+      { label: 'Move folder…', icon: 'folder_arrow_right', disabled: !!f.role, run: () => moveFolder(f.id) },
       { label: 'Delete folder', icon: 'delete', disabled: !!f.role, danger: true, run: () => void deleteFolder(f.id) }, 'separator',
       { label: 'Mark all as read', icon: 'mail_all_read', disabled: !f.unread, run: () => markAllRead(f.id) },
-      { label: 'Empty folder', icon: 'broom', disabled: !f.total, run: () => void emptyFolder(f.id) }, 'separator',
+      { label: 'Empty folder', icon: 'broom', disabled: !canEmpty(f), run: () => void emptyFolder(f.id) }, 'separator',
       { label: f.favorite ? 'Remove from Favorites' : 'Add to Favorites', icon: f.favorite ? 'star_off' : 'star', run: () => void attempt(call('folders.favorite', f.id, !f.favorite)) }];
   };
-  const droppable = (l: Line, e: React.DragEvent) => !!l.folder && l.folder.role !== 'outbox' && l.folder.id !== current && e.dataTransfer.types.includes('application/x-lookout-messages');
+  const droppable = (l: Line, e: React.DragEvent) => {
+    if (e.dataTransfer.types.includes('application/x-lookout-messages')) return !!l.folder && l.folder.role !== 'outbox' && l.folder.id !== current;
+    // A folder goes into another one, or on an account's name to be in none.
+    const f = dragged.current; if (!f || !e.dataTransfer.types.includes(FOLDER)) return false;
+    return l.account ? l.account.id !== f.accountId || f.parentId !== null : !!l.folder && l.folder.role !== 'outbox' && l.folder.id !== f.parentId && !below(f.id).some(x => x.id === l.folder!.id);
+  };
   const drop = (l: Line, e: React.DragEvent) => {
     e.preventDefault(); setOver(null); clearTimeout(timers.current.open);
+    if (e.dataTransfer.types.includes(FOLDER)) {
+      const f = dragged.current; if (!f) return;
+      if ((l.account?.id ?? l.folder?.accountId) !== f.accountId) toast('A folder can only be moved within its own account. Make a folder in the other account and move the mail there instead.', { error: true });
+      else void putFolder(f.id, l.folder?.id ?? null);
+      return;
+    }
     const ids = JSON.parse(e.dataTransfer.getData('application/x-lookout-messages') || '[]') as number[], s = act.selected();
     const t = s.ids.length === ids.length && s.ids[0] === ids[0] ? s : { ids, rows: [] };
-    if (l.folder!.role === 'trash') void act.remove(t); else void act.move(t, l.folder!.id);
+    if (l.folder!.role === 'trash' && !inTrash(t.rows[0]?.folderId ?? current)) void act.remove(t); else void act.move(t, l.folder!.id);
   };
 
   return <nav className="mw-folder-pane" aria-label="Folders">
@@ -113,6 +126,8 @@ export function FolderPane() {
         <div key={l.key} data-key={l.key} role="treeitem" aria-level={l.depth + 1} aria-expanded={l.open} aria-selected={l.key === active} tabIndex={l.key === tabStop ? 0 : -1}
           aria-label={l.count ? `${l.label}, ${count(l.count)} ${l.folder && (l.folder.role === 'drafts' || l.folder.role === 'outbox') ? 'items' : 'unread'}` : l.label} title={l.account ? `${l.label}${l.account.status.message ? `\n${l.account.status.message}` : ''}` : undefined}
           className={`mw-line${l.depth === 0 ? ' mw-top' : ''}${l.count ? ' mw-has-unread' : ''}${over === l.key ? ' mw-over' : ''}`} style={{ paddingLeft: l.depth === 0 ? 4 : 4 + l.depth * 14 }}
+          draggable={!!l.folder && !l.folder.role} onDragStart={e => { dragged.current = l.folder!; e.dataTransfer.setData(FOLDER, String(l.folder!.id)); e.dataTransfer.effectAllowed = 'move'; }} onDragEnd={() => { dragged.current = null; setOver(null); }}
+          onMouseMove={l.account ? undefined : e => { const n = e.currentTarget.querySelector<HTMLElement>('.mw-name'); e.currentTarget.title = n && n.scrollWidth > n.clientWidth ? l.label : ''; }}
           onFocus={() => setFocus(l.key)} onClick={() => { if (l.folder || l.all) go(l); else toggle(l.key); }}
           onContextMenu={e => { e.preventDefault(); const m = menu(l); if (m.length) openMenu({ x: e.clientX, y: e.clientY }, m); }}
           onDragOver={e => { if (droppable(l, e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; } if (over !== l.key) { setOver(droppable(l, e) ? l.key : null); clearTimeout(timers.current.open); if (l.open === false) timers.current.open = window.setTimeout(() => toggle(l.key, true), 700); } }}

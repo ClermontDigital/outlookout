@@ -28,6 +28,8 @@ export interface Account {
 export interface Folder {
   id: number; accountId: string; parentId: number | null; name: string; role: FolderRole | null;
   total: number; unread: number; favorite: boolean; position: number;
+  /** Deleted Items on a server that keeps no folders in there: of a deleted folder only the mail is left. */
+  flat?: boolean;
 }
 
 export type FlagState = 0 | 1 | 2; // none, flagged, complete
