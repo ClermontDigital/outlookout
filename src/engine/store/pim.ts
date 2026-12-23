@@ -1,3 +1,4 @@
+import { dayStart } from '../../shared/days.ts';
 import type * as T from '../../shared/types.ts';
 import type { Param, Row } from './db.ts';
 import type { MailStore } from './mailstore.ts';
@@ -147,14 +148,14 @@ export class Pim {
     const { db } = this.store;
     return [
       ...db.all('SELECT t.* FROM tasks t JOIN accounts a ON a.id=t.account_id WHERE a.removed=0 ORDER BY t.done, t.due IS NULL, t.due, t.id').map(toTask),
-      ...db.all<Row>('SELECT m.id, m.account_id, m.subject, m.from_name, m.from_addr, m.importance FROM messages m JOIN accounts a ON a.id=m.account_id WHERE a.removed=0 AND m.flag=1 ORDER BY m.received DESC LIMIT 1000').map(m => this.flagged(m, false)),
+      ...db.all<Row>('SELECT m.id, m.account_id, m.subject, m.from_name, m.from_addr, m.importance, m.flag_due FROM messages m JOIN accounts a ON a.id=m.account_id WHERE a.removed=0 AND m.flag=1 ORDER BY m.flag_due IS NULL, m.flag_due, m.received DESC LIMIT 1000').map(m => this.flagged(m, false)),
     ];
   }
-  private flagged(m: Row, done: boolean): T.Task { return { id: -m.id, accountId: m.account_id, subject: m.subject || '(no subject)', notes: m.from_name || m.from_addr, due: null, done, importance: m.importance, messageId: m.id }; }
+  private flagged(m: Row, done: boolean): T.Task { return { id: -m.id, accountId: m.account_id, subject: m.subject || '(no subject)', notes: m.from_name || m.from_addr, due: m.flag_due ? dayStart(m.flag_due) : null, done, importance: m.importance, messageId: m.id }; }
   saveTask(t: T.TaskInput): T.Task {
     if (t.id !== undefined && t.id < 0) {
       this.store.setFlag([-t.id], t.done ? 2 : 1);
-      const m = this.store.db.get<Row>('SELECT id, account_id, subject, from_name, from_addr, importance, flag FROM messages WHERE id=?', -t.id);
+      const m = this.store.db.get<Row>('SELECT id, account_id, subject, from_name, from_addr, importance, flag, flag_due FROM messages WHERE id=?', -t.id);
       if (!m) throw new Error('That message no longer exists.');
       return this.flagged(m, m.flag === 2);
     }

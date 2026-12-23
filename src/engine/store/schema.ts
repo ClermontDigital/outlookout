@@ -108,6 +108,10 @@ CREATE TABLE rules(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, ena
 CREATE INDEX departed_hash ON departed(content_hash) WHERE content_hash IS NOT NULL;
 CREATE INDEX messages_shard ON messages(content_shard, content_hash) WHERE content_hash IS NOT NULL;
 CREATE INDEX draft_files_hash ON draft_files(content_hash);
+`, `
+ALTER TABLE messages ADD COLUMN flag_start TEXT; -- a day: 2027-03-09
+ALTER TABLE messages ADD COLUMN flag_due TEXT;
+ALTER TABLE messages ADD COLUMN remind_at INTEGER;
 `];
 
 export function migrate(db: Db) {

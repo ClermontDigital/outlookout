@@ -39,7 +39,10 @@ export interface MessageRow {
   received: number; size: number; preview: string;
   isRead: boolean; flag: FlagState; isAnswered: boolean; isForwarded: boolean; isDraft: boolean;
   importance: Importance; hasAttachments: boolean; categories: string[];
+  /** Follow-up: the days it starts and is due (their first moment), and when to remind. */
+  flagStart: number | null; flagDue: number | null; remindAt: number | null;
 }
+export type FollowUp = Pick<MessageRow, 'flagStart' | 'flagDue' | 'remindAt'>;
 
 export interface AttachmentInfo { index: number; name: string; mime: string; size: number; inline: boolean; blocked: boolean }
 

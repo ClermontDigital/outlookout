@@ -145,6 +145,51 @@ test('damage to one content file loses only what was hit; the rest is recovered 
   s.close();
 });
 
+const day = (n: number) => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n).getTime(); };
+const follow = (s: MailStore, id: number) => { const m = s.message(id)!; return [m.flag, m.flagStart, m.flagDue, m.remindAt]; };
+
+test('a follow-up keeps its days while the server only knows about the flag', t => {
+  const s = new MailStore(temp(t)), id = s.addAccount({ kind: 'imap', email: 'me@example.com', name: 'Me', config: {} }), inbox = s.role(id, 'inbox').id, soon = Date.now() + 3_600_000;
+  const at = (n: number, flag: 0 | 1 | 2) => mail(n, { uid: n, remoteId: imapKey(inbox, n), flag });
+  const [a, b] = s.upsert(inbox, [at(1, 0), at(2, 0)]) as [number, number], sent = () => { const all = s.db.all<{ kind: string; payload: string }>('SELECT kind, payload FROM ops ORDER BY id'); s.db.run('DELETE FROM ops'); return all.map(o => [o.kind, JSON.parse(o.payload)]); };
+  s.setFlag([a, b], 1, { flagStart: day(0), flagDue: day(2), remindAt: soon });
+  assert.deepEqual(sent(), [['flag', { value: 1 }], ['flag', { value: 1 }]]);
+  s.setFlag([a], 1, { flagDue: day(3) }); assert.deepEqual(sent(), [], 'another day is nothing to tell an IMAP server');
+  assert.deepEqual(follow(s, a), [1, day(0), day(3), soon]);
+  s.upsert(inbox, [at(1, 1)]); s.updateStates(id, [{ remoteId: imapKey(inbox, 2), flag: 1, isRead: true }]);
+  assert.deepEqual([follow(s, a), follow(s, b)], [[1, day(0), day(3), soon], [1, day(0), day(2), soon]]);
+  s.updateStates(id, [{ remoteId: imapKey(inbox, 1), flag: 2 }, { remoteId: imapKey(inbox, 2), flag: 0 }]);
+  assert.deepEqual([follow(s, a), follow(s, b)], [[2, day(0), day(3), null], [0, null, null, null]], 'finished and cleared on another device');
+  s.close();
+});
+
+test('undo gives every message the flag and days it had', t => {
+  const s = new MailStore(temp(t)), a = graph(s), [x, y, z] = s.upsert(a.inbox, [mail(1), mail(2), mail(3)]) as [number, number, number];
+  s.setFlag([x], 1, { flagStart: day(0), flagDue: day(0), remindAt: 5 }); s.setFlag([y], 2);
+  const was = [x, y, z].map(i => follow(s, i));
+  s.setFlag([x, y, z], 1, { flagStart: day(1), flagDue: day(1) }); assert.deepEqual([x, y, z].map(i => follow(s, i)[2]), [day(1), day(1), day(1)]);
+  s.undo(); assert.deepEqual([x, y, z].map(i => follow(s, i)), was);
+  s.setFlag([x], 0); assert.deepEqual(follow(s, x), [0, null, null, null]); s.undo(); assert.deepEqual(follow(s, x), was[0]);
+  s.close();
+});
+
+test('the days of a follow-up come back with the mail when the index is lost, and after another program moved the message', async t => {
+  const dir = temp(t); let s = new MailStore(dir); const id = s.addAccount({ kind: 'imap', email: 'me@example.com', name: 'Me', config: {}, secret: '{}' }), inbox = s.role(id, 'inbox').id, other = s.role(id, 'archive').id, local = s.createFolder(s.localId(), null, 'Kept');
+  const at = (n: number, f = inbox, uid = n) => mail(n, { uid, remoteId: imapKey(f, uid), flag: 1 }), named = (n: number) => s.db.get<{ id: number }>('SELECT id FROM messages WHERE subject=?', `Subject ${n}`)!.id;
+  const [a, b] = s.upsert(inbox, [at(1), at(2)]) as [number, number], c = s.insert(local.accountId, local.id, { ...mail(3), remoteId: null });
+  s.saveBodies([a, b, c].map((id, i) => ({ id, raw: raw(i + 1) })));
+  s.setFlag([a, b, c], 1, { flagStart: day(1), flagDue: day(4), remindAt: 99 }); s.setFlag([b], 1, { flagStart: null, flagDue: null, remindAt: null });
+  s.db.run('DELETE FROM ops');
+  // On another device: the first one goes to another folder, and turns up there with a flag and without content.
+  s.removeRemote(inbox, [imapKey(inbox, 1)]); const [moved] = s.upsert(other, [at(1, other, 70)]); assert.equal(s.message(moved!)!.flagDue, null);
+  s.saveBodies([{ id: moved!, raw: raw(1) }]); assert.deepEqual(follow(s, moved!), [1, day(1), day(4), 99]);
+  s.close(); for (const f of ['mail.db', 'search.db']) rmSync(path.join(dir, f)); rmSync(path.join(dir, 'backup'), { recursive: true, force: true });
+  s = new MailStore(dir); await s.reconcile(summarize);
+  assert.deepEqual([1, 2, 3].map(n => follow(s, named(n))), [[1, day(1), day(4), 99], [1, null, null, null], [1, day(1), day(4), 99]]);
+  s.upsert(other, [at(1, other, 70)]); assert.deepEqual(follow(s, named(1)), [1, day(1), day(4), 99]);
+  s.close();
+});
+
 test('a second copy of the app cannot open the same mailbox', t => {
   const dir = temp(t), s = new MailStore(dir);
   assert.throws(() => new MailStore(dir), /already using this mailbox/);

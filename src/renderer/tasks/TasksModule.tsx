@@ -12,7 +12,8 @@ import * as L from '../calendar/layout.ts';
 import { MonthNavigator, Popup } from '../calendar/pickers.tsx';
 import { useNow } from '../calendar/store.ts';
 import { TaskDetail } from './TaskDetail.tsx';
-import { VIEWS, add, change, complete, dueChoices, dueMenu, dueText, inView, openMessage, remove, setView, taskMenu, tasks, todo, type TaskView } from './store.ts';
+import { followUps } from '../mail/followup.ts';
+import { VIEWS, add, change, complete, dueChoices, dueMenu, dueText, follow, followMenu, inView, openMessage, remove, setView, taskMenu, tasks, todo, type TaskView } from './store.ts';
 
 const GROUPS: [L.DueGroup, string][] = [['overdue', 'Overdue'], ['today', 'Today'], ['tomorrow', 'Tomorrow'], ['week', 'This week'], ['later', 'Later'], ['none', 'No date']];
 const ROW = { compact: 34, normal: 40, roomy: 48 }, HEAD = 32, STEP = 200;
@@ -100,7 +101,7 @@ export default function TasksModule() {
                 onContextMenu={e => { e.preventDefault(); todo.set({ selected: t.id }); openMenu({ x: e.clientX, y: e.clientY }, taskMenu(t, e.currentTarget)); }}>
                 <span role="gridcell"><button tabIndex={tab} role="checkbox" aria-checked={t.done} aria-label={`Complete ${name}`} className="tick" onClick={e => { e.stopPropagation(); void complete(t); }}><Icon name={t.done ? 'checkmark_circle' : 'circle'} filled={t.done} /></button></span>
                 <span role="gridcell" className="task-name"><b>{name}</b>{mail ? <small><Icon name="mail" size={12} /><span>{t.notes || 'Flagged email'}</span></small> : t.notes.trim() && <small><Icon name="note" size={12} /><span>{t.notes.trim().split('\n')[0]}</span></small>}</span>
-                <span role="gridcell">{!mail && <button tabIndex={tab} className={'due ' + (t.done ? '' : L.dueGroup(t.due, today, weekStart))} aria-haspopup="menu" aria-label={t.due === null ? 'Set a due date' : `Due ${dueText(t.due, today)}. Change the due date`} onClick={e => { e.stopPropagation(); todo.set({ selected: t.id }); openMenu(e.currentTarget, dueMenu(t, e.currentTarget)); }}>{t.due === null ? <Icon name="calendar_month" size={16} /> : dueText(t.due, today)}</button>}</span>
+                <span role="gridcell"><button tabIndex={tab} className={'due ' + (t.done ? '' : L.dueGroup(t.due, today, weekStart))} aria-haspopup="menu" aria-label={t.due === null ? 'Set a due date' : `Due ${dueText(t.due, today)}. Change the due date`} onClick={e => { e.stopPropagation(); todo.set({ selected: t.id }); openMenu(e.currentTarget, mail ? followMenu(t) : dueMenu(t, e.currentTarget)); }}>{t.due === null ? <Icon name="calendar_month" size={16} /> : dueText(t.due, today)}</button></span>
                 <span role="gridcell">{mail ? <button tabIndex={tab} className="icon-btn" aria-label="Open the message" title="Open the message" onClick={e => { e.stopPropagation(); openMessage(t); }}><Icon name="open" size={16} /></button>
                   : <button tabIndex={tab} className={'icon-btn star' + (t.importance === 2 ? ' on' : '')} aria-pressed={t.importance === 2} aria-label="High importance" title="High importance" onClick={e => { e.stopPropagation(); void change(t, { importance: t.importance === 2 ? 1 : 2 }); }}><Icon name="star" filled={t.importance === 2} size={16} /></button>}</span>
               </div>;
@@ -130,7 +131,10 @@ export function useTasksRibbon(): RibbonTab[] {
       { id: 'open', label: 'Open Message', icon: 'mail_read', disabled: !task || Boolean(own), run: () => { if (task) openMessage(task); } },
       { id: 'important', label: 'High Importance', icon: 'important', tone: 'red', disabled: !own, active: own?.importance === 2, run: () => { if (own) void change(own, { importance: own.importance === 2 ? 1 : 2 }); } },
     ] },
-    { label: 'Follow Up', items: dueChoices().map(c => ({ id: c.id, label: c.label, icon: c.icon, disabled: !own, active: Boolean(own && own.due === c.due), run: () => { if (own) void change(own, { due: c.due }); } })) },
+    { label: 'Follow Up', items: dueChoices().map((c, i) => {
+      const { when } = followUps()[i]!, due = task && !own ? when.flagDue : c.due;
+      return { id: c.id, label: c.label, icon: c.icon, disabled: !task, active: Boolean(task && task.due === due), run: () => { if (own) void change(own, { due }); else if (task) void follow(task, when); } };
+    }) },
     { label: 'Current View', items: views },
   ] }, { id: 'view', label: 'View', groups: [{ label: 'Current View', items: views }, { label: 'Layout', items: [
     { id: 'pane', label: 'Folder Pane', icon: 'panel_left', size: 'large', active: pane, run: () => void saveSettings({ folderPaneOpen: !app().settings.folderPaneOpen }) },

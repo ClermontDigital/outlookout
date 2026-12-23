@@ -113,6 +113,28 @@ test('changed here and there at once: ours wins, theirs is not lost', async t =>
   assert.equal(server.messages.get(k)!.props.flag.flagStatus, 'flagged');
 });
 
+test('the days of a follow-up go to Microsoft 365 and come from it, whatever time zone the mailbox is in', async t => {
+  const c = await connect(t), { server } = c, k = server.add('inbox'), other = server.add('inbox'), local = (n: number) => new Date(2027, 2, n).getTime();
+  const has = () => { const m = c.msg(k)!; return [m.flag, m.flagStart, m.flagDue]; }, sent = () => server.messages.get(k)!.props.flag;
+  await c.sync(); const id = c.msg(k)!.id;
+  c.store.setFlag([id], 1); await c.sync(true); assert.deepEqual(server.seen(/PATCH/).at(-1)!.body, { flag: { flagStatus: 'flagged' } });
+  c.store.setFlag([id], 1, { flagStart: local(9), flagDue: local(12) }); await c.sync(true);
+  assert.deepEqual(sent(), { flagStatus: 'flagged', startDateTime: { dateTime: '2027-03-08T14:00:00.0000000', timeZone: 'UTC' }, dueDateTime: { dateTime: '2027-03-11T14:00:00.0000000', timeZone: 'UTC' } }); // midnight in Sydney
+  await c.sync(true); assert.deepEqual(has(), [1, local(9), local(12)]);
+  // A due day alone, which the server refuses, and then none.
+  c.store.setFlag([id], 1, { flagStart: null, flagDue: local(15) }); await c.sync(true); assert.equal(sent().startDateTime.dateTime.slice(0, 10), '2027-03-14');
+  c.store.setFlag([id], 1, { flagStart: null, flagDue: null }); await c.sync(true); assert.deepEqual(sent(), { flagStatus: 'flagged' }); await c.sync(true); assert.deepEqual(has(), [1, null, null]);
+  assert.deepEqual(c.refused, []);
+  // And what is done in Outlook.
+  const utc = (d: string) => ({ dateTime: `2027-03-${d}.0000000`, timeZone: 'UTC' });
+  server.change(k, { flag: { flagStatus: 'flagged', startDateTime: utc('19T00:00:00'), dueDateTime: utc('19T00:00:00') } });
+  server.change(other, { flag: { flagStatus: 'flagged', startDateTime: utc('20T14:00:00'), dueDateTime: utc('21T14:00:00') } });
+  await c.sync(true); assert.deepEqual([has(), c.msg(other)!.flagDue], [[1, local(19), local(19)], local(22)]);
+  c.store.setFlag([id], 2); await c.sync(true); assert.deepEqual(sent(), { flagStatus: 'complete' }); await c.sync(true); assert.deepEqual(has(), [2, local(19), local(19)]);
+  c.store.setFlag([id], 1); await c.sync(true); assert.equal(sent().dueDateTime.dateTime.slice(0, 10), '2027-03-18', 'opened again with the days it had');
+  c.store.setFlag([id], 0); await c.sync(true); assert.deepEqual([sent(), has()], [{ flagStatus: 'notFlagged' }, [0, null, null]]);
+});
+
 test('a day of work offline is sent in order when the connection returns', async t => {
   const c = await connect(t), { server } = c, [a, b, d, e] = [1, 2, 3, 4].map(() => server.add('inbox')) as [string, string, string, string];
   server.addFolder('Old name'); const doomed = server.addFolder('Doomed'), inside = server.add('Doomed');

@@ -9,6 +9,7 @@ import { findTheme } from '../lib/theme.ts';
 import { Avatar, Button, openMenu, type MenuItem } from '../lib/ui.tsx';
 import * as act from './actions.ts';
 import { folderById } from './folders.ts';
+import { followText, isOverdue } from './followup.ts';
 import { bytes, clock, count, fullTime, nameOf, plural, senderOf, span, subjectOf } from './format.ts';
 import { FindBar } from './FindBar.tsx';
 import { readingKey } from './keys.ts';
@@ -79,6 +80,7 @@ function Many({ n }: { n: number }) {
 }
 
 const Bar = ({ icon, tone, children }: { icon: string; tone?: 'danger'; children: ReactNode }) => <div className={`mw-infobar${tone ? ` ${tone}` : ''}`} role="note"><Icon name={icon} size={16} /><div>{children}</div></div>;
+const Follow = ({ m }: { m: MessageRow }) => { const now = Date.now(), f = followText(m, now); return <>{f.text}{f.due && <> <span className={isOverdue(m, now) ? 'mw-late' : undefined}>{f.due}</span></>} {f.reminder}</>; };
 
 function People({ label, all }: { label: string; all: Address[] }) {
   const [open, setOpen] = useState(false), show = open ? all : all.slice(0, 4);
@@ -134,7 +136,7 @@ export function Message({ id, row, onGone }: { id: number; row?: MessageRow; onG
   const page = useRef<HTMLElement>(null);
   useArrive(page, id, el => el.children, { from: .25, ms: 160, still: true });
   useEffect(() => on('command', e => { if (e.command === 'find' && page.current?.querySelector('iframe')?.checkVisibility() && !document.querySelector('dialog[open]')) setFind(f => ({ id, asked: f.asked + 1 })); }), [id]);
-  const m = d ? { ...d, ...(row ? { isRead: row.isRead, flag: row.flag, categories: row.categories } : {}) } : row;
+  const m = d ? { ...d, ...(row ? { isRead: row.isRead, flag: row.flag, flagStart: row.flagStart, flagDue: row.flagDue, remindAt: row.remindAt, categories: row.categories } : {}) } : row;
   if (missing) return <div className="mw-reading mw-none"><Icon name="mail_dismiss" size={56} /><p>This message has been moved or deleted.</p></div>;
   if (!m) return <div className="mw-reading mw-none">{error ? <><Icon name="warning" size={48} /><p>{error}</p></> : null}</div>;
   const t: act.Target = { ...act.only(m), gone: onGone }, junk = folderById(m.folderId)?.role === 'junk';
@@ -158,7 +160,7 @@ export function Message({ id, row, onGone }: { id: number; row?: MessageRow; onG
           <time className="mw-num">{fullTime(m.received)}</time>
         </div>
       </div>
-      {m.flag === 1 && <Bar icon="flag">Follow up. <button type="button" className="mw-link" onClick={() => act.setFlag(t, 2)}>Mark complete</button></Bar>}
+      {m.flag === 1 && <Bar icon="flag"><Follow m={m} /> <button type="button" className="mw-link" onClick={() => act.setFlag(t, 2)}>Mark complete</button></Bar>}
       {m.flag === 2 && <Bar icon="checkmark">Follow-up completed. <button type="button" className="mw-link" onClick={() => act.setFlag(t, 0)}>Clear</button></Bar>}
       {junk && <Bar icon="shield">This message is in Junk Email, so pictures are blocked. <button type="button" className="mw-link" onClick={() => void act.junk(t, false)}>It's not junk</button></Bar>}
       {d?.outbox && <Outbox m={d} />}

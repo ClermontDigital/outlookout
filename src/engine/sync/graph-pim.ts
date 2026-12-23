@@ -168,7 +168,7 @@ export class GraphPim {
 
   // ---- changes made here ------------------------------------------------------------------------------
   /** Whole days are sent in the mailbox's own time zone, or Outlook shows them running from mid-morning to mid-morning. */
-  private async mailboxZone(): Promise<string> {
+  async mailboxZone(): Promise<string> {
     return this.zone ??= await this.http.get('/me/mailboxSettings/timeZone').then(r => r.value as string || 'UTC', e => { if (e instanceof MailError && ['rejected', 'gone'].includes(e.kind)) return 'UTC'; throw e; });
   }
   async execute(op: Op) {

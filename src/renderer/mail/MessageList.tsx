@@ -9,6 +9,7 @@ import { get, useStore } from '../lib/store.ts';
 import { Avatar, openMenu, type MenuItem } from '../lib/ui.tsx';
 import * as act from './actions.ts';
 import { badge } from './folders.ts';
+import { dueText, isOverdue } from './followup.ts';
 import { bytes, count, fullTime, listTime, senderOf, subjectOf, wideTime } from './format.ts';
 import { ScrollMap } from './geometry.ts';
 import { listKey } from './keys.ts';
@@ -38,18 +39,19 @@ const Row = memo(function Row({ m, index, total, y, h, wide, selected, cursor, a
     {(m.isAnswered || m.isForwarded) && <Icon name={m.isForwarded && !m.isAnswered ? 'arrow_forward' : 'arrow_reply'} size={14} className="mw-is-replied" />}
     {m.hasAttachments && <Icon name="attach" size={14} />}
   </>;
+  const now = Date.now(), late = isOverdue(m, now), due = m.flag === 1 && m.flagDue !== null ? dueText(m.flagDue, now) : '';
   const flag = m.flag === 1 ? <Icon name="flag" filled size={14} className="mw-is-flag" /> : m.flag === 2 ? <Icon name="checkmark" size={14} className="mw-is-done" /> : null;
   const chips = m.categories.slice(0, wide ? 2 : 3).map(n => wide ? <Chip key={n} name={n} c={cats.find(c => c.name === n)} /> : <i key={n} className="mw-dot" title={n} style={{ background: cats.find(c => c.name === n)?.color ?? 'var(--text3)' }} />);
-  const label = [m.isRead ? '' : 'Unread', m.flag === 1 ? 'Flagged' : m.flag === 2 ? 'Follow-up complete' : '', m.importance === 2 ? 'High importance' : '', who, subjectOf(m), m.hasAttachments ? 'Has attachments' : '', m.isAnswered ? 'Replied' : m.isForwarded ? 'Forwarded' : '', fullTime(m.received), ...m.categories].filter(Boolean).join(', ');
+  const label = [m.isRead ? '' : 'Unread', m.flag === 1 ? due ? `Flagged, ${late ? 'overdue' : 'due'}: ${due}` : 'Flagged' : m.flag === 2 ? 'Follow-up complete' : '', m.importance === 2 ? 'High importance' : '', who, subjectOf(m), m.hasAttachments ? 'Has attachments' : '', m.isAnswered ? 'Replied' : m.isForwarded ? 'Forwarded' : '', fullTime(m.received), ...m.categories].filter(Boolean).join(', ');
   return <div id={`m-${m.id}`} data-index={index} role="option" aria-selected={selected} aria-posinset={index + 1} aria-setsize={total} aria-label={label}
     className={`mw-row${wide ? ' mw-wide' : ''}${m.isRead ? '' : ' mw-unread'}${selected ? ' mw-sel' : ''}${cursor ? ' mw-cursor' : ''}`} style={{ top: y, height: h }} draggable>
     {wide ? <>
-      <span className="mw-c-marks">{marks}</span><span className="mw-c-from" dir={direction(who)}>{who}</span><span className="mw-c-subject"><span dir={direction(m.subject)}><b>{subjectOf(m)}</b> <bdi className="mw-preview">{m.preview}</bdi></span><span className="mw-c-cats">{chips}</span></span>
+      <span className="mw-c-marks">{marks}</span><span className="mw-c-from" dir={direction(who)}>{who}</span><span className="mw-c-subject"><span dir={direction(m.subject)}><b>{subjectOf(m)}</b> <bdi className="mw-preview">{m.preview}</bdi></span><span className="mw-c-cats">{due && <span className={late ? 'mw-due mw-late' : 'mw-due'}>{late ? `Overdue: ${due}` : `Due: ${due}`}</span>}{chips}</span></span>
       <span className="mw-c-date mw-num">{wideTime(m.received)}</span><span className="mw-c-size mw-num">{bytes(m.size)}</span><span className="mw-c-flag">{flag}</span>
     </> : <>
       {avatar && <Avatar name={who} address={toMe ? m.to : m.fromAddr} size={34} />}
       <span className="mw-lines">
-        <span className="mw-l1"><span className="mw-from" dir={direction(who)}>{who}</span><span className="mw-marks">{marks}{flag}</span></span>
+        <span className="mw-l1"><span className="mw-from" dir={direction(who)}>{who}</span><span className="mw-marks">{marks}{due && <span className={late ? 'mw-due mw-late' : 'mw-due'} title={late ? `Overdue since ${due}` : `Due: ${due}`}>{due}</span>}{flag}</span></span>
         <span className="mw-l2"><span className="mw-subject" dir={direction(m.subject)}>{m.isDraft && <em>[Draft] </em>}{subjectOf(m)}</span>{chips.length > 0 && <span className="mw-dots">{chips}</span>}<time className="mw-num" title={fullTime(m.received)}>{listTime(m.received)}</time></span>
         <span className="mw-l3 mw-preview" dir={direction(m.preview)}>{m.preview || <>&nbsp;</>}</span>
       </span></>}

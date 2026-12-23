@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { dayStart, dayText } from '../../shared/days.ts';
 import type * as T from '../../shared/types.ts';
 import { unturned } from '../../shared/unsafe.ts';
 import { Careful } from './careful.ts';
-import { ContentAway, ContentDamaged, ContentMissing, ContentStore, type Origin, type Stored } from './content.ts';
+import { ContentAway, ContentDamaged, ContentMissing, ContentStore, sha256, type Origin, type Stored } from './content.ts';
 import { Db, isDamage, isStorage, keptIn, trouble, type Param, type Row } from './db.ts';
 import { writeAtomic } from './files.ts';
 import { parseSearch, SearchIndex } from './search.ts';
@@ -23,20 +24,27 @@ export interface RemoteMessage extends Partial<Recipients> {
   received: number; size: number; preview?: string;
   isRead: boolean; flag: T.FlagState; isAnswered?: boolean; isForwarded?: boolean; isDraft?: boolean;
   importance?: T.Importance; hasAttachments: boolean; categories?: string[];
+  /** Left out by servers that have no room for them. */ flagStart?: number | null; flagDue?: number | null; remindAt?: number | null;
 }
-export interface RemoteState { remoteId: string; isRead?: boolean; flag?: T.FlagState; isAnswered?: boolean; isForwarded?: boolean; importance?: T.Importance; categories?: string[] }
+export interface RemoteState { remoteId: string; isRead?: boolean; flag?: T.FlagState; isAnswered?: boolean; isForwarded?: boolean; importance?: T.Importance; categories?: string[]; flagStart?: number | null; flagDue?: number | null }
 export type OpKind = 'read' | 'flag' | 'categories' | 'answered' | 'move' | 'delete' | 'append' | 'draft' | 'draft-delete'
   | 'folder-create' | 'folder-rename' | 'folder-delete' | 'folder-empty' | 'event-save' | 'event-delete' | 'event-respond' | 'contact-save' | 'contact-delete' | 'task-save' | 'task-delete';
 export interface Op { id: number; accountId: string; kind: OpKind; messageId: number | null; remoteKey: string | null; payload: Row; attempts: number; created: number }
 export interface Secret { password?: string; refreshToken?: string; accessToken?: string; expires?: number }
 
 export const imapKey = (folderId: number, uid: number) => `${folderId}:${uid}`;
-const ROW = `m.id, m.account_id, m.folder_id, m.subject, m.from_name, m.from_addr, m.to_text, m.received, m.size, m.preview, m.is_read, m.flag, m.is_answered, m.is_forwarded, m.is_draft, m.importance, m.has_attachments, m.categories`;
+const ROW = `m.id, m.account_id, m.folder_id, m.subject, m.from_name, m.from_addr, m.to_text, m.received, m.size, m.preview, m.is_read, m.flag, m.is_answered, m.is_forwarded, m.is_draft, m.importance, m.has_attachments, m.categories, m.flag_start, m.flag_due, m.remind_at`;
 const REC = `${ROW}, m.remote_id, m.uid, m.message_id, m.body_state, m.content_hash, m.content_shard`;
+const followUp = (r: Row): T.FollowUp => ({ flagStart: r.flag_start ? dayStart(r.flag_start) : null, flagDue: r.flag_due ? dayStart(r.flag_due) : null, remindAt: r.remind_at });
+/** The dates to store. What nobody mentions stays; without a flag there are none, and what is done needs no reminder. */
+function dates(flag: number, was: T.FollowUp | null, says: Partial<T.FollowUp>): [start: string | null, due: string | null, remind: number | null] {
+  const at = (k: keyof T.FollowUp) => says[k] === undefined ? was?.[k] ?? null : says[k], day = (t: number | null) => flag && t !== null ? dayText(t) : null;
+  return [day(at('flagStart')), day(at('flagDue')), flag === 1 ? at('remindAt') : null];
+}
 const toRow = (r: Row): T.MessageRow => ({
   id: r.id, accountId: r.account_id, folderId: r.folder_id, subject: r.subject, fromName: r.from_name, fromAddr: r.from_addr, to: r.to_text,
   received: r.received, size: r.size, preview: r.preview, isRead: !!r.is_read, flag: r.flag, isAnswered: !!r.is_answered, isForwarded: !!r.is_forwarded,
-  isDraft: !!r.is_draft, importance: r.importance, hasAttachments: !!r.has_attachments, categories: r.categories === '[]' ? [] : JSON.parse(r.categories),
+  isDraft: !!r.is_draft, importance: r.importance, hasAttachments: !!r.has_attachments, categories: r.categories === '[]' ? [] : JSON.parse(r.categories), ...followUp(r),
 });
 const toRec = (r: Row): MessageRec => ({ ...toRow(r), remoteId: r.remote_id, uid: r.uid, messageId: r.message_id, bodyState: r.body_state, content: r.content_hash ? { hash: r.content_hash, shard: r.content_shard } : null });
 const toFolder = (r: Row): FolderRec => ({ id: r.id, accountId: r.account_id, parentId: r.parent_id, name: r.name, role: r.role, total: r.total, unread: r.unread, favorite: !!r.favorite, position: r.position,
@@ -361,9 +369,10 @@ export class MailStore {
           if (this.db.get('SELECT 1 FROM messages WHERE id=? AND folder_id<>?', id, folderId)) elsewhere.push(id);
           if (this.db.get('SELECT 1 FROM ops WHERE message_id=?', id)) { this.db.run('UPDATE messages SET remote_id=COALESCE(remote_id,?), uid=COALESCE(uid,?) WHERE id=?', m.remoteId, m.uid ?? null, id); continue; }
           this.db.run(`UPDATE messages SET folder_id=?, remote_id=?, uid=?, message_id=COALESCE(?,message_id), subject=?, from_name=?, from_addr=?, to_text=?, recipients=?, received=?, size=?,
-            preview=CASE WHEN ?='' THEN preview ELSE ? END, is_read=?, flag=?, is_answered=MAX(is_answered,?), is_forwarded=MAX(is_forwarded,?), is_draft=?, importance=?, has_attachments=?, categories=COALESCE(?,categories) WHERE id=?`,
+            preview=CASE WHEN ?='' THEN preview ELSE ? END, is_read=?, flag=?, is_answered=MAX(is_answered,?), is_forwarded=MAX(is_forwarded,?), is_draft=?, importance=?, has_attachments=?, categories=COALESCE(?,categories), flag_start=?, flag_due=?, remind_at=? WHERE id=?`,
             folderId, m.remoteId, m.uid ?? null, m.messageId ?? null, m.subject, unturned(m.from.name), m.from.address, names(m.to), JSON.stringify(rec), m.received, m.size, m.preview ?? '', m.preview ?? '',
-            Number(m.isRead), m.flag, Number(m.isAnswered ?? 0), Number(m.isForwarded ?? 0), Number(m.isDraft ?? 0), m.importance ?? 1, Number(m.hasAttachments), m.categories ? JSON.stringify(m.categories) : null, id);
+            Number(m.isRead), m.flag, Number(m.isAnswered ?? 0), Number(m.isForwarded ?? 0), Number(m.isDraft ?? 0), m.importance ?? 1, Number(m.hasAttachments), m.categories ? JSON.stringify(m.categories) : null,
+            ...dates(m.flag, followUp(this.db.get<Row>('SELECT flag_start, flag_due, remind_at FROM messages WHERE id=?', id)!), m), id);
           // A draft edited elsewhere has new content behind the same id.
           if (m.isDraft) this.db.run('UPDATE messages SET body_state=0, index_state=0 WHERE id=? AND NOT EXISTS(SELECT 1 FROM drafts WHERE message_id=?)', id, id);
           continue;
@@ -383,24 +392,25 @@ export class MailStore {
   insert(accountId: string, folderId: number, m: Omit<RemoteMessage, 'remoteId'> & { remoteId?: string | null; content?: Stored | null }): number {
     const thread = m.references?.[0] ?? m.inReplyTo ?? m.messageId ?? null;
     const rec = people(m);
-    return Number(this.db.run(`INSERT INTO messages(account_id,folder_id,remote_id,uid,message_id,thread_key,subject,from_name,from_addr,to_text,recipients,received,size,preview,is_read,flag,is_answered,is_forwarded,is_draft,importance,has_attachments,categories,content_hash,content_shard,body_state)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, accountId, folderId, m.remoteId ?? null, m.uid ?? null, m.messageId ?? null, thread, m.subject, unturned(m.from.name), m.from.address, names(m.to), JSON.stringify(rec),
+    return Number(this.db.run(`INSERT INTO messages(account_id,folder_id,remote_id,uid,message_id,thread_key,subject,from_name,from_addr,to_text,recipients,received,size,preview,is_read,flag,is_answered,is_forwarded,is_draft,importance,has_attachments,categories,content_hash,content_shard,body_state,flag_start,flag_due,remind_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, accountId, folderId, m.remoteId ?? null, m.uid ?? null, m.messageId ?? null, thread, m.subject, unturned(m.from.name), m.from.address, names(m.to), JSON.stringify(rec),
       m.received, m.size, (m.preview ?? '').slice(0, 300), Number(m.isRead), m.flag, Number(m.isAnswered ?? 0), Number(m.isForwarded ?? 0), Number(m.isDraft ?? 0), m.importance ?? 1, Number(m.hasAttachments),
-      JSON.stringify(m.categories ?? []), m.content?.hash ?? null, m.content?.shard ?? null, m.content ? 1 : 0).lastInsertRowid);
+      JSON.stringify(m.categories ?? []), m.content?.hash ?? null, m.content?.shard ?? null, m.content ? 1 : 0, ...dates(m.flag, null, m)).lastInsertRowid);
   }
   /** Read/flag changes made on another device. */
   updateStates(accountId: string, items: RemoteState[]) {
-    const touched = new Set<number>();
+    const touched = new Set<number>(), dated: number[] = [];
     this.db.tx(() => {
       for (const s of items) {
-        const m = this.db.get<Row>('SELECT id, folder_id, is_read, flag, is_answered, is_forwarded, importance, categories FROM messages WHERE account_id=? AND remote_id=?', accountId, s.remoteId);
+        const m = this.db.get<Row>('SELECT id, folder_id, is_read, flag, is_answered, is_forwarded, importance, categories, flag_start, flag_due, remind_at FROM messages WHERE account_id=? AND remote_id=?', accountId, s.remoteId);
         if (!m || this.db.get('SELECT 1 FROM ops WHERE message_id=?', m.id)) continue;
-        const next = [Number(s.isRead ?? m.is_read), s.flag ?? m.flag, Number(s.isAnswered ?? m.is_answered), Number(s.isForwarded ?? m.is_forwarded), s.importance ?? m.importance, s.categories ? JSON.stringify(s.categories) : m.categories];
-        if ([m.is_read, m.flag, m.is_answered, m.is_forwarded, m.importance, m.categories].every((v, i) => v === next[i])) continue;
-        this.db.run('UPDATE messages SET is_read=?, flag=?, is_answered=?, is_forwarded=?, importance=?, categories=? WHERE id=?', ...next as Param[], m.id);
-        touched.add(m.folder_id);
+        const next = [Number(s.isRead ?? m.is_read), s.flag ?? m.flag, Number(s.isAnswered ?? m.is_answered), Number(s.isForwarded ?? m.is_forwarded), s.importance ?? m.importance, s.categories ? JSON.stringify(s.categories) : m.categories, ...dates(s.flag ?? m.flag, followUp(m), s)];
+        if ([m.is_read, m.flag, m.is_answered, m.is_forwarded, m.importance, m.categories, m.flag_start, m.flag_due, m.remind_at].every((v, i) => v === next[i])) continue;
+        this.db.run('UPDATE messages SET is_read=?, flag=?, is_answered=?, is_forwarded=?, importance=?, categories=?, flag_start=?, flag_due=?, remind_at=? WHERE id=?', ...next as Param[], m.id);
+        touched.add(m.folder_id); if (m.flag_start || m.flag_due || m.remind_at) dated.push(m.id);
       }
     });
+    this.relabel(dated);
     if (touched.size) this.onChange({ messages: [...touched], folders: true });
   }
   /** Gone from this folder on the server. If it moved, its content is kept for when it turns up again. */
@@ -457,15 +467,26 @@ export class MailStore {
       ?? Number(this.db.run('INSERT INTO folders(account_id,parent_id,name,position,complete) VALUES(?,?,?,100,1)', accountId, parent, name).lastInsertRowid);
     return parent!;
   }
-  private origin(m: Row): Origin { const f = this.db.get<Row>('SELECT name, role, remote_id FROM folders WHERE id=?', m.folder_id)!; return { account: m.account_id, folderId: m.folder_id, folder: f.remote_id ?? f.name, path: f.remote_id ? undefined : this.folderPath(m.folder_id), role: f.role, remoteId: m.remote_id, uid: m.uid, received: m.received, isRead: !!m.is_read, flag: m.flag, row: m.id, mine: !m.remote_id && this.db.get("SELECT 1 FROM ops WHERE message_id=? AND kind='append'", m.id) ? true : undefined }; }
+  private origin(m: Row): Origin { const f = this.db.get<Row>('SELECT name, role, remote_id FROM folders WHERE id=?', m.folder_id)!; return { account: m.account_id, folderId: m.folder_id, folder: f.remote_id ?? f.name, path: f.remote_id ? undefined : this.folderPath(m.folder_id), role: f.role, remoteId: m.remote_id, uid: m.uid, received: m.received, isRead: !!m.is_read, flag: m.flag, start: m.flag_start ?? undefined, due: m.flag_due ?? undefined, remind: m.remind_at ?? undefined, row: m.id, mine: !m.remote_id && this.db.get("SELECT 1 FROM ops WHERE message_id=? AND kind='append'", m.id) ? true : undefined }; }
   /** Content first, then the reference to it. A crash between the two leaves an unused copy, never a broken message. */
   saveBodies(items: { id: number; raw: Uint8Array }[]) {
     const rows = items.map(i => ({ ...i, m: this.db.get<Row>('SELECT * FROM messages WHERE id=?', i.id) })).filter(i => i.m) as { id: number; raw: Uint8Array; m: Row }[];
     if (!rows.length) return;
+    // Moved by another program over IMAP, a message comes back as a new one with a flag and no more. The days are still with the old one.
+    const dated = rows.filter(r => r.m.flag && !r.m.flag_start && !r.m.flag_due && !r.m.remind_at && !r.m.content_hash && this.datesFrom(r.m, sha256(r.raw)));
     const refs = this.content.put(rows.map(r => ({ raw: r.raw, origin: this.origin(r.m) })));
     this.db.tx(() => rows.forEach((r, i) => this.db.run('UPDATE messages SET content_hash=?, content_shard=?, body_state=1, body_error=NULL, index_state=0, size=MAX(size,?) WHERE id=?', refs[i]!.hash, refs[i]!.shard, r.raw.length, r.id)));
     this.dropContent(rows.filter((r, i) => r.m.content_hash && (r.m.content_hash !== refs[i]!.hash || r.m.content_shard !== refs[i]!.shard)).map(r => ({ hash: r.m.content_hash, shard: r.m.content_shard })));
     for (const r of rows) this.onChange({ body: r.id });
+    if (dated.length) this.changed(dated.map(r => ({ folderId: r.m.folder_id })));
+  }
+  private datesFrom(m: Row, hash: string): boolean {
+    const gone = this.db.get<Row>('SELECT content_shard s FROM departed WHERE account_id=? AND content_hash=?', m.account_id, hash), o = gone && this.content.labelOf({ hash, shard: gone.s });
+    const d = this.db.get<Row>('SELECT flag_start, flag_due, remind_at FROM messages WHERE account_id=? AND content_hash=? AND id<>? AND flag=1 AND flag_due IS NOT NULL', m.account_id, hash, m.id) ?? (o && { flag_start: o.start ?? null, flag_due: o.due ?? null, remind_at: o.remind ?? null });
+    if (!d || !Object.values(d).some(Boolean)) return false;
+    Object.assign(m, d); if (m.flag !== 1) m.remind_at = null;
+    this.db.run('UPDATE messages SET flag_start=?, flag_due=?, remind_at=? WHERE id=?', m.flag_start, m.flag_due, m.remind_at, m.id);
+    return true;
   }
   /** retryIn: try again after that many ms. Leave out when trying again can't help. */
   bodyFailed(id: number, error: string, retryIn?: number) {
@@ -721,7 +742,7 @@ export class MailStore {
       : this.db.get<{ id: number }>('SELECT id FROM folders WHERE account_id=? AND remote_id=?', account, o.folder)?.id
         ?? Number(this.db.run('INSERT INTO folders(account_id,name,remote_id,position,complete) VALUES(?,?,?,100,?)', account, o.folder.split(/[/.]/).at(-1) || 'Recovered', local ? null : o.folder, Number(local)).lastInsertRowid));
     // IMAP numbers include the folder's old local id, so only trust ones from providers with lasting ids.
-    const id = this.insert(account, folder, { ...meta, isDraft: role === 'drafts', remoteId: local || /^\d+:\d+$/.test(o.remoteId ?? '') ? null : o.remoteId, received: o.received || Date.now(), isRead: o.isRead, flag: o.flag as T.FlagState, content: ref });
+    const id = this.insert(account, folder, { ...meta, isDraft: role === 'drafts', remoteId: local || /^\d+:\d+$/.test(o.remoteId ?? '') ? null : o.remoteId, received: o.received || Date.now(), isRead: o.isRead, flag: o.flag as T.FlagState, ...followUp({ flag_start: o.start, flag_due: o.due, remind_at: o.remind ?? null }), content: ref });
     // Written here, and the server may never have had it. Both of these look for it there before adding it.
     if (unsent) this.queue(account, role === 'drafts' ? 'draft' : 'append', id, null, role === 'drafts' ? { from: folder, fromRemote: null, uid: null, look: true } : { to: folder, look: true });
     return true;
@@ -756,12 +777,19 @@ export class MailStore {
     if (undoable) this.pushUndo(read ? 'Marked as read' : 'Marked as unread', () => this.setRead(ms.map(m => m.id), !read));
     this.changed(ms);
   }
-  setFlag(ids: number[], flag: T.FlagState) {
-    const ms = this.messages(ids).filter(m => m.flag !== flag);
+  setFlag(ids: number[], flag: T.FlagState, when: Partial<T.FollowUp> = {}) { this.putFlags(new Map(ids.map(id => [id, { ...when, flag }])), flag === 1 ? 'Flagged' : flag === 2 ? 'Marked complete' : 'Flag cleared'); }
+  private putFlags(to: Map<number, { flag: T.FlagState } & Partial<T.FollowUp>>, label: string) {
+    const ms = this.messages([...to.keys()]).map(m => { const t = to.get(m.id)!; return { m, was: [m.flag, ...dates(m.flag, null, m)] as const, now: [t.flag, ...dates(t.flag, m, t)] as const }; }).filter(x => x.now.some((v, i) => v !== x.was[i]));
     if (!ms.length) return;
-    this.db.tx(() => { for (const m of ms) { this.db.run('UPDATE messages SET flag=? WHERE id=?', flag, m.id); this.queueRemote(m.accountId, 'flag', m.id, null, { value: flag }); } });
-    this.pushUndo(flag === 1 ? 'Flagged' : flag === 2 ? 'Marked complete' : 'Flag cleared', () => { for (const f of [0, 1, 2] as const) this.setFlag(ms.filter(m => m.flag === f).map(m => m.id), f); });
-    this.changed(ms); this.onChange({ tasks: true });
+    this.db.tx(() => { for (const { m, was, now: [flag, start, due, remind] } of ms) {
+      this.db.run('UPDATE messages SET flag=?, flag_start=?, flag_due=?, remind_at=? WHERE id=?', flag, start, due, remind, m.id);
+      // Of the servers only Microsoft 365 has room for the days. The reminder is this computer's own.
+      const days = flag === 1 && [start, due, was[1], was[2]].some(Boolean) && this.account(m.accountId).kind === 'graph';
+      if (flag !== was[0] || (days && (start !== was[1] || due !== was[2]))) this.queueRemote(m.accountId, 'flag', m.id, null, { value: flag, ...(days ? { start, due } : {}) });
+    } });
+    this.relabel(ms.map(x => x.m.id));
+    this.pushUndo(label, () => this.putFlags(new Map(ms.map(({ m }) => [m.id, { flag: m.flag, flagStart: m.flagStart, flagDue: m.flagDue, remindAt: m.remindAt }])), label));
+    this.changed(ms.map(x => x.m)); this.onChange({ tasks: true });
   }
   setCategoriesOf(ids: number[], categories: string[]) {
     const ms = this.messages(ids), value = [...new Set(categories)];

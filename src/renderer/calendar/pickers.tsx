@@ -86,11 +86,11 @@ export function MonthNavigator({ value, onPick, months = 1, marked, isBold, onWe
 const shortDate = (t: number) => fmt({ weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }).format(t);
 
 /** A date you can type or pick. `value` null shows an empty box. */
-export function DateField({ value, onChange, label, id, invalid, placeholder = 'None' }: { value: number | null; onChange: (day: number) => void; label: string; id?: string; invalid?: boolean; placeholder?: string }) {
+export function DateField({ value, onChange, onClear, label, id, invalid, placeholder = 'None' }: { value: number | null; onChange: (day: number) => void; /** Where no date is a choice. */ onClear?: () => void; label: string; id?: string; invalid?: boolean; placeholder?: string }) {
   const [text, setText] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLSpanElement>(null), reopen = useRef(0);
-  const commit = () => { if (text !== null) { const d = L.parseDate(text, Date.now()); if (d !== null) onChange(d); setText(null); } };
+  const commit = () => { if (text !== null) { const d = L.parseDate(text, Date.now()); if (d !== null) onChange(d); else if (!text.trim()) onClear?.(); setText(null); } };
   return <span className="date-field" ref={box}>
     <input id={id} aria-label={label} aria-invalid={invalid || undefined} placeholder={placeholder} value={text ?? (value === null ? '' : shortDate(value))} onChange={e => setText(e.target.value)} onFocus={e => e.target.select()} onBlur={commit}
       onKeyDown={e => {
@@ -102,6 +102,7 @@ export function DateField({ value, onChange, label, id, invalid, placeholder = '
     {open && <Popup anchor={box.current!} label={label} className="date-popup" onClose={() => { setOpen(false); reopen.current = performance.now(); }}>
       <MonthNavigator value={value ?? Date.now()} onPick={d => { onChange(d); setOpen(false); }} />
       <button className="btn" onClick={() => { onChange(L.startOfDay(Date.now())); setOpen(false); }}>Today</button>
+      {onClear && <button className="btn" onClick={() => { onClear(); setOpen(false); }}>{placeholder}</button>}
     </Popup>}
   </span>;
 }

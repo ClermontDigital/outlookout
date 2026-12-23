@@ -1,8 +1,9 @@
-import type { ComposeMode, FlagState, Folder, MessageRow } from '../../shared/types.ts';
+import type { ComposeMode, FlagState, FollowUp, Folder, MessageRow } from '../../shared/types.ts';
 import { call, command, shortcut } from '../lib/api.ts';
 import { attempt, get, openDialog, set, toast } from '../lib/store.ts';
 import type { MenuItem } from '../lib/ui.tsx';
 import { byRole, folderById, isMailbox, moveItems } from './folders.ts';
+import { followUps } from './followup.ts';
 import { plural, senderOf } from './format.ts';
 import { list, setQuery } from './list.ts';
 import { setUi } from './ui-state.ts';
@@ -47,7 +48,11 @@ export const pickMove = (t: Target) => { if (t.ids.length) setUi({ picker: { tit
 export function setRead(t: Target, isRead: boolean) { if (t.ids.length) { if (!isRead && t.ids.length === 1) list.keepUnread = t.ids[0]!; list.patch(t.ids, { isRead }); void attempt(call('messages.setRead', t.ids, isRead)); } }
 export const anyUnread = (t: Target) => t.rows.some(r => !r.isRead);
 export const toggleRead = (t: Target) => setRead(t, anyUnread(t));
-export function setFlag(t: Target, flag: FlagState) { if (t.ids.length) { list.patch(t.ids, { flag }); void attempt(call('messages.setFlag', t.ids, flag)); } }
+export function setFlag(t: Target, flag: FlagState, when?: Partial<FollowUp>) {
+  if (!t.ids.length) return;
+  list.patch(t.ids, { flag, ...(flag === 0 ? { flagStart: null, flagDue: null, remindAt: null } : flag === 2 ? { remindAt: null } : when) });
+  void attempt(call('messages.setFlag', t.ids, flag, when));
+}
 /** One click flags; the next marks it done; the next flags it again. */
 export const cycleFlag = (t: Target) => setFlag(t, t.rows.some(r => r.flag !== 1) ? 1 : 2);
 
@@ -93,10 +98,15 @@ export function categoryItems(t: Target): MenuItem[] {
     ...get().categories.map(c => ({ label: c.name, swatch: c.color, disabled: none, checked: t.rows.length && t.rows.every(r => r.categories.includes(c.name)) ? true : undefined, run: () => void categorize(t, c.name) })),
     'separator', { label: 'Manage categories…', icon: 'tag', run: () => openDialog('categories') }];
 }
-export function flagItems(t: Target): MenuItem[] {
-  const none = !t.ids.length;
-  return [{ label: 'Flag message', icon: 'flag', disabled: none, run: () => setFlag(t, 1) }, { label: 'Mark complete', icon: 'checkmark', disabled: none, run: () => setFlag(t, 2) }, 'separator', { label: 'Clear flag', icon: 'flag_off', disabled: none || !t.rows.some(r => r.flag), run: () => setFlag(t, 0) }];
+/** The follow-up menu, for messages here and in Tasks. now: the days a flagged one has. */
+export function followItems(set: (flag: FlagState, when?: Partial<FollowUp>) => void, now: () => FollowUp | null | Promise<FollowUp | null>, flagged: boolean, none = false): MenuItem[] {
+  const day = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+  const own = async (remind: boolean) => openDialog('follow-up', { now: await attempt(Promise.resolve(now())), remind, onSave: (when: FollowUp) => set(1, when) });
+  return [...followUps().map(c => ({ label: c.label, icon: 'flag', disabled: none, shortcut: c.when.flagDue === null ? undefined : day.format(c.when.flagDue), run: () => set(1, c.when) })),
+    { label: 'Custom…', icon: 'calendar_month', disabled: none, run: () => void own(false) }, 'separator', { label: 'Add reminder…', icon: 'alert', disabled: none, run: () => void own(true) },
+    { label: 'Mark complete', icon: 'checkmark', disabled: none, run: () => set(2) }, { label: 'Clear flag', icon: 'flag_off', disabled: none || !flagged, run: () => set(0) }];
 }
+export function flagItems(t: Target): MenuItem[] { const m = t.rows.find(r => r.flag); return followItems((flag, when) => setFlag(t, flag, when), () => m ?? null, Boolean(m), !t.ids.length); }
 export const inJunk = (t: Target) => folderOf(t)?.role === 'junk';
 export function junkItems(t: Target): MenuItem[] {
   const none = !t.ids.length, j = inJunk(t);

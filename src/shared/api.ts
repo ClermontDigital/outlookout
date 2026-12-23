@@ -32,7 +32,8 @@ export interface EngineApi {
   'messages.get': (id: number) => Promise<T.MessageDetail | null>;
   /** quiet: an automatic change (opened long enough), so Undo skips over it. */
   'messages.setRead': (ids: number[], read: boolean, quiet?: boolean) => void;
-  'messages.setFlag': (ids: number[], flag: T.FlagState) => void;
+  /** when: dates that are left out stay as they are. Clearing the flag clears them. */
+  'messages.setFlag': (ids: number[], flag: T.FlagState, when?: Partial<T.FollowUp>) => void;
   'messages.setCategories': (ids: number[], categories: string[]) => void;
   'messages.move': (ids: number[], folderId: number) => void;
   'messages.archive': (ids: number[]) => void;
