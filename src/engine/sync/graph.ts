@@ -465,7 +465,7 @@ export class GraphProvider implements Provider {
   /** Create something once, even if we're interrupted between the server making it and us writing that down. */
   private async make(op: Op, create: () => Promise<string>, search: () => Promise<string | null>): Promise<string> {
     const key = this.kv('making'), [last, made] = (this.store.kv(key) ?? '').split(' ');
-    const before = last === String(op.id) ? made ?? await search() : null;
+    const before = last === String(op.id) ? made ?? await search() : op.payload.look ? await search() : null; // look: after a rebuild nobody knows whether it is there already
     if (!before) this.store.setKv(key, `${op.id}`);
     const id = before ?? await create();
     this.store.setKv(key, `${op.id} ${id}`);

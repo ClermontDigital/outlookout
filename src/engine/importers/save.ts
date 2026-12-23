@@ -17,7 +17,7 @@ export function saveBatch(store: MailStore, accountId: string, items: Incoming[]
   const paths = new Map([...folders.keys()].map(id => [id, store.folderPath(id)]));
   const refs = store.content.put(fresh.map(({ raw, gz, folderId, meta }) => {
     const f = folders.get(folderId)!;
-    const origin: Origin = { account: accountId, folder: f.remoteId ?? f.name, path: f.remoteId ? undefined : paths.get(folderId), role: f.role, remoteId: null, received: meta.received, isRead: meta.isRead, flag: meta.flag };
+    const origin: Origin = { account: accountId, folderId, folder: f.remoteId ?? f.name, path: f.remoteId ? undefined : paths.get(folderId), role: f.role, remoteId: null, received: meta.received, isRead: meta.isRead, flag: meta.flag };
     return { raw, gz, origin };
   }));
   const added = store.db.tx(() => fresh.map((i, n) => store.insert(accountId, i.folderId, { ...i.meta, size: i.raw.length, content: refs[n]! })));

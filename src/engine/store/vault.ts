@@ -116,12 +116,12 @@ export class Vault {
   /** Put the newest sound backup in the index's place, or an empty index when every backup has been read and is no good. */
   private replace() {
     const next = `${this.indexFile}.new`, clear = (file: string) => { for (const s of PARTS) rmSync(file + s, { force: true }); };
-    let from: { at: number } | null = null;
+    let from: { at: number } | null = null, writing = false;
     for (const b of this.backups()) {
       clear(next);
       copyFlushed(b.file, next); // no room for it is no reason to go without
       let db: Db | null = null;
-      try { db = new Db(next); if (!db.check('quick').length) { this.prepare(db, true); from = b; } }
+      try { db = new Db(next); if (!db.check('quick').length) { this.prepare(db, true); writing = Boolean(db.get('SELECT 1 FROM drafts')); from = b; } }
       catch (e) { if (!isDamage(e)) throw e; }
       finally { db?.close(); }
       if (from) break;
@@ -132,7 +132,7 @@ export class Vault {
     // What is left of the old index's log must never be applied to the new one.
     this.setAside();
     flush(next); renamePatiently(next, this.indexFile); clear(next);
-    this.note('repair', from ? `Restored the mail index from the backup made ${new Date(from.at).toLocaleString()}.` : 'Rebuilding the mail index from your stored messages.');
+    this.note('repair', from ? `Restored the mail index from the backup made ${new Date(from.at).toLocaleString()}.${writing ? ' A message you were writing then is back in Drafts, even if it has been sent since. Check Sent Items before sending it.' : ''}` : 'Rebuilding the mail index from your stored messages.');
   }
   private prepare(db: Db, old: boolean) {
     migrate(db);

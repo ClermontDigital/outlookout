@@ -32,11 +32,11 @@ Rules the code keeps to:
 2. **One owner.** Files are opened with an exclusive lock, so a second copy of Lookout can't write to them.
 3. **Local disk only.** Mail lives in `%LOCALAPPDATA%\Lookout` or `~/Library/Application Support/Lookout`, never the roaming profile, which may be a network share.
 4. **Check after a crash.** A normal exit leaves a marker. If it's missing, the index is checked before use.
-5. **Only proven damage starts a repair.** That means SQLite reporting a corrupt file, or a checksum that doesn't match. A full disk, a locked file or a refused permission is *not* damage: everything stays where it is and is tried again.
+5. **Only proven damage starts a repair.** That means SQLite reporting a corrupt file, or a checksum that doesn't match. A full disk, a locked file or a refused permission is *not* damage: everything stays where it is and is tried again. Nor is a missing content file, which an antivirus program may have taken: Lookout says so, fetches what a server also has, keeps every reference, and reads the file again when it's back. Its number is never reused.
 6. **Nothing is given up before its replacement is safe.** The old file is set aside only once the restored one is recorded on disk, so a crash during a repair just means repairing again. Repairs run while the app is in use.
 7. **Backups are proved.** Every backup gets a full integrity check before it's kept. Because it's a page-for-page copy, that checks the live index too.
 8. **Damaged files are kept.** They're moved to `quarantine/`. Damaged content files stay there; of damaged indexes, the newest few are kept.
-9. **The content files can rebuild the index.** Each item records its account, folder and state, and accounts, folders, rules and settings are also kept in `profile.json`. Unsent mail comes back as a draft, never as something that might be sent twice.
+9. **The content files can rebuild the index.** Each item records its account, folder and state, and accounts, folders, rules and settings are also kept in `profile.json`. Unsent mail comes back as a draft, never as something that might be sent twice. A content file that wasn't there during a rebuild is gone through when it turns up.
 10. **No message can stop the app twice.** Messages being read are noted on disk (`careful.ts`). One that crashes or hangs the engine is left alone from then on, and shown as unreadable.
 11. **A removed account is really removed**, from the index, the content files, the search index and the backups. The exception is a damaged file already in `quarantine/`, which can still hold its mail.
 
@@ -47,7 +47,7 @@ What this can't protect: mail that exists *only* on this computer and sits in th
 Every change is applied to the local store at once and queued in the `ops` table in the same transaction. Each account's loop sends queued changes in order, then fetches what's new, then waits. A message with changes still queued ignores what the server says about it, so nothing you did is undone by a slow connection.
 
 - **Microsoft 365** uses Microsoft Graph delta queries with immutable ids. The position is saved after every page, so an interrupted download carries on where it stopped.
-- **IMAP** compares message numbers, uses IDLE for new mail and CONDSTORE where the server has it, and copes with renumbered folders by matching on Message-ID.
+- **IMAP** compares message numbers, uses IDLE for new mail and CONDSTORE where the server has it, and copes with renumbered folders by matching on Message-ID, size, time, subject and sender together.
 - **Sending** marks a message as sending on disk first. If Lookout stops before hearing back, it asks you to check rather than risk sending twice.
 
 ## Showing mail safely

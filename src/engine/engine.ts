@@ -8,7 +8,7 @@ import { runVerify } from './importers/worker-client.ts';
 import { Manager } from './manager.ts';
 import { bodyDocument, buildMail, esc, hasRemoteImages, newMessageId, parseMail, previewOf, summarize, textOf, type Parsed } from './mime.ts';
 import { isDamage, isStorage, trouble, type Row } from './store/db.ts';
-import { sha256 } from './store/content.ts';
+import { ContentAway, sha256 } from './store/content.ts';
 import { MailStore, type Change, type Secret } from './store/mailstore.ts';
 import { Pim } from './store/pim.ts';
 import { checkLogin, detect } from './sync/detect.ts';
@@ -86,7 +86,7 @@ export function createEngine(o: EngineOptions) {
       const to = Object.values(JSON.parse(r.recipients) as Record<string, { name: string; address: string }[]>).flat().map(a => `${a.name} ${a.address}`).join(' ');
       let body = '', files = '', extra: { preview?: string; files?: boolean } = {};
       if (r.body_state === 1 && r.content_hash) {
-        const raw = store.raw(r.id);
+        let raw: Buffer | null = null; try { raw = store.raw(r.id); } catch (e) { if (!(e instanceof ContentAway)) throw e; } // indexed again when its file is back
         if (raw) try { await store.careful.read(r.content_hash, async () => { const p = await parseMail(raw); body = textOf(p).slice(0, 400_000); files = p.parts.map(x => x.name).join(' '); extra = { preview: previewOf(p), files: p.parts.some(x => !x.inline && !/^text\/calendar/.test(x.mime)) }; }); } catch { /* unreadable mail is still findable by its headers */ }
       }
       docs.push({ id: r.id as number, subject: r.subject as string, sender: `${r.from_name} ${r.from_addr}`, recipients: to, body, files });
@@ -117,6 +117,10 @@ export function createEngine(o: EngineOptions) {
     every(1500, async () => { while (!stopping && await indexSome()) await tick(5); }, 500);
     every(HOUR, async () => { if (Date.now() - (store.vault.backups()[0]?.at ?? 0) > 6 * HOUR && store.stats().messages) await backup(); }, 3 * 60_000);
     every(24 * HOUR, () => store.tidy(), 20 * 60_000);
+    every(60_000, async () => {
+      await store.watchFiles();
+      if (!store.vault.restored && store.strangers().length) await (mending = putBack(() => {}).then(() => {}, e => { if (!isStorage(e)) throw e; }));
+    }, 3000);
     every(30_000, () => { for (const event of pim.dueReminders(Date.now())) o.emit({ type: 'reminder', event }); }, 5000);
     void store.finishRemovals().then(async () => { if (store.kv('forget')) await forget(); }).catch(fatal);
     void (async () => { for (const id of leftovers) if (!stopping && composer.unfinished().includes(id)) await composer.close(id).catch(fatal); })();
@@ -135,13 +139,15 @@ export function createEngine(o: EngineOptions) {
 
   const closing = new Set<Promise<void>>();
   let mending: Promise<void> | null = null;
+  const putBack = (progress: (n: number) => void) => store.reconcile(raw => store.careful.read(sha256(raw), () => summarize(raw)), { signal: halt.signal, progress });
   async function mend() {
     await tick(); // the windows hear "ready" first
     const say = (message: string) => o.emit({ type: 'engine', state: 'repairing', message });
     say('Repairing your mailbox. Your mail is safe, and you can carry on meanwhile.');
-    for (let last = 0; !stopping;) {
+    let begun = false;
+    for (let last = 0, waits = 0; !stopping; waits++) {
       try {
-        await store.reconcile(raw => store.careful.read(sha256(raw), () => summarize(raw)), { signal: halt.signal, progress: n => { if (Date.now() - last > 1000) { last = Date.now(); store.onChange({ folders: true, messages: store.folders().map(f => f.id) }); say(`Repairing your mailbox: ${n.toLocaleString()} messages put back so far. You can carry on meanwhile.`); } } });
+        await putBack(n => { if (Date.now() - last > 1000) { last = Date.now(); store.onChange({ folders: true, messages: store.folders().map(f => f.id) }); say(`Repairing your mailbox: ${n.toLocaleString()} messages put back so far. You can carry on meanwhile.`); } });
         break;
       } catch (e) {
         if (stopping) return;
@@ -149,12 +155,14 @@ export function createEngine(o: EngineOptions) {
         console.error('repair waiting', (e as Error).stack);
         const why = isStorage(e) ? trouble(e) : 'It goes on by itself in a minute.';
         store.vault.note('problem', `Putting your mail back had to wait. ${why}`); say(`Repairing your mailbox had to wait. ${why}`);
-        await Promise.race([tick(60_000), new Promise(r => halt.signal.addEventListener('abort', r, { once: true }))]);
+        // One file that can't be opened is no reason to go without new mail. What it holds is matched up when it can be.
+        if (!begun) { begun = true; begin(); }
+        await Promise.race([tick(60_000 * Math.min(2 ** waits, 15)), new Promise(r => halt.signal.addEventListener('abort', r, { once: true }))]);
       }
     }
     if (stopping) return;
     o.emit({ type: 'engine', state: 'ready' });
-    begin();
+    if (!begun) begin();
   }
 
   async function status(): Promise<HealthStatus> {
@@ -292,7 +300,10 @@ export function createEngine(o: EngineOptions) {
         let bad = 0, unread = ''; const files = store.content.list();
         for (const f of files) try { if (!await store.content.verify(f)) { bad++; await store.repairContent(f); } } catch (e) { if (isDamage(e)) throw e; unread = trouble(e); }
         store.vault.checked();
+        await store.completeUnread(raw => store.careful.read(sha256(raw), () => summarize(raw)));
+        await store.watchFiles(); const away = store.away();
         if (unread) store.vault.note('problem', `Some mail files could not be checked. ${unread}`);
+        else if (away.length) store.vault.note('problem', new ContentAway(away[0]!).message);
         else if (!bad && copied === 'ok') store.vault.note('ok', `Checked ${store.stats().messages.toLocaleString()} messages and everything is in order.`);
       } finally { checking = false; o.emit({ type: 'health' }); }
       return status();
@@ -316,7 +327,7 @@ export function createEngine(o: EngineOptions) {
     },
     async stop() {
       stopping = true; halt.abort();
-      await Promise.all([manager.stop(), store.vault.halt(), mending, Promise.race([Promise.all(closing), tick(2000)])]);
+      await Promise.all([manager.stop(), store.vault.halt(), mending?.catch(() => {}), Promise.race([Promise.all(closing), tick(2000)])]);
       if (timer) clearTimeout(timer);
       store.close();
     },

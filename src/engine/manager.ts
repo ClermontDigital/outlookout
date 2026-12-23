@@ -141,6 +141,7 @@ class Runner {
         if (kind === 'gone') { store.opDone(op.id); continue; }
         if (kind === 'offline' || kind === 'auth') throw e;
         // A busy server is asked again for days. Anything nobody foresaw gets a good few hours.
+        if ((e as MailError).queued) { store.opRetry(op.id, (e as Error).message, (e as MailError).retryAfter ?? 1000, false); return; }
         if (kind === 'retry' && op.attempts < (e instanceof MailError ? 300 : 40)) { store.opRetry(op.id, (e as Error).message, (e as MailError).retryAfter ?? Math.min(2000 * 2 ** Math.min(op.attempts, 12), 600_000)); return; }
         // The server won't have it. Drop the change, say so, and re-read those folders so what's shown is the truth.
         console.error('change refused', op.kind, (e as Error).message);
@@ -201,11 +202,12 @@ class Runner {
    */
   private async outbox() {
     const { signal } = this.stopper, { store } = this.o;
-    const again = (id: number, state: string, error: string | null, inMs = 0) => { store.db.run('UPDATE outbox SET state=?, error=?, attempts=attempts+1, send_after=? WHERE message_id=?', state, error, Date.now() + inMs, id); this.touch(id); };
+    const again = (id: number, state: string, error: string | null, inMs = 0) => { this.results.set(id, { state, error, at: Date.now() + inMs }); this.writeResults(); };
+    this.writeResults();
     if (!this.swept) for (const o of store.db.all<Row>("SELECT message_id id FROM outbox WHERE account_id=? AND state='sending'", this.id)) again(o.id, 'uncertain', 'Lookout closed while this was being sent, so it may or may not have gone. Check Sent Items before sending it again.');
     this.swept = true;
     while (!signal.aborted) {
-      this.fileAccepted();
+      this.writeResults(); this.fileAccepted();
       const o = this.closing ? undefined : store.db.get<Row>("SELECT * FROM outbox WHERE account_id=? AND state='queued' AND send_after<=? ORDER BY send_after LIMIT 1", this.id, Date.now());
       if (!o) { await sleep(1000, signal); continue; }
       const id = o.message_id as number, envelope = JSON.parse(o.envelope) as Envelope, raw = store.raw(id);
@@ -223,6 +225,11 @@ class Runner {
       } finally { this.sending = null; }
       this.fileAccepted();
     }
+  }
+  /** How sending went, until that is on disk. Otherwise a full disk would leave a message at "sending" with nobody to try it again. */
+  private results = new Map<number, { state: string; error: string | null; at: number }>();
+  private writeResults() {
+    for (const [id, r] of this.results) { this.o.store.db.run('UPDATE outbox SET state=?, error=?, attempts=attempts+1, send_after=? WHERE message_id=?', r.state, r.error, r.at, id); this.results.delete(id); this.touch(id); }
   }
   /** Out of the Outbox and into Sent Items. If this can't be written now it is done as soon as it can. */
   private fileAccepted() {

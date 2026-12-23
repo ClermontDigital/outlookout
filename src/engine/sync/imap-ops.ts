@@ -77,7 +77,7 @@ export class Changes {
   private async open(p: { path: string; folderId: number }): Promise<ImapFlow> {
     const { c, box } = await this.h.line.open(p.path), known = this.folder(p.folderId)?.uidvalidity;
     // Sync puts the new numbers in place first; until then any number held here could be the wrong message.
-    if (known && known !== String(box.uidValidity)) { this.h.outdated(p.folderId); throw new MailError('retry', 'The server reorganised this folder. Reading it again first.', 1000); }
+    if (known && known !== String(box.uidValidity)) { this.h.outdated(p.folderId); throw Object.assign(new MailError('retry', 'The server reorganised this folder. Reading it again first.', 1000), { queued: true }); }
     return c;
   }
   /** The numbers of every message in a folder that fits. Finding none is always safe: the server is left as it is, and sync shows what it has. */
@@ -281,7 +281,7 @@ export class Changes {
     if (!m || !folder || m.remoteId) return;
     const flags = [...m.isRead ? ['\\Seen'] : [], ...m.flag === 1 ? ['\\Flagged'] : m.flag === 2 ? [COMPLETE] : [], ...m.isAnswered ? ['\\Answered'] : [], ...m.isForwarded ? [FORWARDED] : [], ...m.isDraft ? ['\\Draft'] : [], ...m.categories.map(toKeyword)];
     // Some servers file sent mail themselves, and an upload may have worked just before a crash.
-    await this.upload(m, folder, flags, folder.role === 'sent' || op.attempts > 0 || op.created < this.started);
+    await this.upload(m, folder, flags, folder.role === 'sent' || op.payload.look || op.attempts > 0 || op.created < this.started);
   }
   private async draft(op: Op) {
     await this.h.ready();

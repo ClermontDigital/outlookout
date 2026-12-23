@@ -1,3 +1,4 @@
+import { statfsSync } from 'node:fs';
 import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlite';
 
 export type Param = SQLInputValue;
@@ -15,13 +16,19 @@ export function isDamage(e: unknown): boolean {
 /** The disk or a file on it got in the way: full, locked, not allowed. The work itself is fine and can be done later. */
 export function isStorage(e: unknown): boolean {
   const x = e as { errcode?: number; code?: string; syscall?: string } | null | undefined;
-  return x?.errcode !== undefined || (/^E(NOSPC|DQUOT|ROFS|IO|MFILE|ACCES|PERM|BUSY)$/.test(x?.code ?? '') && x?.syscall !== 'connect');
+  return x?.errcode !== undefined || (/^E(NOSPC|DQUOT|ROFS|IO|MFILE|ACCES|PERM|BUSY|AWAY)$/.test(x?.code ?? '') && x?.syscall !== 'connect');
 }
+
+/** Where the mail is, to tell a full disk from other reasons a file can't be opened. */
+let place = '';
+export const keptIn = (dir: string) => { place = dir; };
+const crammed = () => { try { const d = statfsSync(place); return d.bavail * d.bsize < 2 ** 20; } catch { return false; } };
 
 /** What went wrong with a file, in words for the person using the app. */
 export function trouble(e: unknown, next = ' and Lookout will carry on by itself'): string {
   const code = ((e as { errcode?: number })?.errcode ?? 0) & 0xff, sys = (e as { code?: string })?.code;
-  if (code === 13 || sys === 'ENOSPC') return `This computer's disk is full. Free up some space${next}.`;
+  if (sys === 'EAWAY') return (e as Error).message;
+  if (code === 13 || sys === 'ENOSPC' || (code === 14 || code === 10) && crammed()) return `This computer's disk is full. Free up some space${next}.`;
   if (code === 14 || code === 8 || code === 3 || /^E(ACCES|PERM|ROFS)$/.test(sys ?? '')) return 'Lookout isn\'t being allowed to use its mail files. A backup or antivirus program may have them open.';
   if (code === 5 || code === 6 || sys === 'EBUSY') return 'Another program has Lookout\'s mail files open.';
   if (code === 11 || code === 26) return 'Something in Lookout\'s mail files is damaged. It is being repaired now, and no mail is thrown away.';

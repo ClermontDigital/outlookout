@@ -8,6 +8,7 @@ import type { FolderRec, MailStore, MessageRec, Op, Secret } from './store/mails
 export type ErrorKind = 'offline' | 'retry' | 'auth' | 'gone' | 'rejected';
 export class MailError extends Error {
   kind: ErrorKind; retryAfter?: number;
+  /** Something else has to finish first, however long that takes. Not a failed attempt. */ queued?: boolean;
   /** message is shown to people, so write it in plain language. */
   constructor(kind: ErrorKind, message: string, retryAfter?: number) { super(message); this.kind = kind; this.retryAfter = retryAfter; }
 }

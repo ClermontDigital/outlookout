@@ -1,7 +1,7 @@
 // What happens to people's mail when something goes wrong: damage, a full disk, a locked file, a crash at a bad moment.
 // The rule: only proven damage starts a repair, and nothing is set aside until what replaces it is safely recorded.
 import assert from 'node:assert/strict';
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -20,7 +20,7 @@ const mail = (n: number, extra: Partial<RemoteMessage> = {}): RemoteMessage => (
 const raw = (n: number, words = 300) => Buffer.from(`From: ann@example.com\r\nTo: me@example.com\r\nSubject: Subject ${n}\r\nMessage-ID: <m${n}@example.com>\r\n\r\nBody ${n} ${Array.from({ length: words }, () => Math.random().toString(36)).join(' ')}`);
 const account = (s: MailStore, kind: 'imap' | 'graph' = 'imap') => { const id = s.addAccount({ kind, email: 'me@example.com', name: 'Me', config: {}, secret: '{}' }); return { id, inbox: s.role(id, 'inbox').id, sent: s.role(id, 'sent').id, trash: s.role(id, 'trash').id, drafts: s.role(id, 'drafts').id }; };
 /** Messages that exist only on this computer. */
-function keep(s: MailStore, count: number, words?: number) { const f = s.createFolder(s.localId(), null, 'Old job'), ids: number[] = []; for (let i = 0; i < count; i++) { const id = s.insert(s.localId(), f.id, { ...mail(i), remoteId: null }); s.saveBodies([{ id, raw: raw(i, words) }]); ids.push(id); } return { folder: f.id, ids }; }
+function keep(s: MailStore, count: number, words?: number) { const f = s.createFolder(s.localId(), null, 'Old job'), ids: number[] = []; for (let i = 0; i < count; i += 10) { const some = Array.from({ length: Math.min(10, count - i) }, (_, k) => i + k), at = s.db.tx(() => some.map(n => s.insert(s.localId(), f.id, { ...mail(n), remoteId: null }))); s.saveBodies(at.map((id, k) => ({ id, raw: raw(some[k]!, words) }))); ids.push(...at); } return { folder: f.id, ids }; }
 const count = (s: MailStore, where = '1') => s.db.get<{ n: number }>(`SELECT COUNT(*) n FROM messages WHERE ${where}`)!.n;
 /** The process is gone, without the mark a normal exit leaves. */
 const crash = (s: MailStore) => { s.careful.close(); s.content.close(); s.db.close(); };
@@ -45,8 +45,8 @@ test('one damaged message costs only that message, and the damaged file is kept'
 
 test('with no room for the copies a repair gives nothing up, and goes on later', async t => {
   quiet(t); const dir = temp(t); let s = new MailStore(dir); const { ids } = keep(s, 12), hash = s.message(ids[4]!)!.content!.hash; s.close(); hurt(dir, hash);
-  s = new MailStore(dir); const put = s.content.put.bind(s.content); let calls = 0;
-  s.content.put = items => { if (++calls > 3) throw full(); return put(items); };
+  s = new MailStore(dir); const put = s.content.put.bind(s.content);
+  s.content.put = items => { put(items.slice(0, 3)); throw full(); };
   s.raw(ids[4]!); await s.repairContent(1);
   assert.equal(count(s, 'content_shard=1'), 12); assert.equal(count(s, 'body_state=1'), 12); assert.ok(existsSync(path.join(dir, 'content/0001.db'))); assert.match(s.vault.events[0]!.text, /Nothing has been given up.*disk is full/);
   assert.ok(s.raw(ids[0]!), 'the sound ones can still be read'); s.close();
@@ -210,4 +210,114 @@ test('search being out of order never stands in the way of the mail', { skip: !c
   const dir = temp(t); let s = new MailStore(dir); const { folder } = keep(s, 3); s.close(); chmodSync(path.join(dir, 'search.db'), 0);
   s = new MailStore(dir); assert.match(s.search.off!, /mail files/); const q = { folder, filter: 'all', sort: 'date', desc: true } as const; assert.equal(s.page(q, 0, 9).length, 3); assert.equal(s.page({ ...q, search: 'body' }, 0, 9).length, 0); s.close(); chmodSync(path.join(dir, 'search.db'), 0o600);
   s = new MailStore(dir); assert.equal(s.search.off, null); s.close();
+});
+
+/** Local mail spread over several small files. */
+const spread = (dir: string, count: number) => { const s = new MailStore(dir, { shardLimit: 60_000 }), k = keep(s, count); return { s, ...k }; };
+const age = (dir: string, days = 30) => { for (const f of readdirSync(path.join(dir, 'content'))) if (f.endsWith('.db')) { const d = new DatabaseSync(path.join(dir, 'content', f)); d.exec(`UPDATE blobs SET stored=stored-${days * 86_400_000}`); d.close(); } };
+const readable = (s: MailStore, ids: number[]) => ids.filter(id => { try { return s.raw(id); } catch { return false; } }).length;
+const loseIndex = (dir: string) => { for (const f of ['mail.db', 'mail.db-wal', 'mail.db-shm', 'search.db', 'backup']) rmSync(path.join(dir, f), { recursive: true, force: true }); };
+
+test('a mail file that is taken away for a while costs nothing, whatever is done meanwhile', async t => {
+  quiet(t); const dir = temp(t); let { s, ids } = spread(dir, 60); const a = account(s, 'graph'), [server] = s.upsert(a.inbox, [mail(900)]) as [number]; s.close();
+  const file = path.join(dir, 'content/0001.db'), first = () => ids.filter(id => s.message(id)!.content?.shard === 1);
+  renameSync(file, file + '.away'); s = new MailStore(dir, { shardLimit: 60_000 }); const gone = first(); assert.ok(gone.length > 5);
+  s.db.run('UPDATE messages SET content_hash=?, content_shard=1, body_state=1 WHERE id=?', 'f'.repeat(64), server);
+  for (const id of gone) assert.throws(() => s.raw(id), /antivirus program may have taken it/); assert.equal(s.raw(server), null);
+  await until(() => s.message(server)!.bodyState === 0); assert.equal(s.wanted(a.id).length, 1, 'what a server has as well is fetched from there');
+  assert.match(s.vault.events[0]!.text, /content\/0001\.db.*nothing has been given up/); s.saveBodies([{ id: gone[0]!, raw: raw(700) }]);
+  s.move([gone[1]!], s.createFolder(s.localId(), null, 'Later').id); s.close(); age(dir); s = new MailStore(dir, { shardLimit: 60_000 }); await s.tidy(); s.close();
+  renameSync(file + '.away', file); age(dir); s = new MailStore(dir, { shardLimit: 60_000 }); await s.watchFiles(); await s.tidy();
+  assert.equal(readable(s, ids), 60); s.close(); loseIndex(dir);
+  s = new MailStore(dir); await s.reconcile(summarize); assert.equal(s.folders(s.localId()).find(f => f.name === 'Later')!.total, 1, 'and its labels are brought up to date'); s.close();
+});
+
+test('a mail file that was away while the index was rebuilt is gone through when it is back', async t => {
+  const dir = temp(t); let { s, ids } = spread(dir, 60); s.close(); const file = path.join(dir, 'content/0002.db'); renameSync(file, file + '.away'); loseIndex(dir);
+  s = new MailStore(dir); await s.reconcile(summarize); const some = count(s); assert.ok(some > 0 && some < 60); assert.deepEqual(s.strangers(), []); s.close();
+  renameSync(file + '.away', file); age(dir); s = new MailStore(dir); assert.deepEqual(s.strangers(), [2]); await s.tidy();
+  assert.equal(await s.reconcile(summarize), 60 - some); assert.equal(count(s, 'body_state=1'), ids.length); assert.deepEqual(s.strangers(), []); s.close();
+});
+
+test('a mail file that comes back damaged is gone through as well', async t => {
+  const dir = temp(t); let { s, ids } = spread(dir, 60); const hash = ids.map(id => s.message(id)!.content!).find(c => c.shard === 2)!.hash; s.close(); const file = path.join(dir, 'content/0002.db'); renameSync(file, file + '.away'); loseIndex(dir);
+  s = new MailStore(dir, { shardLimit: 60_000 }); await s.reconcile(summarize); s.close(); renameSync(file + '.away', file);
+  const d = new DatabaseSync(file), piece = Buffer.from((d.prepare('SELECT data FROM blobs WHERE hash=?').get(hash) as { data: Uint8Array }).data).subarray(40, 80); d.close(); flip(file, readFileSync(file).indexOf(piece) + 5);
+  s = new MailStore(dir, { shardLimit: 60_000 }); await s.reconcile(summarize); assert.equal(count(s, 'body_state=1'), 59); assert.deepEqual(s.strangers(), []); s.close();
+});
+
+test('a new mail file never takes the number of one that is away', t => {
+  const dir = temp(t); let { s, folder } = spread(dir, 60); const last = s.content.list().at(-1)!; s.close(); const file = path.join(dir, `content/${String(last).padStart(4, '0')}.db`); renameSync(file, file + '.away');
+  s = new MailStore(dir, { shardLimit: 1 }); const id = s.insert(s.localId(), folder, { ...mail(800), remoteId: null }); s.saveBodies([{ id, raw: raw(800) }]); assert.equal(s.message(id)!.content!.shard, last + 1); s.close();
+});
+
+test('one wrong byte in a mail file\'s lookup table hides nothing, and a check finds it', async t => {
+  for (const how of ['open', 'check', 'rebuild'] as const) {
+    const dir = temp(t); let s = new MailStore(dir); const { ids } = keep(s, 400, 2), hash = s.message(ids[200]!)!.content!.hash; s.close();
+    const file = path.join(dir, 'content/0001.db'), all = readFileSync(file), at = [all.indexOf(hash), all.lastIndexOf(hash)].find(i => i > 0 && all.subarray(i - 12, i + 76).toString('latin1').replace(/[0-9a-f]/g, '').length < 24 && all[i + 64]! < 32) ?? all.lastIndexOf(hash);
+    const fd = openSync(file, 'r+'); writeSync(fd, Buffer.from(all[at] === 0x30 ? '1' : '0'), 0, 1, at); closeSync(fd);
+    if (how === 'rebuild') loseIndex(dir);
+    s = new MailStore(dir);
+    if (how === 'check') assert.equal(await s.content.verify(1), false); else if (how === 'rebuild') await s.reconcile(summarize); else assert.ok(readable(s, ids) >= 399);
+    await s.repairContent(1); const now = s.db.all<{ id: number }>('SELECT id FROM messages').map(m => m.id);
+    s.close(); age(dir); s = new MailStore(dir); await s.tidy(); assert.ok(readable(s, now) >= 399, how); assert.equal(count(s, 'body_state=1') >= 399, true, how); s.close();
+  }
+});
+
+test('two damaged mail files repaired at the same time lose only what was damaged', async t => {
+  for (const order of [[1, 2], [2, 1]]) {
+    const dir = temp(t); let { s, ids } = spread(dir, 60); const pick = (n: number) => s.message(ids.find(id => s.message(id)!.content!.shard === n)!)!.content!.hash, marks = [1, 2].map(n => [n, pick(n)] as const); s.close();
+    for (const [n, h] of marks) { const file = path.join(dir, `content/000${n}.db`), d = new DatabaseSync(file), piece = Buffer.from((d.prepare('SELECT data FROM blobs WHERE hash=?').get(h) as { data: Uint8Array }).data).subarray(40, 80); d.close(); flip(file, readFileSync(file).indexOf(piece) + 5); }
+    s = new MailStore(dir, { shardLimit: 60_000 }); await Promise.all(order.map(n => s.repairContent(n)));
+    assert.equal(readable(s, ids), 58); for (const r of s.db.all<{ h: string; n: number }>('SELECT content_hash h, content_shard n FROM messages WHERE content_hash IS NOT NULL')) assert.ok(s.content.get({ hash: r.h, shard: r.n }));
+    s.close(); age(dir); s = new MailStore(dir, { shardLimit: 60_000 }); await s.tidy(); assert.equal(readable(s, ids), 58); s.close();
+  }
+});
+
+test('removing an account while a rebuild puts its mail back doesn\'t stop the rebuild', async t => {
+  const dir = temp(t); let s = new MailStore(dir); keep(s, 120, 2); const a = account(s, 'graph'); s.saveBodies(s.upsert(a.inbox, Array.from({ length: 120 }, (_, i) => mail(500 + i))).map((id, i) => ({ id, raw: raw(500 + i) }))); s.close(); loseIndex(dir);
+  s = new MailStore(dir); const going = s.reconcile(summarize); await new Promise(r => setTimeout(r, 15)); await s.removeAccount(a.id); await going;
+  assert.equal(s.vault.restored, false); assert.equal(count(s, `account_id='${s.localId()}'`), 120); assert.equal(count(s, `account_id='${a.id}'`), 0); s.close();
+});
+
+test('what is moved, deleted or removed during a repair stays that way after a rebuild', async t => {
+  const dir = temp(t); let s = new MailStore(dir); const { ids } = keep(s, 40), taxes = s.createFolder(s.localId(), null, 'Taxes').id, hash = s.message(ids[4]!)!.content!.hash; s.close(); hurt(dir, hash);
+  s = new MailStore(dir); s.raw(ids[4]!); s.remove([ids[1]!, ids[30]!], true); s.move([ids[2]!], taxes); await s.repairContent(1); s.close(); loseIndex(dir);
+  s = new MailStore(dir); await s.reconcile(summarize); const at = (n: number) => s.db.get<{ f: string }>('SELECT f.name f FROM messages m JOIN folders f ON f.id=m.folder_id WHERE m.subject=?', `Subject ${n}`)?.f;
+  assert.deepEqual([1, 30, 2, 3].map(at), [undefined, undefined, 'Taxes', 'Old job']); assert.equal(count(s), 37); s.close();
+});
+
+test('mail filed into a server\'s folder while offline is still uploaded after a rebuild', async t => {
+  const dir = temp(t); let s = new MailStore(dir); const { ids } = keep(s, 3), a = account(s); s.setFolderState(a.inbox, { remoteId: 'INBOX' }); s.move([ids[0]!, ids[1]!], a.inbox);
+  const up = s.db.get<{ id: number }>('SELECT id FROM messages WHERE folder_id=? AND subject=?', a.inbox, 'Subject 1')!.id; s.setRemoteId(up, imapKey(a.inbox, 7), 7); s.db.run('DELETE FROM ops WHERE message_id=?', up); s.close(); loseIndex(dir);
+  s = new MailStore(dir); await s.reconcile(summarize); s.forgetRemoteIds(a.inbox); s.dropUnmatched(a.inbox);
+  assert.deepEqual(s.db.all<{ s: string }>('SELECT subject s FROM messages WHERE folder_id=?', a.inbox).map(m => m.s), ['Subject 0'], 'the one that did reach the server comes from there');
+  const op = s.nextOp(a.id)!; assert.equal(op.kind, 'append'); assert.equal(op.payload.look, true); s.close();
+});
+
+test('deleting a folder takes along what arrives in it meanwhile, and leaves alone what is taken out', async t => {
+  const dir = temp(t), s = new MailStore(dir), { folder, ids } = keep(s, 700, 1), safe = s.createFolder(s.localId(), null, 'Keep').id, trash = s.role(s.localId(), 'trash').id;
+  const deleting = s.deleteFolder(folder); await new Promise(r => setImmediate(r)); s.move([ids[699]!], safe); // still in the folder then
+  const late = s.insert(s.localId(), folder, { ...mail(900), remoteId: null }), sub = s.createFolder(s.localId(), folder, 'Inside').id, inside = s.insert(s.localId(), sub, { ...mail(901), remoteId: null }); await deleting;
+  assert.deepEqual([late, inside, ids[0]!, ids[699]!].map(id => s.message(id)?.folderId), [trash, trash, trash, safe]); assert.throws(() => s.folder(folder)); assert.throws(() => s.folder(sub)); assert.equal(count(s), 702); s.close();
+});
+
+test('one mail file that can\'t be opened doesn\'t hold up the others in a rebuild', { skip: !canLock }, async t => {
+  const dir = temp(t); let { s } = spread(dir, 60); s.close(); loseIndex(dir); const file = path.join(dir, 'content/0001.db'); chmodSync(file, 0);
+  s = new MailStore(dir); await assert.rejects(s.reconcile(summarize)); const some = count(s); assert.ok(some > 20 && some < 60, `${some}`); assert.equal(s.vault.restored, true);
+  chmodSync(file, 0o600); await s.reconcile(summarize); assert.equal(count(s, 'body_state=1'), 60); assert.equal(s.vault.restored, false); s.close();
+});
+
+test('after going back to a backup, a draft that was sent since is not in Drafts any more, and moved local mail stays moved', async t => {
+  const dir = temp(t); let s = new MailStore(dir); const { ids } = keep(s, 3), a = account(s), taxes = s.createFolder(s.localId(), null, 'Taxes').id; s.setSettings({ undoSendSeconds: 0 });
+  const c = new Composer(s), d = await c.create({ mode: 'new', accountId: a.id, to: [{ name: '', address: 'bob@example.com' }] }); c.save({ ...d, subject: 'Quote' }); assert.equal(await s.backup(verify), 'ok');
+  await c.send(d.id); s.db.tx(() => { s.db.run('DELETE FROM outbox'); s.db.run('UPDATE messages SET folder_id=? WHERE id=?', a.sent, d.id); }); s.relabel([d.id]); s.move([ids[1]!], taxes); crash(s); wreckIndex(dir);
+  s = new MailStore(dir); assert.match(s.vault.events[0]!.text, /back in Drafts, even if it has been sent since/); await s.reconcile(summarize);
+  assert.deepEqual(s.db.all<{ f: number }>("SELECT folder_id f FROM messages WHERE subject='Quote'").map(m => m.f), [a.sent]); assert.equal(s.message(ids[1]!)!.folderId, taxes); s.close();
+});
+
+test('a message put back unread is completed once it can be read', async t => {
+  const dir = temp(t); let s = new MailStore(dir); keep(s, 2); s.close(); loseIndex(dir);
+  s = new MailStore(dir); await s.reconcile(async r => { if (/Subject 1/.test(String(r))) throw new Error('not now'); return summarize(r); }); assert.equal(count(s, "subject LIKE '(This message%'"), 1);
+  await s.completeUnread(summarize); assert.deepEqual(s.db.all<{ s: string; f: string }>('SELECT subject s, from_addr f FROM messages ORDER BY subject').map(m => `${m.s} ${m.f}`), ['Subject 0 ann@example.com', 'Subject 1 ann@example.com']); s.close();
 });
