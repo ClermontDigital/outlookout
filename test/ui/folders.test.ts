@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
 import { after, before, test } from 'node:test';
-import type { ElectronApplication, Page } from 'playwright-core';
+import type { ElectronApplication, Locator, Page } from 'playwright-core';
 import type { Folder, Rule } from '../../src/shared/types.ts';
 import { launch } from './app.ts';
 
@@ -13,6 +13,16 @@ const until = async (what: string, fn: () => Promise<unknown>, ms = 6000) => { f
 const folders = () => call<Folder[]>('folders.list'), folder = async (name: string, account?: string) => (await folders()).find(f => f.name === name && (!account || f.accountId === account))!;
 /** A folder's line in the tree; the first account's, if both have one. */
 const line = async (name: string) => page.locator(`[data-key="f:${(await folder(name)).id}"]`);
+/** With the mouse alone. Playwright's dragTo may scroll the pane while the button is down, and then something else is under the pointer. */
+const drag = async (from: Locator, to: Locator) => {
+  const [a, z] = await Promise.all([from, to].map(async l => { const r = await l.boundingBox(); assert.ok(r, 'both are on the screen'); return [r.x + r.width / 2, r.y + r.height / 2] as const; })) as [readonly [number, number], readonly [number, number]];
+  await page.mouse.move(...a); await page.mouse.down(); await page.mouse.move(...z, { steps: 8 }); await page.waitForTimeout(80); await page.mouse.up();
+};
+/** Until the pane shows a folder inside another one, or at the top. The engine knows a moment sooner. */
+const shown = async (name: string, parent: string | null) => { const key = `f:${(await folder(name)).id}`, want = parent && `f:${(await folder(parent)).id}`; await page.waitForFunction(([key, want]) => {
+  const all = [...document.querySelectorAll('.mw-folder-tree [role="treeitem"]')], i = all.findIndex(x => x.getAttribute('data-key') === key), level = (x: Element) => Number(x.getAttribute('aria-level')); if (i < 0) return false;
+  const over = all.slice(0, i).findLast(x => level(x) < level(all[i]!)); return want ? over?.getAttribute('data-key') === want : !over?.getAttribute('data-key')?.startsWith('f:');
+}, [key, want] as const); };
 /** Answer the next question the computer asks, and return what it was. */
 const answer = (yes = true) => app.evaluate(({ dialog }, yes) => new Promise<string>(done => { const was = dialog.showMessageBox; dialog.showMessageBox = (async (...a: unknown[]) => { const o = a.at(-1) as Electron.MessageBoxOptions; dialog.showMessageBox = was; done(`${o.message}\n${o.detail ?? ''}`); const no = o.cancelId ?? o.buttons!.length - 1; return { response: yes ? [0, 1].find(i => i !== no)! : no, checkboxChecked: false }; }) as typeof was; }), yes);
 const toast = (text: string | RegExp) => page.locator('.toast', { hasText: text }).last();
@@ -41,12 +51,12 @@ test('a folder is moved with the picker, and by dragging it', async () => {
   const council = await folder('Council'), news = await folder('Newsletters');
   await (await line('Council')).click({ button: 'right' }); await shot('folder-menu'); await page.getByRole('menuitem', { name: 'Move folder' }).click(); const box = page.getByRole('dialog', { name: /Move the folder/ });
   assert.equal(await box.getByRole('option', { name: 'Council' }).getAttribute('aria-disabled'), 'true'); await box.getByRole('option', { name: 'Newsletters' }).click(); await shot('folder-picker'); await box.getByRole('button', { name: 'Move' }).click();
-  await until('it in Newsletters', async () => (await folder('Council')).parentId === news.id); await toast('is in Newsletters now').getByRole('button', { name: 'Undo' }).click(); await until('it back', async () => (await folder('Council')).parentId === council.parentId);
-  await (await line('Council')).dragTo(await line('Suppliers')); await until('it in Suppliers', async () => (await folder('Council')).parentId === (await folder('Suppliers')).id);
-  await (await line('Suppliers')).dragTo(await line('Council')); await page.waitForTimeout(200); assert.equal((await folder('Suppliers')).parentId, council.parentId, 'not into its own subfolder');
-  await page.locator('.mw-line.mw-top').filter({ hasText: 'you@harrowfinch.example' }).waitFor(); await (await line('Council')).dragTo(page.locator('.mw-line.mw-top').filter({ hasText: 'you@harrowfinch.example' })); await until('it at the top', async () => (await folder('Council')).parentId === null);
-  await (await line('Council')).dragTo(await line('Family')); await toast(/only be moved within its own account/).waitFor(); assert.equal((await folder('Council')).parentId, null);
-  await (await line('Council')).click({ button: 'right' }); await page.getByRole('menuitem', { name: 'Move folder' }).click(); await box.getByRole('option', { name: 'Not in another folder' }).waitFor(); assert.equal(await box.getByRole('option', { name: 'Not in another folder' }).getAttribute('aria-disabled'), 'true'); await page.keyboard.type('inbox'); await page.keyboard.press('Enter'); await until('it in the Inbox', async () => (await folder('Council')).parentId === council.parentId);
+  await until('it in Newsletters', async () => (await folder('Council')).parentId === news.id); await toast('is in Newsletters now').getByRole('button', { name: 'Undo' }).click(); await until('it back', async () => (await folder('Council')).parentId === council.parentId); await shown('Council', 'Inbox');
+  await drag(await line('Council'), await line('Suppliers')); await until('it in Suppliers', async () => (await folder('Council')).parentId === (await folder('Suppliers')).id); await shown('Council', 'Suppliers');
+  await drag(await line('Suppliers'), await line('Council')); await page.waitForTimeout(200); assert.equal((await folder('Suppliers')).parentId, council.parentId, 'not into its own subfolder');
+  await page.locator('.mw-line.mw-top').filter({ hasText: 'you@harrowfinch.example' }).waitFor(); await drag(await line('Council'), page.locator('.mw-line.mw-top').filter({ hasText: 'you@harrowfinch.example' })); await until('it at the top', async () => (await folder('Council')).parentId === null); await shown('Council', null);
+  await drag(await line('Council'), await line('Family')); await toast(/only be moved within its own account/).waitFor(); assert.equal((await folder('Council')).parentId, null);
+  await (await line('Council')).click({ button: 'right' }); await page.getByRole('menuitem', { name: 'Move folder' }).click(); await box.getByRole('option', { name: 'Not in another folder' }).waitFor(); assert.equal(await box.getByRole('option', { name: 'Not in another folder' }).getAttribute('aria-disabled'), 'true'); await page.keyboard.type('inbox'); await page.keyboard.press('Enter'); await until('it in the Inbox', async () => (await folder('Council')).parentId === council.parentId); await shown('Council', 'Inbox');
 });
 
 test('messages are copied with the Move menu, and by dragging them with Ctrl or Option', async () => {
@@ -56,9 +66,9 @@ test('messages are copied with the Move menu, and by dragging them with Ctrl or 
   const box = page.getByRole('dialog', { name: 'Copy message' }); await box.locator(`[data-id="${inbox.id}"][aria-disabled="true"]`).waitFor(); await box.locator(`[data-id="${to.id}"]`).click(); await shot('copy-picker'); await box.getByRole('button', { name: 'Copy', exact: true }).click();
   await toast('1 message copied to Suppliers').waitFor(); assert.deepEqual([await total(to.id), await total(inbox.id)], [to.total + 1, inbox.total]); assert.equal(await page.locator('.mw-row[aria-selected="true"]').count(), 1, 'the selection stays');
   await toast('1 message copied').getByRole('button', { name: 'Undo' }).click(); await until('the copy gone', async () => await total(to.id) === to.total); assert.equal(await total(inbox.id), inbox.total);
-  const key = process.platform === 'darwin' ? 'Alt' : 'Control'; await page.keyboard.down(key); await row.dragTo(await line('Suppliers')); await page.keyboard.up(key); await until('the copy there', async () => await total(to.id) === to.total + 1); assert.equal(await total(inbox.id), inbox.total);
+  const key = process.platform === 'darwin' ? 'Alt' : 'Control'; await page.keyboard.down(key); await drag(row, await line('Suppliers')); await page.keyboard.up(key); await until('the copy there', async () => await total(to.id) === to.total + 1); assert.equal(await total(inbox.id), inbox.total);
   await toast('1 message copied').getByRole('button', { name: 'Undo' }).click(); await until('that copy gone', async () => await total(to.id) === to.total);
-  await row.dragTo(await line('Suppliers')); await until('without the key it moves', async () => await total(inbox.id) === inbox.total - 1); await call('messages.undo'); await until('back', async () => await total(inbox.id) === inbox.total);
+  await drag(row, await line('Suppliers')); await until('without the key it moves', async () => await total(inbox.id) === inbox.total - 1); await call('messages.undo'); await until('back', async () => await total(inbox.id) === inbox.total);
 });
 
 test('a name that is taken is refused, and one that is cut off can be read in full', async () => {
