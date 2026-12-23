@@ -52,6 +52,18 @@ export function readRelease(text: string, keys: unknown): Release {
 }
 
 /**
+ * Without single entries this version can't read, as one of a new kind doesn't make the others any worse. If that leaves nothing to go by, it
+ * throws, and those built in have to do.
+ */
+function usable(all: Record<string, unknown>): unknown {
+  const some = (name: string, least: number) => {
+    const good = [all[name] ?? []].flat().filter(one => { try { toTrustMaterial(TrustedRoot.fromJSON({ [name]: [one] })); return true; } catch { return false; } });
+    if (good.length < least) throw new Error(`none of its ${name} can be read`); return { [name]: good };
+  };
+  return { ...all, ...some('tlogs', 1), ...some('ctlogs', 1), ...some('certificateAuthorities', 1), ...some('timestampAuthorities', 0) };
+}
+
+/**
  * Sigstore changes its keys now and then, and takes back any that leaked. Each set of its root keys vouches for the next, so a copy of
  * Outlookout that hasn't been used for years still finds its way to today's. Nothing of this is kept: it starts from what was built in.
  */
@@ -62,6 +74,6 @@ export async function newerKeys(from: { url: string; first: Buffer }, get: (url:
     await writeFile(path.join(dir, 'root.json'), from.first);
     const tuf = new Updater({ metadataBaseUrl: from.url, targetBaseUrl: `${from.url}/targets`, metadataDir: dir, targetDir: dir, fetcher: new Fetcher() });
     const target = await tuf.getTargetInfo('trusted_root.json'); if (!target) throw new Error('no keys there');
-    return JSON.parse(await readFile(await tuf.downloadTarget(target), 'utf8'));
+    return usable(JSON.parse(await readFile(await tuf.downloadTarget(target), 'utf8')));
   } finally { await rm(dir, { recursive: true, force: true }).catch(() => {}); }
 }

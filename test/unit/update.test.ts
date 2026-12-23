@@ -229,6 +229,21 @@ test('the keys behind the proofs can change: today’s are found from those of y
   const same = setup(t, { newer: publish(own.keys).first }), u = same.make(); await same.release('0.2.0', data); await u.start(true); assert.equal((await look(u)).state, 'current'); assert.equal(same.asked.length, 2, 'without a newer version nobody is asked for keys');
 });
 
+test('a key of a kind this version doesn’t know yet doesn’t make the others useless', async t => {
+  const run = async (built: unknown, there: Record<string, unknown>) => {
+    const p = publish(there), x = setup(t, { keys: built, newer: p.first }), u = x.make(); await x.release('0.2.1', data);
+    for (const [name, page] of Object.entries(p.pages)) x.pages.set(`${KEYS_AT}/${name}`, () => ({ status: 200, body: x.body(page) })); x.pages.set(`${KEYS_AT}/3.root.json`, () => ({ status: 404, body: x.body(new Uint8Array()) }));
+    await u.start(true); await look(u); return u.status;
+  };
+  const strange = (one: { publicKey: object }): object => ({ ...one, publicKey: { ...one.publicKey, keyDetails: 'PKIX_SOMETHING_OF_2031' } }), unreadable = (one: { publicKey: object }): object => ({ ...one, publicKey: { ...one.publicKey, rawBytes: 'AAAA' } }), k = own.keys, s = stranger.keys;
+  for (const odd of [strange, unreadable]) {
+    assert.equal((await run(s, { ...k, tlogs: [odd(k.tlogs[0]!), ...k.tlogs], ctlogs: [...k.ctlogs, odd(k.ctlogs[0]!)] })).state, 'ready', 'today’s count, without that one');
+    assert.match((await run(k, { ...s, tlogs: [odd(s.tlogs[0]!), ...s.tlogs] })).message!, /no proof/, 'and so does what was taken back');
+    assert.equal((await run(k, { ...k, tlogs: k.tlogs.map(odd) })).state, 'ready', 'nothing left to go by: those built in have to do');
+  }
+  for (const there of [{ ...k, certificateAuthorities: [] }, { ...k, ctlogs: 'none' }, {}]) assert.equal((await run(k, there)).state, 'ready');
+});
+
 test('the list in a release names every installer with its size and hash', t => {
   const dir = mkdtempSync(path.join(tmpdir(), 'outlookout-list-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const f of [NAME, 'Outlookout-Windows-x64.exe', 'SHA256SUMS.txt', 'Outlookout-Update.json']) writeFileSync(path.join(dir, f), f);
