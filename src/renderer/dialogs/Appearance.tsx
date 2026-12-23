@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { Settings, SkinId, Theme, ThemeColors } from '../../shared/types.ts';
 import { APP_NAME } from '../../shared/brand.ts';
-import { COLOR_LABELS, contrast, parse, readTheme, SKINS, THEMES, themeFromAccent } from '../../shared/themes.ts';
+import { COLOR_LABELS, contrast, parse, readTheme, SKINS, TEXT_SIZES, THEMES, themeFromAccent } from '../../shared/themes.ts';
 import { call } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { attempt, get, saveSettings, toast, useStore } from '../lib/store.ts';
@@ -111,6 +111,7 @@ export function Appearance() {
     <div className="cards wide" role="radiogroup" aria-labelledby="skins">{SKINS.map(k => <div key={k.id} className="card"><label><input type="radio" name="skin" checked={k.id === s.skin} onChange={() => put({ skin: k.id })} /><Preview c={current.colors} skin={k.id} /><span>{k.name}</span><small>{k.description}</small></label></div>)}</div>
     <h3>Layout</h3>
     <Segments label="Spacing" value={s.density} options={[['compact', 'Compact'], ['normal', 'Normal'], ['roomy', 'Roomy']]} onChange={density => put({ density })} />
+    <Segments label="Text size" value={String(s.textSize)} options={TEXT_SIZES.map(n => [String(n), `${n}%`])} onChange={n => put({ textSize: Number(n) })} />
     <Segments label="Ribbon" value={s.ribbon} options={[['classic', 'Classic'], ['simplified', 'Single row']]} onChange={ribbon => put({ ribbon })} />
     <Segments label="Reading pane" value={s.readingPane} options={[['right', 'Right'], ['bottom', 'Bottom'], ['off', 'Off']]} onChange={readingPane => put({ readingPane })} />
     <Check label="Animate menus, panels and page changes" checked={s.animations} onChange={animations => put({ animations })} />

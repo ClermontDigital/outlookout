@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import type { MessageFilter, Settings } from '../../shared/types.ts';
-import { SKINS, THEMES } from '../../shared/themes.ts';
+import { SKINS, TEXT_SIZES, THEMES } from '../../shared/themes.ts';
 import { call, command, shortcut } from '../lib/api.ts';
 import { attempt, get, openDialog, saveSettings, set, toast, useStore } from '../lib/store.ts';
 import type { MenuItem } from '../lib/ui.tsx';
@@ -75,7 +75,8 @@ export function useMailTabs(): RibbonTab[] {
         { label: 'Favorites', items: [{ id: 'favorite', label: f?.favorite ? 'Remove from Favorites' : 'Add to Favorites', icon: f?.favorite ? 'star_off' : 'star', size, tone: 'orange', disabled: !f, run: () => void attempt(call('folders.favorite', f!.id, !f!.favorite)) }] }] },
       { id: 'view', label: 'View', groups: [
         { label: 'Layout', items: [pane, { id: 'folder-pane', label: 'Folder Pane', icon: 'panel_left', size, tone: 'blue', active: settings.folderPaneOpen, run: () => void saveSettings({ folderPaneOpen: !get().settings.folderPaneOpen }) },
-          { id: 'density', label: 'Spacing', icon: 'text_density', size, menu: () => choice('density', [['compact', 'Compact'], ['normal', 'Normal'], ['roomy', 'Roomy']]) }] },
+          { id: 'density', label: 'Spacing', icon: 'text_density', size, menu: () => choice('density', [['compact', 'Compact'], ['normal', 'Normal'], ['roomy', 'Roomy']]) },
+          { id: 'text-size', label: 'Text Size', icon: 'text_font_size', size, menu: () => choice('textSize', TEXT_SIZES.map(n => [n, n === 100 ? '100% (normal)' : `${n}%`])) }] },
         { label: 'Arrangement', items: [{ id: 'expand', label: 'Expand All Groups', icon: 'chevron_down', disabled: query.sort === 'size', run: () => list.toggleAllGroups(true) }, { id: 'collapse', label: 'Collapse All Groups', icon: 'chevron_right', disabled: query.sort === 'size', run: () => list.toggleAllGroups(false) }] },
         { label: 'Appearance', items: [{ id: 'theme', label: 'Theme', icon: 'color', size, tone: 'purple', menu: themeItems }, { id: 'skin', label: 'Skin', icon: 'paint_brush', size, tone: 'orange', menu: () => choice('skin', SKINS.map(s => [s.id, s.name])) },
           { id: 'ribbon-style', label: 'Ribbon Style', icon: 'layout_row_two', size, menu: () => choice('ribbon', [['classic', 'Classic ribbon'], ['simplified', 'Simplified ribbon']]) }] }] },

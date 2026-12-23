@@ -10,6 +10,8 @@
 .cal-view-menu { display: none; }
 @container cal (max-width: 760px) { .cal-views { display: none; } .cal-view-menu { display: inline-flex; } }
 @container cal (max-width: 560px) { .cal-title .wide { display: none; } .cal-title .narrow { display: inline; } .cal-title button { font-size: 16px; } }
+/* Beside the calendar pane with very large text. Today is in the ribbon too, and the date says more. */
+@container cal (max-width: 360px) { .cal-head { gap: 0; } .cal-head .btn { padding: 2px 8px; margin: 0 2px; white-space: nowrap; } .cal-head .btn:not(.cal-view-menu) { display: none; } .cal-title button { padding: 0 4px; font-size: 14px; } .cal-title svg { display: none; } }
 .cal-view { flex: 1; min-height: 0; overflow: auto; }
 
 /* ---- hours ---- */
@@ -18,6 +20,7 @@
 .tg-top { position: sticky; top: 0; z-index: 6; background: var(--list-bg); border-bottom: 1px solid var(--border); box-shadow: 0 2px 4px rgb(0 0 0 / .06); }
 .tg-head { border-left: 1px solid var(--border); border-top: 3px solid transparent; } .tg-head button { display: flex; align-items: baseline; gap: 6px; width: 100%; height: 45px; padding: 8px; border: 0; background: none; overflow: hidden; white-space: nowrap; } .tg-head button:hover { background: var(--hover); }
 .tg-num { font: 400 20px/28px var(--font-brand); } .tg-dow { color: var(--text2); } .tg-head.today { border-top-color: var(--accent); } .tg-head.today :is(.tg-num, .tg-dow) { color: var(--accent); font-weight: 600; }
+@container cal (max-width: 360px) { .tg-head button { gap: 2px; padding: 8px 3px; } .tg-num { font-size: 14px; } .tg-dow { font-size: 11px; } }
 .tg-allday { border-top: 1px solid var(--border); background: color-mix(in srgb, var(--text) 4%, var(--list-bg)); }
 .tg-cell { position: relative; min-width: 0; border-left: 1px solid var(--border); } .tg-cell:focus-visible { outline-offset: -2px; border-radius: 0; z-index: 2; }
 .tg-body { position: relative; } .tg-slot { height: calc(var(--hour) / 2); } .tg-slot > .tg-cell { background: color-mix(in srgb, var(--text) 5%, var(--list-bg)); border-top: 1px solid var(--border); } .tg-slot > .tg-cell.work { background: var(--list-bg); }

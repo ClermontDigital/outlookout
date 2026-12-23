@@ -98,3 +98,6 @@ export function readTheme(json: unknown): Theme | null {
   }
   return { id: 'custom-' + t.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40), name: t.name.slice(0, 40), base: t.base, colors };
 }
+
+/** Sizes for everything in every window, in percent. */
+export const TEXT_SIZES = [80, 90, 100, 110, 125, 150];

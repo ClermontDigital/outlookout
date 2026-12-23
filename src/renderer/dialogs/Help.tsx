@@ -8,7 +8,7 @@ import { Button } from '../lib/ui.tsx';
 import { Dialog } from './Frame.tsx';
 
 const KEYS: [string, [string, string][]][] = [
-  ['Anywhere', [['Ctrl+1 to 4', 'Mail, Calendar, People, Tasks'], ['Ctrl+Shift+M', 'New message'], ['Ctrl+E', 'Search'], ['F9', 'Send and receive'], ['F6', 'Move between the main areas'], ['Ctrl+,', 'Options']]],
+  ['Anywhere', [['Ctrl+1 to 4', 'Mail, Calendar, People, Tasks'], ['Ctrl+Shift+M', 'New message'], ['Ctrl+E', 'Search'], ['F9', 'Send and receive'], ['F6', 'Move between the main areas'], ['Ctrl+,', 'Options'], ['Ctrl++ or −', 'Bigger or smaller text'], ['Ctrl+0', 'Normal text size']]],
   ['Reading mail', [['Ctrl+N', 'New message'], ['Ctrl+R', 'Reply'], ['Ctrl+Shift+R', 'Reply to all'], ['Ctrl+F', 'Forward'], ['Delete', 'Delete'], ...(isMac ? [] : [['Backspace', 'Archive'], ['Insert', 'Flag']] as [string, string][]), ['Ctrl+Shift+V', 'Move to a folder'], [isMac ? 'Ctrl+T' : 'Ctrl+Q', 'Mark as read'], ['Ctrl+U', 'Mark as unread'], ['Ctrl+Z', 'Undo'], ['Ctrl+P', 'Print'], ['Space', 'Read on, then the next message'], ['Shift+Space', 'Read back'], ['F4', 'Find in the open message']]],
   ['Writing mail', [['Ctrl+Enter', 'Send'], ...(isMac ? [] : [['Alt+S', 'Send'] as [string, string]]), ['Ctrl+S', 'Save the draft'], ['Ctrl+K', 'Add a link'], [isMac ? 'Alt+Shift+Ctrl+V' : 'Ctrl+Shift+V', 'Paste the text only'], ['Ctrl+B, I, U', 'Bold, italic, underline'], ['Ctrl+Shift+L', 'Bullets'], ['Ctrl+Shift+> or <', 'Bigger or smaller text'], ['Ctrl+L, E, R', 'Align left, centre, right'], ['Tab', 'Indent a list, or next table cell'], ['Shift+Tab', 'Leave the text']]],
 ];

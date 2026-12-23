@@ -9,6 +9,8 @@ export const cssVar = (k: string) => '--' + k.replace(/[A-Z]/g, c => '-' + c.toL
 /** Themes set colour variables; skins and density are attributes that the stylesheets respond to. */
 export function applyTheme(s: Settings) {
   setMotion(s);
+  // The system's window buttons don't grow with the text, so the room kept for them shrinks as much as the rest grows.
+  document.documentElement.style.setProperty('--text-size', String(s.textSize / 100));
   const t = findTheme(s), colors = JSON.stringify(t);
   if (shown?.colors === colors && shown.skin === s.skin && shown.density === s.density) return;
   // The first look appears at once, and so does each step while someone drags a colour in the theme maker.

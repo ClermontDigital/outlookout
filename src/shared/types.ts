@@ -132,7 +132,9 @@ export interface Settings {
   animations: boolean;
   ribbon: 'classic' | 'simplified';
   readingPane: 'right' | 'bottom' | 'off';
-  folderPaneWidth: number; listWidth: number; listHeight: number; zoom: number;
+  folderPaneWidth: number; listWidth: number; listHeight: number;
+  /** Percent. zoom is for the text of messages only; textSize for everything in every window. */
+  zoom: number; textSize: number;
   folderPaneOpen: boolean;
   remoteImages: 'ask' | 'always';
   markReadSeconds: number;

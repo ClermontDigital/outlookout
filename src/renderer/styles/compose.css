@@ -1,6 +1,6 @@
 .cw { display: flex; flex-direction: column; height: 100%; min-width: 0; background: var(--app-bg); }
-.cw-title { display: flex; flex: none; align-items: center; justify-content: center; height: var(--title-h); padding: 0 138px 0 14px; background: var(--title-bg); color: var(--title-fg); font-family: var(--font-brand); app-region: drag; }
-.cw-title.mac { padding: 0 84px; } .cw-title > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cw-title { display: flex; flex: none; align-items: center; justify-content: center; height: var(--title-h); padding: 0 calc(138px / var(--text-size, 1)) 0 14px; background: var(--title-bg); color: var(--title-fg); font-family: var(--font-brand); app-region: drag; }
+.cw-title.mac { padding: 0 calc(84px / var(--text-size, 1)); } .cw-title > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cw .ribbon { flex: none; }
 .cw-card { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; margin: var(--gap) var(--gap) 0; background: var(--reading-bg); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
 :root[data-skin=classic] .cw-card { border-width: 0; } :root[data-skin=soft] .cw-card { border-color: transparent; box-shadow: var(--shadow); }

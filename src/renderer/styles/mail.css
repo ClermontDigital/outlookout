@@ -8,7 +8,7 @@
 
 /* ---- title bar ---------------------------------------------------------------------------------- */
 .mw-title-bar { grid-area: title; display: grid; grid-template-columns: minmax(80px, 1fr) minmax(200px, 560px) minmax(80px, 1fr); align-items: center; gap: 16px; padding: 0 10px; height: var(--title-h); background: var(--title-bg); color: var(--title-fg); -webkit-app-region: drag; }
-.mw-title-bar.mw-mac { padding-left: 84px; } .mw-title-bar.mw-win { padding-right: 146px; }
+.mw-title-bar.mw-mac { padding-left: calc(84px / var(--text-size, 1)); } .mw-title-bar.mw-win { padding-right: calc(146px / var(--text-size, 1)); }
 .mw-title-bar button, .mw-title-bar input, .mw-search { -webkit-app-region: no-drag; }
 .mw-title-left { display: flex; gap: 2px; } .mw-title-right { display: flex; justify-content: flex-end; }
 .mw-window-title { grid-column: 1 / -1; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

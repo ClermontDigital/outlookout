@@ -53,7 +53,7 @@ const ORDER: Record<string, number> = { inbox: 0, drafts: 1, sent: 2, trash: 3, 
 
 export const DEFAULT_SETTINGS: T.Settings = {
   theme: 'colorful', customThemes: [], skin: 'modern', density: 'normal', animations: true, ribbon: 'classic', readingPane: 'right',
-  folderPaneWidth: 230, listWidth: 380, listHeight: 320, zoom: 100, folderPaneOpen: true, remoteImages: 'ask', markReadSeconds: 0, undoSendSeconds: 10,
+  folderPaneWidth: 230, listWidth: 380, listHeight: 320, zoom: 100, textSize: 100, folderPaneOpen: true, remoteImages: 'ask', markReadSeconds: 0, undoSendSeconds: 10,
   notifications: true, signatures: [], signatureNew: null, signatureReply: null, replyFont: 'Aptos, Calibri, "Segoe UI", sans-serif', replySize: 11,
   weekStart: 1, workStart: 8, workEnd: 17, microsoftClientId: '', googleClientId: '', googleClientSecret: '',
 };
