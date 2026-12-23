@@ -196,5 +196,5 @@ export type LookoutEvent =
   | { type: 'link-hover'; url: string }
   | { type: 'command'; command: string }
   /** A shortcut pressed while focus was inside a message body. mod is Ctrl, or Cmd on a Mac. */
-  | { type: 'key'; key: string; mod: boolean; shift: boolean; alt: boolean }
+  | { type: 'key'; key: string; mod: boolean; shift: boolean; alt: boolean; ctrl: boolean }
   | { type: 'show-message'; id: number };

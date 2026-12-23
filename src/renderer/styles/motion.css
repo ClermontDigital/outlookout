@@ -1,5 +1,6 @@
 /* Everything that moves, in one place, so it all has one feel. Things arrive quickly and settle gently, and leave faster
-   than they came. Nothing here delays a click or a key: exits are played by a copy (see lib/motion.ts).
+   than they came. Nothing here delays a click or a key: exits are played by a copy (see lib/motion.ts). The one
+   exception is a change of theme, where the window can't be clicked for a quarter of a second.
    Animate opacity, translate, scale and clip-path; they never make the page lay itself out again. */
 :root {
   --out: cubic-bezier(.1, .9, .2, 1); --in: cubic-bezier(.6, 0, .9, .4);

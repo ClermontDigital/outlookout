@@ -69,17 +69,36 @@ export function innerHtml(p: Parsed): { body: string; styles: string } {
   const body = h.replace(/<style\b[\s\S]*?<\/style\s*>/gi, '').replace(/^[\s\S]*?<body\b([^>]*)>/i, (_a, attrs: string) => { const bg = /bgcolor\s*=\s*["']?([#\w]+)/i.exec(attrs)?.[1]; return `<div${bg ? ` style="background:${bg}"` : ''}>`; }).replace(/<\/body[\s\S]*$/i, '</div>').replace(/<\/?(html|head|body)\b[^>]*>/gi, '');
   return { body, styles };
 }
-const styled = (p: Parsed) => Boolean(p.html && /bgcolor|background(?:-color)?\s*:|(?<![-\w])color\s*[:=]/i.test(p.html.replace(/(?<![-\w])color\s*[:=]\s*["']?\s*(?:black|windowtext|#0{3,6}|rgb\(0,\s*0,\s*0\))/gi, '')));
+/**
+ * Dark mode. A message that paints its own background (a newsletter, a coloured table) is shown as it was designed, on
+ * white. Everything else goes dark, and its text colours are kept but made light enough to read, so red is still red.
+ */
+const PLAIN = /^(?:white|#?f{3,8}|rgba?\(255,255,255(?:,[\d.]+)?\)|window|transparent|none|inherit|initial|unset|auto|(?:no-)?repeat|scroll|0(?:%|px)?)$/i;
+const isPlain = (v: string) => v.replace(/!\s*important/i, '').replace(/\s*,\s*|(?<=\()\s+|\s+(?=\))/g, m => m.includes(',') ? ',' : '').split(/\s+/).every(w => !w || PLAIN.test(w));
+const paints = (css: string) => [...css.matchAll(/(?<![-\w])background(?:-color|-image)?\s*:\s*([^;}"']*)/gi)].some(m => !isPlain(m[1]!));
+const lighten = (css: string) => css.replace(/(?<![-\w])color\s*:\s*((?:[^;}"'!(]|\([^)]{0,100}\))+)/gi, (_a, c: string) => `color:oklch(from ${c.trim()} max(l,.78) c h)`)
+  .replace(/(?<![-\w])background(?:-color)?\s*:\s*[^;}"']*/gi, 'background:none');
+const TAG = /<[a-z][^<>]*>/gi, STYLE = /(\sstyle\s*=\s*)("[^"]*"|'[^']*'|[^\s"'>]+)/gi;
+function darken(body: string, styles: string): { body: string; styles: string } | null {
+  if (paints(styles)) return null;
+  for (const [tag] of body.matchAll(TAG)) {
+    for (const m of tag.matchAll(STYLE)) if (paints(decodeQuotes(m[2]!.replace(/^["']/, '').replace(/["']$/, '')))) return null;
+    const own = /\s(?:bgcolor|background)\s*=\s*["']?\s*([^\s"'>]+)/i.exec(tag)?.[1];
+    if (own && !isPlain(own.replace(/^(?=[0-9a-f]{6}$)/i, '#'))) return null;
+  }
+  return { styles: lighten(styles), body: body.replace(TAG, tag => tag.replace(STYLE, (_a, pre: string, css: string) => pre + lighten(css)).replace(/\sbgcolor\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')) };
+}
+const decodeQuotes = (s: string) => s.replace(/&quot;|&#34;|&apos;|&#39;/gi, ' ');
 
 export function bodyDocument(p: Parsed, id: number, opts: { dark?: boolean; print?: boolean; header?: string }): string {
-  const { body, styles } = innerHtml(p);
-  const dark = opts.dark && !opts.print && !styled(p);
+  const inner = innerHtml(p), night = opts.dark && !opts.print ? darken(inner.body, inner.styles) : null, dark = !!night;
+  const { body, styles } = night ?? inner;
   return `<!doctype html><html><head><meta charset="utf-8"><base target="_blank"><style>
 html{background:${dark ? '#1f1f1f' : '#fff'};color:${dark ? '#fff' : '#242424'};color-scheme:${dark ? 'dark' : 'light'}}
 body{margin:${opts.print ? '0' : '12px 20px 24px'};font:14.5px/1.45 Aptos,Calibri,"Segoe UI",-apple-system,"Helvetica Neue",Arial,sans-serif;overflow-wrap:break-word}
 img{max-width:100%;height:auto}img[width]{height:auto}table{max-width:100%}pre{white-space:pre-wrap}.plain{white-space:pre-wrap}a{color:${dark ? '#62abf5' : '#0f6cbd'}}blockquote{margin:0 0 0 8px;padding-left:10px;border-left:2px solid #ccc}
 .lk-head{border-bottom:2px solid #000;margin-bottom:16px;padding-bottom:10px;font:13px/1.5 "Segoe UI",Arial,sans-serif}.lk-head h1{font-size:18px;margin:0 0 8px}
-${dark ? 'body *{color:inherit!important}body a{color:#62abf5!important}' : ''}</style><style>${styles.replace(/<\//g, '<\\/')}</style></head><body>${opts.header ?? ''}${body.replace(/(["'(=]\s*)cid:([^"'\s)>]+)/gi, (_a, pre: string, cid: string) => `${pre}lookout://mail/${id}/${encodeURIComponent(decode(cid))}`)}</body></html>`;
+${dark ? 'font[color]{color:oklch(from attr(color type(<color>)) max(l,.78) c h)}' : ''}</style><style>${styles.replace(/<\//g, '<\\/')}</style></head><body>${opts.header ?? ''}${body.replace(/(["'(=]\s*)cid:([^"'\s)>]+)/gi, (_a, pre: string, cid: string) => `${pre}lookout://mail/${id}/${encodeURIComponent(decode(cid))}`)}</body></html>`;
 }
 
 export interface Outgoing {

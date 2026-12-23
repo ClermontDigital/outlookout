@@ -21,6 +21,18 @@ test('remote pictures are noticed; inline ones are served locally', async () => 
   assert.equal(hasRemoteImages(await html('<img src="cid:a@b"> <a href="https://x.example">x</a>')), false);
   assert.match(bodyDocument(await html('<img src="cid:a%20b@c">'), 9, {}), /src="lookout:\/\/mail\/9\/a%20b%40c"/);
 });
+test('in dark themes a message goes dark with readable colours, unless it paints its own background', async () => {
+  const dark = async (h: string) => { const doc = bodyDocument(await html(h), 1, { dark: true }); return /html\{background:#1f1f1f/.test(doc) ? doc : null; };
+  const outlook = (await dark('<style>p.MsoNormal{color:black;background:white} a{color:#0563C1!important}</style><body bgcolor="white"><p style="color:#1F497D;background-color:#FFFFFF">Hi</p><font color="navy">x</font><p>Type color:red here</p>'))!;
+  assert.match(outlook, /p\.MsoNormal\{color:oklch\(from black max\(l,\.78\) c h\);background:none\}/);
+  assert.match(outlook, /from #0563C1 max\(l,\.78\) c h\)!important/); assert.match(outlook, /style="color:oklch\(from #1F497D [^"]*;background:none"/);
+  assert.match(outlook, /Type color:red here/, 'words in the message are left alone');
+  for (const painted of ['<table bgcolor="#003049"><td>x</table>', '<div style="background:#eee">x</div>', '<style>body{background-color:navy}</style>x', '<td background="https://x.example/a.png">x', `<div style='background:url("a.png")'>x</div>`, '<body bgcolor=F0F0F0>x'])
+    assert.equal(await dark(painted), null, painted);
+  for (const plain of ['<p>x</p>', '<div style="background:transparent none repeat scroll 0% 0%">x</div>', '<body bgcolor=FFFFFF>x', '<p style="color:rgb(0, 0, 0)">x']) assert.ok(await dark(plain), plain);
+  assert.match(bodyDocument(await html('<p style="color:navy">x'), 1, { dark: true, print: true }), /html\{background:#fff/);
+  const t = Date.now(); await dark('<a style="color:(' .repeat(60_000)); assert.ok(Date.now() - t < 3000, `took ${Date.now() - t} ms`);
+});
 test('plain text is escaped and its links work', async () => {
   const p = await parseMail(Buffer.from('Subject: x\r\n\r\n<b>not bold</b> see https://example.com/a?b=1&c=2. or mail kim@example.com'));
   const { body } = innerHtml(p); assert.doesNotMatch(body, /<b>/); assert.match(body, /<a href="https:/); assert.match(body, /mailto:kim@example\.com/);

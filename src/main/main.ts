@@ -119,10 +119,11 @@ function harden(contents: WebContents) {
   // A message body has no scripts, so shortcuts pressed while reading it are passed on from here.
   contents.on('before-input-event', (e, i) => {
     if (i.type !== 'keyDown' || !contents.focusedFrame?.url.startsWith('lookout://mail/')) return;
+    // F3 and F6 matter most here: they are how someone without a mouse gets back out of the message.
     const mod = mac ? i.meta : i.control, key = i.key.length === 1 ? i.key.toLowerCase() : i.key;
-    if (!(mod && /^([nrfdquezp1-4]|Enter)$/.test(key)) && !(mod && i.shift && key === 'v') && !/^(Delete|Backspace|F9|Insert|Escape)$/.test(key)) return;
+    if (!(mod && (mac ? /^([nrfdutezpo1-4,]|Enter)$/ : /^([nrfdquezpo1-4,]|Enter)$/).test(key)) && !(mod && i.shift && /^[vmi]$/.test(key)) && !(mac && i.control && key === 'e') && !/^(Delete|Backspace|F3|F6|F9|Insert|Escape)$/.test(key)) return;
     e.preventDefault();
-    contents.send('event', { type: 'key', key, mod, shift: i.shift, alt: i.alt } satisfies LookoutEvent);
+    contents.send('event', { type: 'key', key, mod, shift: i.shift, alt: i.alt, ctrl: i.control } satisfies LookoutEvent);
   });
   contents.on('context-menu', (_e, p) => {
     const items: Electron.MenuItemConstructorOptions[] = [];
