@@ -483,11 +483,12 @@ export class MailStore {
     return { total: groups.reduce((n, g) => n + g.count, 0), groups: q.desc || !dated ? groups : groups.reverse(), ...(w.found && { found: { words: w.found.words, notes: w.found.notes, aside: counts.get(-1) ?? 0 } }) };
   }
   page(q: T.MessageQuery, offset: number, limit: number): T.MessageRow[] {
-    if (grouped(q)) return this.conversations.page(q, offset, limit, ids => this.db.all(`SELECT ${ROW} FROM messages m WHERE m.id IN (SELECT value FROM json_each(?))`, JSON.stringify(ids)).map(toRow));
+    if (grouped(q)) return this.conversations.page(q, offset, limit, ids => this.rows(ids));
     const w = this.where(q);
     // Walk the narrow index to find the page, then fetch only those rows.
     return this.db.all(`SELECT ${ROW} FROM messages m WHERE m.id IN (SELECT m.id FROM messages m WHERE ${w.sql} ORDER BY ${this.order(q)} LIMIT ? OFFSET ?) ORDER BY ${this.order(q)}`, ...w.params, Math.min(limit, 1000), offset).map(toRow);
   }
+  rows(ids: number[]): T.MessageRow[] { return this.db.all(`SELECT ${ROW} FROM messages m WHERE m.id IN (SELECT value FROM json_each(?))`, JSON.stringify(ids)).map(toRow).sort((a, b) => b.received - a.received || b.id - a.id); }
   ids(q: T.MessageQuery, offset: number, limit: number): number[] {
     if (grouped(q)) return this.conversations.ids(q, offset, limit);
     const w = this.where(q);

@@ -76,7 +76,7 @@ export function setFlag(t: Target, flag: FlagState, when?: Partial<FollowUp>) {
   void attempt(call('messages.setFlag', ids, flag, when));
 }
 /** One click flags; the next marks it done; the next flags it again. */
-export const cycleFlag = (t: Target) => setFlag(t, t.rows.some(r => r.conversation ? !r.conversation.flagged.length : r.flag !== 1) ? 1 : 2);
+export const cycleFlag = (t: Target) => setFlag(t, !t.rows.length || t.rows.some(r => r.conversation ? !r.conversation.flagged.length : r.flag !== 1) ? 1 : 2);
 
 const isAll = (r: MessageRow, name: string) => r.conversation ? r.conversation.categories[name] === r.conversation.ids.length : r.categories.includes(name);
 const hasAny = (r: MessageRow) => r.conversation ? Object.keys(r.conversation.categories).length > 0 : r.categories.length > 0;

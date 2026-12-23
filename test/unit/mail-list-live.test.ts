@@ -150,3 +150,46 @@ test('one message that was chosen is all that is selected, also when it is the n
   assert.deepEqual(get().selection, [newest.id]); assert.ok(list.isOpen(newest.conversation!.id), 'its conversation is open around it');
   void list.open({ ...query, filter: 'unread' }); await rest(); void list.showMessage(newest.id).then(() => { void list.open(get().query); }); await rest(); assert.deepEqual(get().selection, [newest.id], 'the same when it is asked for by name');
 });
+
+/** Two conversations about the same thing, A smaller than B, and the message between them, which isn't here. */
+async function apart() {
+  const m = await mailbox(true), box = m.query.folder as number, me = engine.store.folder(box).accountId, sent = engine.store.role(me, 'sent').id;
+  const mail = (key: string, n: number, inReplyTo: string | null): RemoteMessage => ({ remoteId: key, messageId: `<${key}@contoso.com>`, inReplyTo, subject: inReplyTo ? 'RE: Fence' : 'Fence', from: { name: 'Bo', address: 'bo@contoso.com' }, to: [], received: Date.now() - 1e6 + n * 60_000, size: 1, isRead: true, flag: 0, hasAttachments: false, preview: '' });
+  const a = engine.store.upsert(box, [mail('a1', 1, null), mail('a2', 2, '<a1@contoso.com>')]), b = engine.store.upsert(box, ['b1', 'b2', 'b3', 'b4'].map((k, i) => mail(k, 3 + i, '<link@contoso.com>'))); await rest();
+  return { ...m, box, a, b, mail, conversation: (id: number) => engine.store.threads.of(id)!, link: () => engine.store.upsert(sent, [mail('link', 2.5, '<a2@contoso.com>')])[0]!, answer: () => engine.store.upsert(box, [mail('a3', 9, '<a2@contoso.com>')])[0]! };
+}
+
+test('one message that is selected stays the only one when its conversation turns out to be part of another', async () => {
+  for (const pace of [1, 25]) for (const which of ['here', 'in Sent Items'] as const) {
+    const t = await apart(), old = t.conversation(t.a[1]!), sent = which === 'here' ? null : engine.store.upsert(engine.store.role(engine.store.folder(t.box).accountId, 'sent').id, [t.mail('mine', 2.2, '<a1@contoso.com>')])[0]!, one = sent ?? t.a[0]!; await rest();
+    list.expand(old, true); await rest(); await list.pick({ row: engine.store.locate(list.q, one) }, 'only', one); assert.deepEqual(get().selection, [one]);
+    slow = pace; t.link(); await rest(); const now = t.conversation(one); assert.notEqual(now, old, 'it has another number'); assert.equal(now, t.conversation(t.b[0]!));
+    assert.deepEqual(get().selection, [one], which); assert.equal(get().focused, one); assert.ok(list.isOpen(now), 'the conversation it is in now is open around it'); assert.equal(list.row((list.cursor as { row: number }).row)?.id, one); assert.ok(list.row((list.cursor as { row: number }).row)?.within);
+    // Closing it is what selects all of it.
+    if (!sent) { list.expand(now, false); await rest(); assert.deepEqual([...get().selection].sort(), [...t.a, ...t.b].sort()); }
+    // Unless a message in it was clicked while it was still closing.
+    list.expand(now, true); await rest(); list.expand(now, false); void list.pick({ row: engine.store.locate(list.q, t.b[0]!) }, 'only', t.b[0]!); await rest(); assert.deepEqual(get().selection, [t.b[0]!]); assert.ok(list.isOpen(now));
+  }
+});
+
+test('keys on a conversation that turns out to be part of another while it is opening go to its messages', async () => {
+  const t = await apart(), old = t.conversation(t.a[1]!), head = engine.store.locate(list.q, t.a[1]!, true); await list.pick({ row: head }); assert.equal(get().selection.length, 2);
+  slow = 25; list.expand(old, true); press('Right'); assert.deepEqual(get().selection, []); t.link(); await rest(); assert.deepEqual(get().selection, [t.b[3]!], 'the first message of what it is now'); assert.ok(list.isOpen(t.conversation(t.b[3]!)));
+});
+
+test('what is selected is known as well when the list has no row for it', async () => {
+  const t = await apart(), whole = [t.a[1]!, t.a[0]!]; await list.pick({ row: engine.store.locate(list.q, t.a[1]!, true) }); assert.deepEqual(get().selection, whole);
+  const flags = () => t.a.map(i => engine.store.message(i)!.flag), is = (what: string) => {
+    const s = act.selected(); assert.deepEqual(s.ids, whole); assert.equal(s.one, t.a[1]!); assert.deepEqual(s.rows.map(r => [r.id, r.conversation?.ids, r.fromName, r.folderId]), [[t.a[1]!, whole, 'Bo', t.box]], what);
+    assert.equal(act.accountOf(s), engine.store.folder(t.box).accountId); assert.match((act.ruleItems(s)[0] as { label: string }).label, /from Bo/, 'a rule can be made from it');
+  };
+  is('before'); t.answer(); await rest(); is('an answer has come, which nobody has chosen');
+  act.cycleFlag(act.selected()); assert.deepEqual(act.selected().rows[0]!.conversation!.flagged, [t.a[1]!], 'seen at once'); await rest(); assert.deepEqual(flags(), [0, 1], 'Insert flags the newest of those'); is('flagged');
+  act.cycleFlag(act.selected()); await rest(); assert.deepEqual(flags(), [0, 2], 'and then completes it');
+  // Changed somewhere else meanwhile: what is known of it isn't what was known when it was selected.
+  await engine.call('messages.setRead', [t.a, false]); await rest(); assert.equal(act.anyUnread(act.selected()), true); assert.equal(act.selected().rows[0]!.conversation!.unread, 2); act.toggleRead(act.selected()); assert.equal(act.anyUnread(act.selected()), false); await rest(); assert.deepEqual(t.a.map(i => engine.store.message(i)!.isRead), [true, true]);
+  await act.categorize(act.selected(), 'Red category'); await rest(); await act.categorize(act.selected(), 'Red category'); await rest(); assert.deepEqual(engine.store.message(t.a[0]!)!.categories, [], 'on, and off again');
+  // A single message that is far out of sight, in a list without conversations, when mail comes in.
+  await mailbox(false); await list.pick({ row: 0 }); const id = get().focused!; list.top = list.geo.height; list.ensure(); await rest(); list.changed(); await rest(); assert.equal(list.row(0), undefined);
+  assert.deepEqual(act.selected().rows.map(r => r.id), [id]); act.cycleFlag(act.selected()); await rest(); assert.equal(engine.store.message(id)!.flag, 1);
+});

@@ -332,6 +332,7 @@ export function createEngine(o: EngineOptions) {
     'messages.page': (q, off, n) => searching(q, () => store.page(q, off, n)),
     'messages.locate': (q, id, head) => searching(q, () => store.locate(q, id, head)),
     'messages.ids': (q, off, n) => searching(q, () => store.ids(q, off, n)),
+    'messages.rows': ids => store.rows(ids),
     'messages.get': async id => {
       const m = store.message(id); if (!m) return null;
       const r = store.recipients(id), ob = store.db.get<Row>('SELECT state, error, send_after FROM outbox WHERE message_id=?', id);

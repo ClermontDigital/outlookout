@@ -20,8 +20,15 @@ const holds = (r: MessageRow, id: number, head: boolean) => r.within ? !head && 
 /** A category that is put on messages or taken off them. Without a name it's about all of them. */
 export interface Tag { name: string | null; on: boolean }
 const tagged = (was: string[], { name, on }: Tag) => name === null ? [] : on ? [...new Set([...was, name])] : was.filter(n => n !== name);
+/** What a conversation's own row says about it, from rows of the messages. */
+const together = (rows: MessageRow[]): Conversation => {
+  const n = (is: (r: MessageRow) => boolean) => rows.filter(is), categories: Record<string, number> = {}; for (const r of rows) for (const c of r.categories) categories[c] = (categories[c] ?? 0) + 1;
+  return { id: 0, ids: rows.map(r => r.id), others: 0, people: [...new Set(rows.map(r => r.fromName || r.fromAddr))], open: false, unread: n(r => !r.isRead).length, flagged: n(r => r.flag === 1).map(r => r.id), done: n(r => r.flag === 2).map(r => r.id), attachments: n(r => r.hasAttachments).length, important: n(r => r.importance === 2).length, categories };
+};
 /** More conversations than this aren't open at once. */
 const OPEN = 100;
+/** Of more selected messages than this, only those on screen are known. */
+const KNOWN = 500;
 
 /**
  * The message list's data: which rows exist, which are loaded, where the view is scrolled to and what is selected.
@@ -46,6 +53,8 @@ class MailList {
   private rows = new Map<number, MessageRow>();
   /** The rows of conversations, by the conversation. */
   private heads = new Map<number, MessageRow>();
+  /** What is known of selected messages that have no row just now: the list was scrolled far away from them, or they aren't all of their conversation any more. By the message. */
+  private kept = new Map<number, MessageRow>();
   /** What the queries were made from that also say how conversations are shown. */
   private asked = new WeakMap<MessageQuery, MessageQuery>();
   /** The conversations that are to be open. The list follows as soon as it has their messages. */
@@ -76,7 +85,7 @@ class MailList {
   private emit() { this.version++; for (const l of this.listeners) l(); }
 
   row(index: number) { return this.pages.get(Math.floor(index / PAGE))?.[index % PAGE]; }
-  byId(id: number) { return this.rows.get(id); }
+  byId(id: number) { const r = this.rows.get(id) ?? this.kept.get(id); return r?.id === id ? r : undefined; }
   get total() { return this.layout?.total ?? 0; }
   isClosed(key: string) { return this.closed.has(this.q.sort + key); }
   isOpen(conversation: number) { return this.want.includes(conversation); }
@@ -86,11 +95,11 @@ class MailList {
   private knew: { ids: number[]; version: number; rows: MessageRow[] } | null = null;
   /** What is at hand of these messages. A conversation that is among them with all its messages here is its one row. */
   known(ids: number[]): MessageRow[] {
-    if (!this.q.conversations) return ids.map(i => this.rows.get(i)).filter(r => !!r);
+    if (!this.q.conversations) return ids.map(i => this.rows.get(i) ?? this.kept.get(i)).filter(r => !!r);
     if (this.knew?.ids === ids && this.knew.version === this.version) return this.knew.rows;
     const all = new Set(ids), of = new Map<number, MessageRow>(), rows = new Set<MessageRow>();
-    for (const h of this.heads.values()) if (h.conversation!.ids.every(i => all.has(i))) for (const i of h.conversation!.ids) of.set(i, h);
-    for (const i of ids) { const r = of.get(i) ?? this.rows.get(i); if (r) rows.add(of.has(i) || !r.conversation ? r : { ...r, conversation: undefined }); }
+    for (const h of [...new Set(this.kept.values()), ...this.heads.values()]) if (h.conversation?.ids.every(i => all.has(i))) for (const i of h.conversation.ids) of.set(i, h);
+    for (const i of ids) { const r = of.get(i) ?? this.byId(i); if (r) rows.add(of.has(i) || !r.conversation ? r : { ...r, conversation: undefined }); }
     this.knew = { ids, version: this.version, rows: [...rows] };
     return this.knew.rows;
   }
@@ -205,8 +214,17 @@ class MailList {
     };
   }
   private put(pages: Map<number, MessageRow[]>) {
+    const { selection } = get(), was = selection.length > KNOWN ? [] : this.known(selection); this.kept = new Map(was.flatMap(r => (r.conversation?.ids ?? [r.id]).map(i => [i, r])));
     this.pages = pages; this.loading.clear(); this.rows = new Map(); this.heads = new Map();
     for (const p of pages.values()) this.note(p);
+  }
+  /** Ask how the selected messages are now that have no row. */
+  private async recall() {
+    const { selection } = get(), here = new Set([...this.heads.values()].filter(h => h.conversation!.ids.every(i => selection.includes(i))).flatMap(h => h.conversation!.ids)), whole = this.whole?.ids === selection ? this.whole.id : null;
+    const gone = selection.length > KNOWN ? [] : selection.filter(i => !here.has(i) && !this.rows.has(i)), lost = whole !== null && gone.length ? selection : gone;
+    if (!lost.length) { this.kept = new Map(); return; }
+    const gen = this.gen, rows = await call('messages.rows', lost).catch(() => null); if (!rows || gen !== this.gen || get().selection !== selection) return;
+    const one = rows.find(r => r.id === whole); this.kept = new Map(one ? lost.map(i => [i, { ...one, conversation: together(rows) }]) : rows.map(r => [r.id, r])); this.emit();
   }
   /** The newest message of an open conversation has a row of its own as well, and that one is only about the message. */
   private note(page: MessageRow[]) { for (const r of page) { if (r.conversation) this.heads.set(r.conversation.id, r); if (!r.conversation || !this.rows.get(r.id)?.within) this.rows.set(r.id, r); } }
@@ -226,7 +244,7 @@ class MailList {
         if (gen !== this.gen) return;
         this.loading.delete(p); this.pages.set(p, rows);
         this.note(rows);
-        if (this.pages.size > 80) { const near = this.visiblePages(), far = [...this.pages.keys()].filter(k => !near.has(k))[0]; if (far !== undefined) { for (const r of this.pages.get(far)!) { this.rows.delete(r.id); if (r.conversation) this.heads.delete(r.conversation.id); } this.pages.delete(far); if (q.conversations) for (const p of this.pages.values()) this.note(p); } }
+        if (this.pages.size > 80) { const near = this.visiblePages(), far = [...this.pages.keys()].filter(k => !near.has(k))[0]; if (far !== undefined) { for (const r of this.pages.get(far)!) { this.rows.delete(r.id); if (r.conversation) this.heads.delete(r.conversation.id); } this.pages.delete(far); if (q.conversations) for (const p of this.pages.values()) this.note(p); void this.recall(); } }
         this.ensure(); this.emit();
       }, () => { if (gen === this.gen) { this.loading.delete(p); setTimeout(() => { if (gen === this.gen) this.ensure(); }, 1000); } });
     }
@@ -308,7 +326,7 @@ class MailList {
       } else if (!elsewhere() && focused === null && !get().selection.length && layout.total && !q.search && !this.cursor) void this.pick({ row: 0 }, 'only', undefined, true);
       const from = this.anchor;
       if (from) { const i = seen(from.id, from.id === focused && from.head === head ? cur : from.id === anchor?.id && from.head === anchor.head ? anc : from.index, from.head); this.anchor = i >= 0 ? { ...from, index: i } : null; }
-      this.retries = 0; this.ensure(); this.emit();
+      this.retries = 0; this.ensure(); this.emit(); void this.recall();
     } catch {
       /* Keep showing the last good list meanwhile. */
       if (this.retries++ < 5) setTimeout(() => { if (this.next === this.q) this.changed(); else void this.refresh(); }, 1000 * this.retries); else if (this.q.conversations) { this.want = this.q.open ?? []; if (this.ahead && this.cursor) void this.pick(this.cursor, 'only', undefined, true); this.emit(); }
@@ -490,7 +508,7 @@ class MailList {
   patch(ids: number[], change: Partial<MessageRow>, tag?: Tag) {
     if (this.q.conversations) this.patchAll(new Set(ids), change, tag);
     else for (const id of ids) {
-      const r = this.rows.get(id); if (!r) continue;
+      const r = this.rows.get(id); if (!r) { const k = this.kept.get(id); if (k) this.kept.set(id, { ...k, ...change, ...(tag ? { categories: tagged(k.categories, tag) } : {}) }); continue; }
       const next = { ...r, ...change, ...(tag ? { categories: tagged(r.categories, tag) } : {}) }; this.rows.set(id, next);
       for (const p of this.pages.values()) { const i = p.indexOf(r); if (i >= 0) { p[i] = next; break; } }
     }
@@ -511,11 +529,9 @@ class MailList {
       return next;
     };
     const about = new Map<number, Conversation>();
-    for (const h of this.heads.values()) {
-      let c = h.conversation!; const mine = c.ids.filter(i => ids.has(i)), all = mine.length === c.ids.length;
-      for (const id of mine) c = count(c, id, this.rows.get(id), all);
-      if (mine.length) about.set(c.id, c);
-    }
+    const counted = (h: MessageRow) => { let c = h.conversation!; const mine = c.ids.filter(i => ids.has(i)), all = mine.length === c.ids.length; for (const id of mine) c = count(c, id, this.rows.get(id), all); return mine.length ? c : null; };
+    for (const h of this.heads.values()) { const c = counted(h); if (c) about.set(c.id, c); }
+    const kept = new Map([...new Set(this.kept.values())].map(r => { const c = r.conversation && counted(r); return [r, c || ids.has(r.id) ? { ...r, ...(ids.has(r.id) ? of(r) : {}), ...(c ? { conversation: c } : {}) } : r]; })); this.kept = new Map([...this.kept].map(([i, r]) => [i, kept.get(r)!]));
     for (const p of this.pages.values()) p.forEach((r, i) => { const c = r.conversation && about.get(r.conversation.id); if (c || ids.has(r.id)) p[i] = { ...r, ...(ids.has(r.id) ? of(r) : {}), ...(c ? { conversation: c } : {}) }; });
     this.rows = new Map(); this.heads = new Map(); for (const p of this.pages.values()) this.note(p);
   }

@@ -44,6 +44,8 @@ export interface EngineApi {
   'messages.locate': (q: T.MessageQuery, id: number, head?: boolean | 'around') => number;
   /** Ids for a contiguous range (shift-click, select all). A conversation's row stands for all its messages in this list. */
   'messages.ids': (q: T.MessageQuery, offset: number, limit: number) => number[];
+  /** These messages by themselves, as rows of a list, newest first. */
+  'messages.rows': (ids: number[]) => T.MessageRow[];
   'messages.get': (id: number) => Promise<T.MessageDetail | null>;
   /** quiet: an automatic change (opened long enough), so Undo skips over it. */
   'messages.setRead': (ids: number[], read: boolean, quiet?: boolean) => void;
