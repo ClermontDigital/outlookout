@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict';
+import { after, test } from 'node:test';
+import { Composer } from '../../../src/engine/compose.ts';
+import { app, matches, newUser, truth, type App } from './app.ts';
+import { startDovecot, type Flavour, type Seed } from './server.ts';
+
+const many = (n: number, over: (i: number) => Seed = () => ({})) => Array.from({ length: n }, (_, i): Seed => ({ subject: `m${i + 1}`, id: `m${i + 1}`, date: Date.now() - (n - i) * 60_000, ...over(i) }));
+const ids = (a: App, folder: string, ...subjects: string[]) => subjects.map(s => a.find(folder, s).id);
+
+/** Everything a person can do to their mail, on a given kind of server. */
+export async function changes(flavour: Flavour) {
+  const s = await startDovecot(flavour), skip = typeof s === 'string' ? s : false, server = s as Exclude<typeof s, string>, top = flavour === 'basic' ? 'INBOX.' : '';
+  after(() => skip || server.stop());
+  const begin = async (t: { after(fn: () => unknown): void }, n = 12, folders: Record<string, number> = { Work: 0 }, over?: (i: number) => Seed) => {
+    const u = newUser(); await server.seed(u, 'INBOX', many(n, over));
+    for (const [f, k] of Object.entries(folders)) await server.seed(u, f, many(k, i => ({ subject: `${f}${i + 1}`, id: `${f}${i + 1}` })));
+    const a = app(t, server, u), c = await server.other(u); await a.sync();
+    const real = async (f: string) => ((await truth(c))[f === 'INBOX' ? f : top + f] ?? []).map(x => x.replace(/^\d+ /, ''));
+    return { a, c, u, real, settle: async () => { await a.sync(); await a.sync(); await matches(a, c); } };
+  };
+
+  test('read, flagged, complete, replied, forwarded and categories reach the server', { skip }, async t => {
+    const { a, c, settle } = await begin(t), [m1, m2, m3] = ids(a, 'Inbox', 'm1', 'm2', 'm3') as [number, number, number];
+    a.store.setRead([m1, m2, m3], true); a.store.setRead([m2], false); a.store.setFlag([m1], 1); a.store.setFlag([m3], 1); a.store.setFlag([m3], 2);
+    a.store.setCategoriesOf([m1], ['Blue category', 'Größe ✓']); a.store.setAnswered(m2, 'answered'); a.store.setAnswered(m3, 'forwarded'); await a.flush();
+    await c.mailboxOpen('INBOX'); const f = new Map<number, string[]>(); for await (const m of c.fetch('1:3', { uid: true, flags: true })) f.set(m.uid, [...m.flags!].filter(x => x !== '\\Recent').sort());
+    assert.deepEqual([f.get(1), f.get(2), f.get(3)], [['Blue_20category', 'Gr_C3_B6_C3_9Fe_20_E2_9C_93', '\\Flagged', '\\Seen'], ['\\Answered'], ['$Complete', '$Forwarded', '\\Seen']]);
+    a.store.setCategoriesOf([m1], ['Red category']); await settle();
+    assert.deepEqual(JSON.parse(a.find('Inbox', 'm1').categories), ['Red category']); assert.equal(a.find('Inbox', 'm3').flag, 2);
+  });
+
+  test('moving one message and hundreds', { skip }, async t => {
+    const { a, real, settle } = await begin(t, 700, { Work: 2 }), work = a.folder('Work').id, before = a.find('Inbox', 'm5').id;
+    a.store.move(ids(a, 'Inbox', 'm5'), work); await a.flush(); assert.equal(a.find('Work', 'm5').id, before); assert.ok(a.find('Work', 'm5').uid);
+    a.arrived = []; const some = a.rows('Inbox').slice(0, flavour === 'full' ? 600 : 60).map(r => r.id); a.store.move(some, work); await settle();
+    assert.equal((await real('Work')).length, some.length + 3); assert.deepEqual(a.arrived, [], 'mail moved here is not new'); assert.ok(a.store.message(some[0]!), 'and keeps its place');
+  });
+
+  test('deleting goes to the bin, emptying the bin is for good, and marks left by another program are not acted on', { skip }, async t => {
+    const { a, c, real, settle } = await begin(t); await c.mailboxOpen('INBOX'); await c.messageFlagsAdd('9', ['\\Deleted'], { uid: true });
+    a.store.remove(ids(a, 'Inbox', 'm1', 'm2', 'm3')); await a.sync(); assert.deepEqual((await real('Trash')).sort(), ['m1 unread', 'm2 unread', 'm3 unread']);
+    a.store.remove(ids(a, 'Trash', 'm1')); a.store.remove(ids(a, 'Inbox', 'm4'), true); await a.flush(); assert.deepEqual((await real('Trash')).sort(), ['m2 unread', 'm3 unread']);
+    await c.mailboxOpen('INBOX'); assert.equal((await c.search({ deleted: true }, { uid: true }) as number[]).includes(9), true, 'still there for the program that marked it');
+    a.store.emptyFolder(a.role('trash').id); await settle(); assert.deepEqual(await real('Trash'), []); assert.equal((await real('INBOX')).length, 7);
+  });
+
+  test('a day of work without a connection is replayed', { skip }, async t => {
+    const { a, c, real, settle } = await begin(t, 20, { Work: 2, Later: 0 }); server.wire.up = false; server.wire.cut(); t.after(() => { server.wire.up = true; });
+    await assert.rejects(a.sync(), (e: { kind: string }) => e.kind === 'offline');
+    const work = a.folder('Work').id, later = a.folder('Later').id, [m1, m2, m3, m4, m5] = ids(a, 'Inbox', 'm1', 'm2', 'm3', 'm4', 'm5') as [number, number, number, number, number];
+    a.store.setRead([m1], true); a.store.move([m1], work); a.store.move([m1], later); a.store.setFlag([m1], 1);
+    a.store.remove([m2]); a.store.remove([m2]); a.store.move([m3], work); a.store.undo(); a.store.archive([m4]);
+    const fresh = a.store.createFolder(a.id, null, 'Fresh'), inside = a.store.createFolder(a.id, fresh.id, 'Inside'); a.store.move([m5], inside.id); a.store.renameFolder(fresh.id, 'Fresher');
+    const brief = a.store.createFolder(a.id, null, 'Brief'); a.store.move(ids(a, 'Inbox', 'm6'), brief.id); a.store.deleteFolder(brief.id);
+    await c.append('INBOX', 'Subject: meanwhile\r\nMessage-ID: <mw@example.com>\r\n\r\nx'); await c.mailboxOpen('INBOX'); await c.messageDelete('7', { uid: true }); a.store.move(ids(a, 'Inbox', 'm7'), work);
+    await a.reopen(); server.wire.up = true; await settle();
+    assert.deepEqual(await real('Later'), ['m1 read flagged']); assert.deepEqual((await real('Work')).sort(), ['Work1 unread', 'Work2 unread']); assert.deepEqual(await real('Archive'), ['m4 unread']);
+    assert.deepEqual(await real(flavour === 'full' ? 'Fresher/Inside' : 'Fresher.Inside'), ['m5 unread']); assert.deepEqual(await real('Trash'), ['m6 unread']);
+    const inbox = await real('INBOX'); assert.ok(inbox.includes('m3 unread') && inbox.includes('meanwhile unread') && !inbox.includes('m2 unread')); assert.equal(inbox.length, 20 - 6 + 1);
+  });
+
+  test('filing a sent message, with its date and marks, exactly once', { skip }, async t => {
+    const { a, c, real, settle } = await begin(t), sent = a.role('sent').id, when = Date.now() - 86_400_000;
+    const id = a.store.insert(a.id, sent, { subject: 'Report', from: { name: 'Me', address: 'me@example.com' }, to: [], messageId: '<report@example.com>', received: when, size: 1, isRead: true, flag: 1, hasAttachments: false });
+    a.store.saveBodies([{ id, raw: Buffer.from('Subject: Report\nMessage-ID: <report@example.com>\n\nline one\nline two\n') }]);
+    a.store.queue(a.id, 'append', id, null, { to: sent }); const op = a.store.nextOp(a.id)!; await a.provider.execute(op);
+    a.store.setRemoteId(id, null); await a.provider.execute({ ...op, attempts: 1 }); // the first answer was lost
+    a.store.opDone(op.id); await settle(); assert.deepEqual(await real('Sent'), ['Report read flagged']); assert.equal(a.find('Sent', 'Report').id, id);
+    await c.mailboxOpen(top + 'Sent'); const m = await c.fetchOne('1', { internalDate: true, source: true }); assert.ok(m && Math.abs(new Date(m.internalDate!).getTime() - when) < 1000); assert.ok(m && m.source!.toString().includes('line one\r\nline two\r\n'));
+  });
+
+  test('a draft saved many times is one draft on the server, and none once it is thrown away', { skip }, async t => {
+    const { a, real, settle } = await begin(t), composer = new Composer(a.store); const d = await composer.create({ mode: 'new' });
+    const save = async (n: number) => { await composer.load(d.id); composer.save({ ...d, subject: `Plan ${n}`, html: `<p>${n}</p>` }); await composer.close(d.id); };
+    for (const n of [1, 2, 3]) { await save(n); await a.sync(); assert.deepEqual(await real('Drafts'), [`Plan ${n} read`]); }
+    await save(4); await save(5); await settle(); assert.deepEqual(await real('Drafts'), ['Plan 5 read']); assert.equal(a.find('Drafts', 'Plan 5').id, d.id);
+    await save(6); composer.discard(d.id); await settle(); assert.deepEqual(await real('Drafts'), []);
+  });
+
+  test('making, renaming and deleting folders keeps the mail inside', { skip }, async t => {
+    const { a, c, real, settle } = await begin(t, 5, { Work: 3 }), made = a.store.createFolder(a.id, a.folder('Work').id, 'Año 2026 & más'); a.store.move(ids(a, 'Inbox', 'm1'), made.id); await settle();
+    a.store.renameFolder(a.folder('Work').id, 'Jobs'); await settle(); assert.equal((await real('Jobs')).length, 3); assert.deepEqual(a.subjects('Año 2026 & más'), ['m1']);
+    await c.append(`${top}Jobs`, 'Subject: unseen here\r\nMessage-ID: <uh@example.com>\r\n\r\nx'); a.store.deleteFolder(a.folder('Jobs').id); await settle();
+    assert.deepEqual((await real('Trash')).map(x => x.split(' ')[0]).sort(), ['Work1', 'Work2', 'Work3', 'm1', 'unseen']); assert.equal(a.store.folders(a.id).some(f => f.name === 'Jobs'), false);
+  });
+
+  test('changes queued before the server renumbers a folder never touch another message', { skip }, async t => {
+    const { a, c, u, real, settle } = await begin(t, 3, { Work: 10, Other: 0 }), other = a.folder('Other').id;
+    // Deleted for good, moved, flagged: all by number, and every number is about to mean a different message.
+    a.store.remove(ids(a, 'Work', 'Work1'), true); a.store.move(ids(a, 'Work', 'Work2'), other); a.store.setFlag(ids(a, 'Work', 'Work3'), 1); a.store.setRead(ids(a, 'Work', 'Work4'), true);
+    await c.mailboxDelete(`${top}Work`); await c.mailboxCreate(`${top}Work`); await server.seed(u, 'Work', many(10, i => ({ subject: `Work${10 - i}`, id: `Work${10 - i}` })));
+    await settle();
+    assert.deepEqual((await real('Work')).sort(), ['Work10 unread', 'Work3 unread flagged', 'Work4 read', ...[5, 6, 7, 8, 9].map(n => `Work${n} unread`)]); assert.deepEqual(await real('Other'), ['Work2 unread']);
+  });
+  test('if the message to delete has gone after renumbering, nothing is deleted in its place', { skip }, async t => {
+    const { a, c, u, real, settle } = await begin(t, 3, { Work: 6 }); a.store.remove(ids(a, 'Work', 'Work1', 'Work2'), true);
+    await c.mailboxDelete(`${top}Work`); await c.mailboxCreate(`${top}Work`); await server.seed(u, 'Work', ['Work5', 'Work6', 'new1', 'new2'].map(x => ({ subject: x, id: x })));
+    await settle(); assert.deepEqual((await real('Work')).sort(), ['Work5 unread', 'Work6 unread', 'new1 unread', 'new2 unread']);
+  });
+
+  test('messages without a Message-ID can be moved and deleted too', { skip }, async t => {
+    const { a, real, settle } = await begin(t, 4, { Work: 0 }, () => ({ id: '' }));
+    a.store.move(ids(a, 'Inbox', 'm1'), a.folder('Work').id); await a.sync(); a.store.remove(ids(a, 'Inbox', 'm2'), true); a.store.remove(ids(a, 'Work', 'm1')); await settle();
+    assert.deepEqual([await real('INBOX'), await real('Work'), await real('Trash')], [['m3 unread', 'm4 unread'], [], ['m1 unread']]);
+  });
+
+  test('every change can be repeated, as after a crash just before it was ticked off', { skip }, async t => {
+    const { a, real, settle } = await begin(t, 10, { Work: 1 }), run = a.provider.execute.bind(a.provider); let n = 0;
+    a.provider.execute = async op => { await run(op); n++; await run({ ...op, attempts: op.attempts + 1 }).catch(e => { if (e.kind !== 'gone') throw e; }); };
+    const [m1, m2, m3, m4] = ids(a, 'Inbox', 'm1', 'm2', 'm3', 'm4') as [number, number, number, number]; a.store.setRead([m1], true); a.store.move([m1, m2], a.folder('Work').id); a.store.remove([m3]); a.store.remove([m4], true); a.store.createFolder(a.id, null, 'Twice');
+    await settle(); assert.ok(n >= 5); assert.deepEqual((await real('Work')).sort(), ['Work1 unread', 'm1 read', 'm2 unread']); assert.deepEqual(await real('Trash'), ['m3 unread']); assert.equal((await real('INBOX')).length, 6);
+  });
+}

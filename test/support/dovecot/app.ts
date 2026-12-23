@@ -20,7 +20,7 @@ export class App {
   arrived: { ids: number[]; folder: string; first: boolean }[] = []; progress: string[] = [];
   onBreathe: () => unknown = () => {};
   secret = { password };
-  readonly server: Dovecot; readonly user: string; private options: ImapOptions;
+  readonly server: Dovecot; readonly user: string; options: ImapOptions;
   constructor(server: Dovecot, user: string, options: ImapOptions = {}) { this.server = server; this.user = user; this.options = { ...FAST, tlsOptions: server.tls, ...options }; this.open(); }
   open() {
     this.store = new MailStore(this.dir); this.stop = new AbortController();

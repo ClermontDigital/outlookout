@@ -18,6 +18,8 @@ export interface ImapOptions {
   pollMs?: number;
   /** How often to look in the Inbox during a long download of other folders. */
   inboxMs?: number;
+  /** How often to compare every read and flagged mark on servers that keep no log of changes. */
+  sweepMs?: number;
   /** How long to wait before each new attempt when the connection breaks in the middle of something. */
   retryMs?: number[];
 }
@@ -138,15 +140,16 @@ export class ImapProvider implements Provider {
     const c = this.main.live, quiet = () => !this.news.mail && !this.news.other;
     // Still listening to the Inbox and nothing was announced: one question proves the connection works and collects anything missed.
     if (f.complete && c?.mailbox && c.mailbox.path === f.remoteId && String(c.mailbox.uidValidity) === f.uidvalidity && quiet() && Date.now() - this.inboxAt < SWEEP && await this.main.get(true) === c && quiet()) return;
-    await this.syncFolder(f.id);
+    await this.syncFolder(f.id, true);
   }
   private alive(id: number) { return Boolean(this.ctx.store.db.get('SELECT 1 FROM folders WHERE id=?', id)); }
   private count(id: number) { return this.ctx.store.db.get<{ n: number }>('SELECT COUNT(*) n FROM messages WHERE folder_id=? AND uid IS NOT NULL', id)!.n; }
+  private get sweep() { return this.o.sweepMs ?? SWEEP; }
   private mark(f: FolderRec): Mark { return { next: 1, extra: 0, unseen: -1, swept: 0, ...JSON.parse(f.cursor ?? '{}') }; }
   private unchanged(f: FolderRec, s?: StatusObject): boolean {
     const m = this.mark(f);
     return Boolean(s && f.complete && f.uidvalidity === String(s.uidValidity) && s.uidNext === m.next && s.messages! - this.count(f.id) === m.extra
-      && (s.highestModseq ? String(s.highestModseq) === f.modseq : s.unseen === m.unseen && Date.now() - m.swept < 6 * SWEEP));
+      && (s.highestModseq ? String(s.highestModseq) === f.modseq : s.unseen === m.unseen && Date.now() - m.swept < 6 * this.sweep));
   }
   private async open(f: FolderRec, again = false) {
     const o = await this.main.open(f.remoteId!, { again });
@@ -154,7 +157,7 @@ export class ImapProvider implements Provider {
     return o;
   }
 
-  private async syncFolder(id: number): Promise<void> {
+  private async syncFolder(id: number, quick = false): Promise<void> {
     const { store } = this.ctx;
     let f = store.folder(id);
     if (f.role === 'inbox') { this.inboxAt = Date.now(); this.news = { mail: false, other: false }; }
@@ -179,7 +182,7 @@ export class ImapProvider implements Provider {
       const uids = near ? Array.from({ length: at.next - old.next }, (_, i) => old.next + i) : (await this.search(c, { uid: `${old.next}:*`, deleted: false })).filter(u => u >= old.next);
       if (!await this.download(f, this.unknown(id, uids), false)) return;
     }
-    const { swept, strays } = await this.flags(f, at.modseq, old);
+    const { swept, strays } = await this.flags(f, at.modseq, old, quick);
     const extra = () => { const l = this.main.live; return (l?.mailbox && l.mailbox.path === f.remoteId ? l.mailbox.exists : box.exists) - this.count(id); };
     if (f.complete && (strays || extra() !== old.extra) && !await this.compare(f, false)) return;
     if (old.rematch) store.dropUnmatched(id);
@@ -263,7 +266,7 @@ export class ImapProvider implements Provider {
   /** A pause in a long job: send what the person just did, look for new mail, then go back to the folder. False if the folder is gone. */
   private async between(f: FolderRec | null): Promise<boolean> {
     await this.ctx.breathe(); this.check();
-    if (f?.role !== 'inbox' && Date.now() - this.inboxAt > (this.o.inboxMs ?? 45_000) && this.inbox().complete) await this.syncFolder(this.inbox().id);
+    if (f?.role !== 'inbox' && Date.now() - this.inboxAt > (this.o.inboxMs ?? 45_000) && this.inbox().complete) await this.syncFolder(this.inbox().id, true);
     if (!f) return true;
     if (!this.alive(f.id) || this.ctx.store.folder(f.id).remoteId !== f.remoteId) return false;
     await this.open(f);
@@ -306,7 +309,7 @@ export class ImapProvider implements Provider {
   }
 
   /** Bring read, flagged and similar marks up to date. */
-  private async flags(f: FolderRec, now: string | null, old: Mark): Promise<{ swept?: { at: number; unseen: number }; strays?: boolean }> {
+  private async flags(f: FolderRec, now: string | null, old: Mark, quick: boolean): Promise<{ swept?: { at: number; unseen: number }; strays?: boolean }> {
     const { store, accountId } = this.ctx, { c, box } = await this.open(f), keywords = canKeep(c, '\\*'), first = f.syncedAt === null;
     let strays = false; // news about messages that aren't here: no longer marked as deleted, perhaps
     const apply = (list: FetchMessageObject[]) => {
@@ -338,7 +341,7 @@ export class ImapProvider implements Provider {
       return { strays };
     }
     // Without a change log: ask which messages are unread and which are flagged, and compare. Everything is right already after a first download.
-    if (!first && f.role === 'inbox' && f.complete && !this.news.other && Date.now() - old.swept < SWEEP && old.unseen >= 0 && this.unseenHere(f.id) === old.unseen) return {};
+    if (quick && !first && f.complete && !this.news.other && Date.now() - old.swept < this.sweep && old.unseen >= 0 && this.unseenHere(f.id) === old.unseen) return {};
     const unseen = new Set(await this.search(c, { seen: false })), flagged = new Set(await this.search(c, { flagged: true, deleted: false }));
     for (const page of this.known(f.id)) {
       const off = page.filter(m => Boolean(m.is_read) === unseen.has(m.uid) || (m.flag === 1) !== flagged.has(m.uid));
@@ -385,9 +388,11 @@ export class ImapProvider implements Provider {
 
   // ---- changes made here -------------------------------------------------------------------------------
   async execute(op: Op): Promise<void> {
+    let tries = 0;
     await this.steady(this.main, 1, async () => {
       this.working = true;
-      try { await this.changes.run(op); } finally { this.working = false; }
+      // A second try means the first may have worked and only its answer was lost.
+      try { await this.changes.run({ ...op, attempts: op.attempts + tries++ }); } finally { this.working = false; }
     });
   }
 

@@ -27,6 +27,8 @@ export class Changes {
   private done = new Set<number>();
   /** Where messages went that were deleted here before their move had been sent. */
   private moved = new Map<number, { folderId: number; path: string; uid: number }>();
+  /** Messages that turned out to be gone from the server while more changes to them were waiting. */
+  private vanished = new Set<number>();
   constructor(h: Host) { this.h = h; }
 
   async run(op: Op): Promise<void> {
@@ -137,13 +139,33 @@ export class Changes {
     if (twin) store.removeRemote(twin.folder_id, [key]); // a sync got there first; keep the one that was here all along
     try { store.setRemoteId(messageId, key, uid); } catch { /* the other copy has changes waiting, so it stays the server's one */ }
   }
+  /** The server no longer has a message that was being moved. Don't leave a copy behind that exists nowhere else, unless it never came from the server. */
+  private lost(op: Op): MailError {
+    const { store } = this.h, id = op.messageId;
+    if (id !== null && (typeof op.payload.uid === 'number' || this.vanished.has(id))) {
+      if (store.db.get('SELECT 1 FROM ops WHERE message_id=? AND id>?', id, op.id)) this.vanished.add(id);
+      else {
+        this.vanished.delete(id);
+        const m = store.message(id);
+        if (m && !m.remoteId) { store.db.run('DELETE FROM messages WHERE id=?', id); store.onChange({ messages: [m.folderId], folders: true }); }
+      }
+    }
+    return new MailError('gone', 'That message is no longer on the server.');
+  }
+  private async anywhere(header: string | null): Promise<string | null> {
+    const list = header ? this.h.store.folders(this.h.accountId) : [];
+    for (const f of list) if (f.remoteId && await this.search(f.remoteId, header).catch(e => { if (!['gone', 'rejected'].includes((e as MailError).kind)) throw e; return null; })) return f.remoteId;
+    return null;
+  }
   private async move(op: Op) {
     const { store, line } = this.h, p = op.payload;
     await this.h.ready();
-    const path = p.fromRemote ?? this.folder(p.from)?.remoteId ?? null, target = this.folder(p.to);
-    if (!target) return; // that folder is gone as well; its own deletion deals with what was in it
-    const to = await this.path(target), m = op.messageId === null ? null : store.message(op.messageId), header = m?.messageId ?? null;
-    if (!path || path === to) return;
+    const target = this.folder(p.to);
+    if (!target) return; // that folder is gone as well, and what was in it has been moved on again
+    const m = op.messageId === null ? null : store.message(op.messageId), header = m?.messageId ?? null, to = await this.path(target);
+    const path = p.fromRemote ?? this.folder(p.from)?.remoteId ?? await this.anywhere(header); // it never reached a folder that only existed here for a while
+    if (!path) throw this.lost(op);
+    if (path === to) { const there = m && !m.uid ? await this.search(to, header) : null; if (there) this.settle(op.messageId, p.to, to, there); return; }
     const from = { path, folderId: p.from as number }, before = this.moved.get(op.messageId ?? -1);
     let uid = this.trusted(op, p.from, p.uid) ?? (before?.folderId === p.from ? before!.uid : m?.uid ?? null);
     uid ??= await this.search(path, header);
@@ -153,7 +175,7 @@ export class Changes {
     if (uid && !mapped && !await this.exists(c, uid)) uid = null;
     if (!uid) {
       const there = await this.search(to, header);
-      if (!there) throw new MailError('gone', 'That message is no longer on the server.');
+      if (!there) throw this.lost(op);
       return this.settle(op.messageId, p.to, to, there);
     }
     const more = !mapped ? [] : this.following(op, o => o.kind === 'move' && o.payload.from === p.from && o.payload.to === p.to && this.trusted(op, p.from, o.payload.uid) !== null);
@@ -170,7 +192,7 @@ export class Changes {
       const r = await this.creating(to, () => line.must(c, () => c.messageMove(String(uid), to, { uid: true })));
       const n = r.uidMap?.get(uid);
       if (n) return this.settle(op.messageId, p.to, to, n, r.uidValidity);
-      if (mapped) { const there = await this.search(to, header); if (!there) throw new MailError('gone', 'That message is no longer on the server.'); return this.settle(op.messageId, p.to, to, there); }
+      if (mapped) { const there = await this.search(to, header); if (!there) throw this.lost(op); return this.settle(op.messageId, p.to, to, there); }
     } else {
       const copied = again && header ? await this.search(to, header) : null;
       c = await this.open(from);
@@ -243,9 +265,11 @@ export class Changes {
   private async draft(op: Op) {
     await this.h.ready();
     const { store } = this.h, p = op.payload, id = op.messageId!, old = this.trusted(op, p.from, p.uid), m = store.message(id), current = m?.isDraft ? m : null;
-    const folder = current && this.folder(current.folderId);
+    const folder = current && this.folder(current.folderId), before = current?.uid;
+    // Saved again since, so only the latest version needs to go. It replaces the same old copy.
+    if (op.attempts === 0 && store.db.get("SELECT 1 FROM ops WHERE message_id=? AND id>? AND kind='draft'", id, op.id)) return;
     if (current && folder) await this.upload(current, folder, ['\\Draft', '\\Seen'], op.attempts > 0 || op.created < this.started);
-    const now = store.message(id), path = p.fromRemote ?? this.folder(p.from)?.remoteId, stale = new Set<number>(old ? [old] : []);
+    const now = store.message(id), path = p.fromRemote ?? this.folder(p.from)?.remoteId, stale = new Set<number>([old, before].filter(u => typeof u === 'number'));
     if (now?.uid) stale.delete(now.uid);
     const orphan = this.moved.get(id); // thrown away while it was being uploaded
     if (!now && orphan) { stale.add(orphan.uid); this.moved.delete(id); }
