@@ -40,7 +40,7 @@ test('opened from the folder pane, with the keyboard alone; what is wrong is sai
   await field.fill(SHARED); await page.keyboard.press('Enter'); await d.waitFor({ state: 'detached' }); await root('Enquiries').waitFor();
   await toast('Enquiries is open').getByRole('button', { name: 'Go to it' }).click(); await page.locator('.mw-row', { hasText: 'Where does our boundary run?' }).waitFor(); await shot('open');
   assert.equal(await page.locator('.mw-line[aria-selected=true]').getAttribute('data-key'), `f:${(await folder('inbox')).id}`);
-  assert.ok(await page.locator('.mw-line[aria-selected=true]').evaluate(el => { const a = el.getBoundingClientRect(), b = el.closest('.mw-folder-tree')!.getBoundingClientRect(); return a.top >= b.top && a.bottom <= b.bottom + 1; }), 'the folder pane shows where you are');
+  await until('the folder pane to show where you are', () => page.locator('.mw-line[aria-selected=true]').evaluate(el => { const a = el.getBoundingClientRect(), b = el.closest('.mw-folder-tree')!.getBoundingClientRect(); return a.top >= b.top && a.bottom <= b.bottom + 1; }));
 });
 
 test('it can also be opened from File and from Options', async () => {

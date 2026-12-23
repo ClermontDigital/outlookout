@@ -48,7 +48,8 @@ let leaving = false;
 
 // ---- one copy at a time: two processes must never share a mail store ---------------------------
 const updatesDir = path.join(base, 'Updates');
-if (win && existsSync(updatesDir)) void makingWay(updatesDir).then(yes => { if (yes) app.exit(0); else begin(); }); else begin();
+// The installer opens the new version with --updated as the last thing it does, so that one has nothing to wait for.
+if (win && existsSync(updatesDir) && !process.argv.includes('--updated')) void makingWay(updatesDir).then(yes => { if (yes) app.exit(0); else begin(); }); else begin();
 function begin() {
   if (!app.requestSingleInstanceLock()) { app.quit(); return; }
   app.on('second-instance', (_e, argv) => { const m = argv.find(a => a.startsWith('mailto:')); if (comeBack(m)) return; focusMain(); if (m) void openMailto(m); });

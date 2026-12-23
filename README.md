@@ -15,7 +15,7 @@ It exists because people with busy mailboxes keep losing days to damaged `.ost` 
 
 Other computers: [Mac with an Intel chip](https://github.com/ClermontDigital/outlookout/releases/latest/download/Outlookout-Mac-x64.dmg) · [Windows on ARM](https://github.com/ClermontDigital/outlookout/releases/latest/download/Outlookout-Windows-arm64.exe) · [all releases](https://github.com/ClermontDigital/outlookout/releases). Your computer will [warn you the first time](#opening-it-the-first-time).
 
-> **Status: early (0.1).** Try it with sample mail first, and keep your existing mail program until you're comfortable. See [what isn't done yet](#not-done-yet).
+> **Status: early (0.2).** Try it with sample mail first, and keep your existing mail program until you're comfortable. See [what isn't done yet](#not-done-yet).
 
 ## Why the mail store is different
 
@@ -32,6 +32,9 @@ The tests damage these files on purpose, and kill the app over and over in the m
 ## What it does
 
 - **Mail**: Microsoft 365 and Outlook.com, Gmail, and any IMAP provider, side by side. Ribbon, folder pane, reading pane, categories, rules, a signature for each account, contact groups, and Outlook's keyboard shortcuts.
+- **Shared mailboxes.** Open info@ or accounts@ next to your own mailbox, answer from its address, and see its calendar.
+- **Your organisation's address list.** Type part of a colleague's name to find them, even if they aren't in your contacts.
+- **Automatic replies** for when you're away, with a different text for people outside your organisation.
 - **Search that explains itself.** Outlook's search words work (`from:`, `hasattachment:yes`, `received:last week`, `in:Projects`, `size:>5mb`). Found words are marked, each result says which folder it's in, and anything Outlookout didn't understand is named.
 - **Folders you can rearrange.** Drag them, or copy mail between them. A deleted folder goes to Deleted Items with everything in it, and you can bring it back.
 - **Follow-up flags** with a due date and a reminder. Flagged mail also shows in Tasks.
@@ -41,6 +44,7 @@ The tests damage these files on purpose, and kill the app over and over in the m
 - **Send later**, at a time you choose, and **undo** for deletes, moves, folders, flags, categories and mail you've just sent. Outlookout asks before you quit with mail still waiting to go.
 - **Themes and skins**: ten themes, three skins, or make your own from one colour and share it as a file.
 - **Easy to read.** Text from 80% to 150% in every window, and keyboard shortcuts throughout.
+- **Keeps itself up to date.** New versions download in the background, are checked, and are installed when you close Outlookout. You can turn this off.
 - **Private.** No tracking, no ads, no Outlookout server. Remote pictures are blocked until you ask for them.
 
 ## What it looks like
@@ -90,8 +94,8 @@ npm start       # your own mail
 ## Not done yet
 
 - Conversation view
-- Looking people up in your organisation's directory, and out-of-office replies
-- Shared mailboxes, other people's calendars, and public folders
+- Colleagues' calendars, and public folders
+- Automatic replies for accounts that aren't Microsoft 365 or Outlook.com
 - Encrypted or signed mail (S/MIME)
 - On-premises Exchange (IMAP works if your server offers it)
 - Calendar and contacts for accounts that aren't Microsoft 365 stay on this computer, and meetings in them can't invite people

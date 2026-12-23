@@ -243,7 +243,7 @@ test('removing an account closes its shared mailboxes in the same moment, so not
 });
 
 test('the instructions name every permission that is asked for, and their link asks for all of them', () => {
-  const text = readFileSync(path.join(import.meta.dirname, '../../docs/MICROSOFT-365.md'), 'utf8'); assert.ok(text.includes(`\n${adminConsentUrl('YOUR-CLIENT-ID')}\n`));
+  const text = readFileSync(path.join(import.meta.dirname, '../../docs/MICROSOFT-365.md'), 'utf8').replaceAll('\r\n', '\n'); assert.ok(text.includes(`\n${adminConsentUrl('YOUR-CLIENT-ID')}\n`));
   for (const p of [...GRAPH_SCOPES.split(' '), ...PERMISSIONS.shared]) assert.ok(text.includes(`\`${p}\``), p);
 });
 
