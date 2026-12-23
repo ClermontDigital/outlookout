@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { simpleParser, type AddressObject } from 'mailparser';
 import MailComposer from 'nodemailer/lib/mail-composer/index.js';
+import { direction, RTL } from '../shared/direction.ts';
 import type { Address, Importance } from '../shared/types.ts';
 import { unturned } from '../shared/unsafe.ts';
 import type { RemoteMessage } from './store/mailstore.ts';
@@ -109,18 +110,27 @@ const REMOTE = /(?:src|background|srcset|poster)\s*=\s*(?:["']\s*)?(?:https?:)?\
 export const hasRemoteImages = (p: Parsed) => Boolean(p.html && REMOTE.test(p.html));
 
 const LEFT_OUT = new Set([...WHOLE, '', 'html', 'head', 'body', 'embed', 'form', 'input', 'button', 'select', 'textarea', 'link', 'meta', 'base', 'frame', 'frameset', 'audio', 'video', 'source', 'portal', 'xmp', 'plaintext', 'noembed', 'noframes']);
+/** The direction a tag gives to what is in it. */
+const says = (t: Tag) => /^(?:rtl|ltr|auto)$/i.exec(t.attrs.find(a => a.name === 'dir')?.value.trim() ?? '')?.[0].toLowerCase() ?? /(?<![-\w])direction\s*:\s*(rtl|ltr)/i.exec(t.attrs.find(a => a.name === 'style')?.value ?? '')?.[1]!.toLowerCase();
+const hasRtl = (h: string) => RTL.test(h) || (h.includes('&#') && RTL.test(plain(h)));
+/** Blocks whose lines each read in the direction of their first letter, in a message that says nothing about it. */
+const FREE = ':where(p,div,li,td,th,h1,h2,h3,h4,h5,h6,blockquote,pre,dt,dd,caption){unicode-bidi:plaintext}';
 /** The inner part of a message, with active content taken out. The sandbox and CSP are what enforce safety; this is a second layer. */
-export function innerHtml(p: Parsed): { body: string; styles: string } {
+export function innerHtml(p: Parsed): { body: string; styles: string; free?: boolean } {
   if (!p.html) return { body: `<div class="plain">${linkify(p.text)}</div>`, styles: '' };
-  let out = '', page: string | null = null; const styles: string[] = [];
+  let out = '', page: string | null = null, dir: string | undefined, said = false; const styles: string[] = [];
   for (const t of walk(p.html)) {
-    if (typeof t === 'string') out += t === '<' ? '&lt;' : t;
-    else if (t.name === 'style' && !t.end) styles.push(t.inside);
+    if (typeof t === 'string') { out += t === '<' ? '&lt;' : t; continue; }
+    const way = t.end ? undefined : says(t); said ||= !!way || (t.name === 'style' && /(?<![-\w])direction\s*:/i.test(t.inside));
+    if (way && (t.name === 'html' || t.name === 'body')) dir = way; // these two tags are left out, what they say isn't
+    if (t.name === 'style' && !t.end) styles.push(t.inside);
     // What comes before the page itself is titles and settings.
     else if (t.name === 'body' && !t.end && page === null) { const bg = /^\s*([#\w]+)/.exec(t.attrs.find(a => a.name === 'bgcolor')?.value ?? '')?.[1]; page = `<div${bg ? ` style="background:${bg}"` : ''}>`; out = ''; }
     else if (!LEFT_OUT.has(t.name)) out += t.raw;
   }
-  return { body: page === null ? out : `${page}${out}</div>`, styles: styles.join('\n') };
+  const free = !said && hasRtl(out), body = page === null ? out : `${page}${out}</div>`;
+  if (free) dir = 'auto';
+  return { body: dir ? `<div dir="${dir}">${body}</div>` : body, styles: styles.join('\n'), free };
 }
 /**
  * Dark mode. A message that paints its own background (a newsletter, a coloured table) is shown as it was designed, on
@@ -149,7 +159,7 @@ export function bodyDocument(p: Parsed, id: number, opts: { dark?: boolean; prin
   const inner = innerHtml(p), night = opts.dark && !opts.print ? darken(inner.body, inner.styles) : null, dark = !!night;
   const { body, styles } = night ?? inner;
   const own = `<style>${styles.replace(/<\//g, '<\\/')}</style>`, text = body.replace(/(["'(=]\s*)cid:([^"'\s)>]+)/gi, (_a, pre: string, cid: string) => `${pre}lookout://mail/${id}/${encodeURIComponent(decode(cid)).replace(/['()]/g, c => `%${c.charCodeAt(0).toString(16)}`)}`);
-  const usual = `img{max-width:100%;height:auto}img[width]{height:auto}table{max-width:100%}pre{white-space:pre-wrap}.plain{white-space:pre-wrap}a{color:${dark ? '#62abf5' : '#0f6cbd'}}blockquote{margin:0 0 0 8px;padding-left:10px;border-left:2px solid #ccc}`;
+  const usual = `img{max-width:100%;height:auto}img[width]{height:auto}table{max-width:100%}pre{white-space:pre-wrap}.plain{white-space:pre-wrap;unicode-bidi:plaintext}${inner.free ? FREE : ''}a{color:${dark ? '#62abf5' : '#0f6cbd'}}blockquote{margin:0 0 0 8px;padding-left:10px;border-left:2px solid #ccc}`;
   return `<!doctype html><html><head><meta charset="utf-8"><base target="_blank"><style>
 html{background:${dark ? '#1f1f1f' : '#fff'};color:${dark ? '#fff' : '#242424'};color-scheme:${dark ? 'dark' : 'light'}}
 body{margin:${opts.print ? '0' : '12px 20px 24px'};font:14.5px/1.45 Aptos,Calibri,"Segoe UI",-apple-system,"Helvetica Neue",Arial,sans-serif;overflow-wrap:break-word}
@@ -165,6 +175,28 @@ export function together(docs: string[]): string {
 /** Printed under our own From, To and date. A message kept apart like this can't restyle, cover or close anything outside its own space. */
 const apart = (message: string) => `<div class="lk-message"><div><template shadowrootmode="open">${message}</template></div></div>`;
 
+const BLOCKS = /^(?:p|div|li|ul|ol|table|td|th|h[1-6]|blockquote|pre)$/;
+/** Tells other mail programs which paragraphs read from right to left. What already says so, such as a quoted message, stays as it is. */
+export function withDirections(html: string): string {
+  if (!hasRtl(html)) return html;
+  type Open = { name: string; at: number; way?: string; own: boolean };
+  const out: string[] = [], open: Open[] = [], all: Open[] = [], count = new Map<string, number>(), add = (name: string, n: number) => count.set(name, (count.get(name) ?? 0) + n);
+  for (const t of walk(html)) {
+    if (typeof t === 'string') {
+      // Around a block that has its direction already, all the others have theirs.
+      const way = direction(plain(t)); if (way) for (let i = open.length - 1; i >= 0 && !open[i]!.own && !open[i]!.way; i--) open[i]!.way = way;
+    } else if (BLOCKS.test(t.name)) {
+      if (t.end) { if (count.get(t.name)) for (let o = open.pop(); o; o = open.pop()) { add(o.name, -1); if (o.name === t.name) break; } }
+      else { const own = says(t), o: Open = { name: t.name, at: out.length, way: own, own: !!own || !!open.at(-1)?.own }; open.push(o); all.push(o); add(t.name, 1); }
+    }
+    out.push(typeof t === 'string' ? t : t.raw);
+  }
+  // A paragraph the other way round inside one that is marked has to say so too.
+  const rtl = all.some(o => !o.own && o.way === 'rtl');
+  if (rtl) for (const o of all) if (!o.own && o.way) out[o.at] = out[o.at]!.replace(/^<[\w-]+/, m => `${m} dir="${o.way}"`);
+  return out.join('');
+}
+
 export interface Outgoing {
   from: Address; to: Address[]; cc: Address[]; bcc: Address[]; subject: string; html: string; importance: Importance; readReceipt: boolean;
   files: { name: string; mime: string; cid?: string | null; data: Buffer }[]; messageId?: string; inReplyTo?: string | null; references?: string[]; headers?: Record<string, string>; date?: number;
@@ -174,7 +206,7 @@ export const newMessageId = (from: string) => `<${randomUUID()}@${/@([\w.-]+)$/.
 export async function buildMail(o: Outgoing): Promise<Buffer> {
   // Many mail apps refuse pictures embedded as data: links, so send those as proper inline attachments.
   const pictures: Outgoing['files'] = [];
-  const body = rewrite(o.html, t => {
+  const body = rewrite(withDirections(o.html), t => {
     const src = t.name === 'img' ? t.attrs.find(a => a.name === 'src') : undefined, m = src && /^data:(image\/[\w.+-]+);base64,/i.exec(src.value); if (!m) return t.raw;
     const mime = m[1]!, cid = `${randomUUID()}@lookout`;
     pictures.push({ name: `image${pictures.length + 1}.${mime.slice(6).replace('jpeg', 'jpg').replace(/\W.*/, '')}`, mime, cid, data: Buffer.from(src.value.slice(m[0].length), 'base64') });

@@ -32,7 +32,8 @@ export interface EngineApi {
   'messages.get': (id: number) => Promise<T.MessageDetail | null>;
   /** quiet: an automatic change (opened long enough), so Undo skips over it. */
   'messages.setRead': (ids: number[], read: boolean, quiet?: boolean) => void;
-  'messages.setFlag': (ids: number[], flag: T.FlagState) => void;
+  /** when: dates that are left out stay as they are. Clearing the flag clears them. */
+  'messages.setFlag': (ids: number[], flag: T.FlagState, when?: Partial<T.FollowUp>) => void;
   'messages.setCategories': (ids: number[], categories: string[]) => void;
   'messages.move': (ids: number[], folderId: number) => void;
   'messages.archive': (ids: number[]) => void;
@@ -138,6 +139,9 @@ export interface HostApi {
   'host.closeWindow': () => void;
   /** Clipboard actions for ribbon buttons; pages have no clipboard access of their own. */
   'host.edit': (action: 'cut' | 'copy' | 'paste' | 'pasteAndMatchStyle') => void;
+  'host.copyText': (text: string) => Promise<void>;
+  /** Brings the main window forward and gives it a command. */
+  'host.inMain': (command: string) => void;
   'host.openLink': (url: string) => Promise<void>;
   'host.openAttachment': (messageId: number, index: number) => Promise<void>;
   /** Returns the saved path, or null when cancelled. index null saves every attachment to a folder. */
@@ -150,6 +154,10 @@ export interface HostApi {
   'host.pickSave': (suggested: string, kind: 'mbox' | 'folder' | 'theme') => Promise<string | null>;
   'host.saveText': (suggested: string, text: string) => Promise<string | null>;
   'host.print': (messageId: number | number[]) => Promise<void>;
+  /** Moves the message on screen by this many pages. "end" when it can't go further, null when it isn't on screen (yet). */
+  'host.turnPage': (messageId: number, pages: number) => Promise<'moved' | 'end' | null>;
+  /** Marks these words in the message on screen and shows the nth of them, counted from 0 and going round. No words clears the marks. */
+  'host.findInMessage': (messageId: number, words: string, nth: number) => Promise<{ count: number; at: number } | null>;
   'host.showDataFolder': () => void;
   'host.setTitleColors': (bg: string, fg: string, page: string) => void;
   'host.setDefaultMailApp': () => boolean;

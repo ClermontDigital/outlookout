@@ -47,7 +47,7 @@ If you give Lookout to other organisations, consider [publisher verification](ht
 
 Either will do. The first wins if both are set.
 
-- **On one computer**: **Options** > **Advanced** > **Microsoft application (client) ID**. It's used the next time you sign in. Accounts that are already connected need to sign in again after the ID changes.
+- **On one computer**: add a Microsoft address in Lookout, and it asks for the ID right there. Later it's under **Options** > **Advanced** > **Microsoft application (client) ID**. It's used the next time you sign in. Accounts that are already connected need to sign in again after the ID changes.
 - **For everyone who uses your build**: set `LOOKOUT_MS_CLIENT_ID` when building.
 
   ```sh
@@ -107,8 +107,9 @@ These depend on behaviour Microsoft doesn't fully document, so try them with a t
 2. Send a message with a Bcc, and check that it arrives and appears once in Sent Items.
 3. Send an attachment larger than 3 MB.
 4. Mark, flag and move a message in Lookout, and look at it in Outlook on the web. Then do the reverse.
-5. Reply, and check that the reply arrow shows on the original in Outlook.
-6. Copy a message into the mailbox from another account. It should not look like a draft.
-7. Make an all-day event, and check it's on the right day in both.
-8. Accept a meeting invitation, and check that the organiser hears about it.
-9. Make an event that repeats every week, move one date, and delete the later ones with **This and all following**. Check both in Outlook, also for a week after the clocks change.
+5. Give a flag the date Next week, and check the start and due dates in Outlook. Take the date off again with No date, then mark the message complete. Outlook should show the same each time.
+6. Reply, and check that the reply arrow shows on the original in Outlook.
+7. Copy a message into the mailbox from another account. It should not look like a draft.
+8. Make an all-day event, and check it's on the right day in both.
+9. Accept a meeting invitation, and check that the organiser hears about it.
+10. Make an event that repeats every week, move one date, and delete the later ones with **This and all following**. Check both in Outlook, also for a week after the clocks change.

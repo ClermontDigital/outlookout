@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, Notification, powerMonitor, protocol, screen, session, shell, type WebContents } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, Notification, powerMonitor, protocol, screen, session, shell, type WebContents } from 'electron';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -7,9 +7,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { APP_ID, APP_NAME } from '../shared/brand.ts';
 import type { EngineApi, Handlers, HostApi, Method } from '../shared/api.ts';
-import type { LookoutEvent, Reminder } from '../shared/types.ts';
+import type { LookoutEvent, Reminder, Settings } from '../shared/types.ts';
+import { TEXT_SIZES } from '../shared/themes.ts';
 import { canOpen, fileName } from '../shared/unsafe.ts';
 import { EngineHost } from './engine-host.ts';
+import { findWords, turnPage } from './message-frame.ts';
 
 const mac = process.platform === 'darwin', win = process.platform === 'win32';
 const demo = process.argv.includes('--demo');
@@ -96,21 +98,49 @@ function savedBounds(): { width: number; height: number; x?: number; y?: number;
   try { return JSON.parse(readFileSync(boundsFile, 'utf8')); } catch { return { width: 1440, height: 900 }; }
 }
 
-/** The theme's colours from last time. A window is on screen before its settings arrive, and in a dark theme a light one would flash. */
+/** The theme's colours and the text size from last time. A window is on screen before its settings arrive, and in a dark theme a light one would flash. */
 const lookFile = path.join(base, 'look.json'), isColor = (c: unknown): c is string => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c);
-let look = { bg: '#0F6CBD', fg: '#FFFFFF', page: '#F0F0F0' }, lookTimer: NodeJS.Timeout | undefined, kept = false;
-try { const was = JSON.parse(readFileSync(lookFile, 'utf8')); if ([was.bg, was.fg, was.page].every(isColor)) { look = { bg: was.bg, fg: was.fg, page: was.page }; kept = true; } } catch { /* the first start */ }
+let look = { bg: '#0F6CBD', fg: '#FFFFFF', page: '#F0F0F0', size: 100 }, lookTimer: NodeJS.Timeout | undefined, kept = false;
+try { const was = JSON.parse(readFileSync(lookFile, 'utf8')); if ([was.bg, was.fg, was.page].every(isColor)) { look = { bg: was.bg, fg: was.fg, page: was.page, size: TEXT_SIZES.includes(was.size) ? was.size : 100 }; kept = true; } } catch { /* the first start */ }
 const saveLook = () => { if (!lookTimer) return; clearTimeout(lookTimer); lookTimer = undefined; try { writeFileSync(lookFile, JSON.stringify(look)); } catch { /* cosmetic only */ } };
 app.on('will-quit', saveLook);
+const saveLookSoon = () => { clearTimeout(lookTimer); lookTimer = setTimeout(saveLook, 500); };
+
+/** The title bar grows with the text, and the system's own buttons stay in the middle of it. */
+/** How small a window may be: with bigger text it needs more room. The main window has some to spare, and at the biggest size still fits half of a common screen. */
+function least(view: string) {
+  const z = Math.max(1, look.size / 100), [w, h] = view === 'compose' ? [620 * z, 420 * z] : view === 'message' ? [520 * z, 360 * z] : view === 'reminders' ? [380 * z, 280 * z] : [Math.max(820, 640 * z), Math.max(520, 400 * z)];
+  return { minWidth: Math.round(w), minHeight: Math.round(h) };
+}
+const titleHeight = () => Math.round(40 * look.size / 100), lights = () => ({ x: 14, y: Math.round(titleHeight() / 2) - 6 });
+function setTextSize(size: number) {
+  if (!TEXT_SIZES.includes(size) || size === look.size) return;
+  look = { ...look, size }; saveLookSoon();
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (!w.webContents.getURL().startsWith(`${APP_ORIGIN}/`)) continue; // a page being printed
+    w.webContents.setZoomFactor(size / 100);
+    const { minWidth, minHeight } = least(new URL(w.webContents.getURL()).searchParams.get('view') ?? 'main'), [a, b] = w.getSize() as [number, number];
+    w.setMinimumSize(minWidth, minHeight); if (a < minWidth || b < minHeight) w.setSize(Math.max(a, minWidth), Math.max(b, minHeight));
+    if (mac) w.setWindowButtonPosition(lights()); else try { w.setTitleBarOverlay({ height: titleHeight() }); } catch { /* window without an overlay */ }
+  }
+}
+let telling = 0;
+/** Bigger, smaller, or back to normal with 0. */
+function stepTextSize(d: 1 | -1 | 0) {
+  const i = TEXT_SIZES.indexOf(look.size), size = d ? TEXT_SIZES[Math.max(0, Math.min(TEXT_SIZES.length - 1, i + d))]! : 100;
+  if (size === look.size) return;
+  // While a step is being stored, news of the one before it would only take the text back for a moment.
+  setTextSize(size); telling++; void engine.call('settings.set', [{ textSize: size }]).catch(() => {}).finally(() => { telling--; });
+}
 
 function createWindow(view: string, params: Record<string, string>, opts: Electron.BrowserWindowConstructorOptions, appear = (w: BrowserWindow) => w.show()): BrowserWindow {
   const w = new BrowserWindow({
     show: false, backgroundColor: look.page, title: APP_NAME,
     icon: mac ? undefined : path.join(__dirname, 'icon.png'),
     titleBarStyle: mac ? 'hiddenInset' : 'hidden',
-    ...(mac ? { trafficLightPosition: { x: 14, y: 14 } } : { titleBarOverlay: { color: look.bg, symbolColor: look.fg, height: 40 } }),
+    ...(mac ? { trafficLightPosition: lights() } : { titleBarOverlay: { color: look.bg, symbolColor: look.fg, height: titleHeight() } }),
     ...opts,
-    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false, spellcheck: true },
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false, spellcheck: true, zoomFactor: look.size / 100 },
   });
   const q = new URLSearchParams({ view, page: look.page, ...params });
   void w.loadURL(`${APP_ORIGIN}/index.html?${q}`);
@@ -120,7 +150,7 @@ function createWindow(view: string, params: Record<string, string>, opts: Electr
 
 function createMain(params: Record<string, string> = {}) {
   const b = savedBounds();
-  main = createWindow('main', params, { width: b.width, height: b.height, x: b.x, y: b.y, minWidth: 820, minHeight: 520 });
+  main = createWindow('main', params, { width: b.width, height: b.height, x: b.x, y: b.y, ...least('main') });
   if (b.maximized) main.maximize();
   const w = main;
   w.on('close', () => { try { writeFileSync(boundsFile, JSON.stringify({ ...w.getNormalBounds(), maximized: w.isMaximized() })); } catch { /* cosmetic only */ } });
@@ -140,12 +170,17 @@ function harden(contents: WebContents) {
   });
   contents.setWindowOpenHandler(({ url }) => { void openLink(url); return { action: 'deny' }; });
   contents.on('update-target-url', (_e, url) => { contents.send('event', { type: 'link-hover', url: url.startsWith('lookout://') ? '' : url } satisfies LookoutEvent); });
+  contents.on('before-input-event', (e, i) => {
+    const d = { '+': 1, '=': 1, '-': -1, '0': 0 }[i.key] as 1 | -1 | 0 | undefined;
+    if (i.type !== 'keyDown' || d === undefined || !(mac ? i.meta : i.control) || i.alt) return;
+    e.preventDefault(); stepTextSize(d);
+  });
   // A message body has no scripts, so shortcuts pressed while reading it are passed on from here.
   contents.on('before-input-event', (e, i) => {
     if (i.type !== 'keyDown' || !contents.focusedFrame?.url.startsWith('lookout://mail/')) return;
     // F3 and F6 matter most here: they are how someone without a mouse gets back out of the message.
     const mod = mac ? i.meta : i.control, key = i.key.length === 1 ? i.key.toLowerCase() : i.key;
-    if (!(mod && (mac ? /^([nrfdutezpo1-4,]|Enter)$/ : /^([nrfdquezpo1-4,]|Enter)$/).test(key)) && !(mod && i.shift && /^[vmi]$/.test(key)) && !(mac && i.control && key === 'e') && !/^(Delete|Backspace|F3|F6|F9|Insert|Escape)$/.test(key)) return;
+    if (!(mod && (mac ? /^([nrfdutezpoy1-4,]|Enter)$/ : /^([nrfdquezpoy1-4,]|Enter)$/).test(key)) && !(mod && i.shift && /^[vmiack]$/.test(key)) && !(mac && i.control && key === 'e') && !/^(Delete|Backspace|F3|F4|F6|F9|Insert|Escape| )$/.test(key)) return;
     e.preventDefault();
     contents.send('event', { type: 'key', key, mod, shift: i.shift, alt: i.alt, ctrl: i.control } satisfies LookoutEvent);
   });
@@ -225,14 +260,14 @@ const host: Handlers<HostApi> = {
   'host.openCompose': id => {
     const key = `compose:${id}`, open = windows.get(key);
     if (open) { open.focus(); return; }
-    const w = createWindow('compose', { id: String(id) }, { width: 960, height: 760, minWidth: 620, minHeight: 420 });
+    const w = createWindow('compose', { id: String(id) }, { width: 960, height: 760, ...least('compose') });
     windows.set(key, w);
     w.on('closed', () => { windows.delete(key); void engine.call('compose.close', [id]).catch(() => {}); });
   },
   'host.openMessage': id => {
     const key = `message:${id}`, open = windows.get(key);
     if (open) { open.focus(); return; }
-    const w = createWindow('message', { id: String(id) }, { width: 900, height: 740, minWidth: 520, minHeight: 360 });
+    const w = createWindow('message', { id: String(id) }, { width: 900, height: 740, ...least('message') });
     windows.set(key, w);
     w.on('closed', () => windows.delete(key));
   },
@@ -241,6 +276,8 @@ const host: Handlers<HostApi> = {
   'host.compose': async input => { const d = await engine.call('compose.create', [input]) as { id: number }; await host['host.openCompose'](d.id); },
   'host.closeWindow': () => { sender()?.close(); },
   'host.edit': action => { const c = caller.getStore(); if (c && ['cut', 'copy', 'paste', 'pasteAndMatchStyle'].includes(action)) c[action](); },
+  'host.copyText': text => clipboard.writeText(text),
+  'host.inMain': command => { focusMain(); main?.webContents.send('event', { type: 'command', command } satisfies LookoutEvent); },
   'host.openLink': url => openLink(url),
   'host.openAttachment': async (messageId, index) => openPart(await engine.call('attachments.read', [messageId, index]) as Part),
   'host.openAttached': async (draftId, id) => openPart(await engine.call('compose.file', [draftId, id]) as Part),
@@ -290,12 +327,14 @@ const host: Handlers<HostApi> = {
       await new Promise<void>(r => w.webContents.print({}, () => r()));
     } finally { w.destroy(); printing.delete(key); }
   },
+  'host.turnPage': (messageId, pages) => { const c = caller.getStore(); return c ? turnPage(c, messageId, pages) : Promise.resolve(null); },
+  'host.findInMessage': (messageId, words, nth) => { const c = caller.getStore(); return c ? findWords(c, messageId, words, nth) : Promise.resolve(null); },
   'host.showDataFolder': () => { void shell.openPath(dataDir); },
   'host.setTitleColors': (bg, fg, page) => {
     if (![bg, fg, page].every(isColor) || (kept && look.bg === bg && look.fg === fg && look.page === page)) return;
-    look = { bg, fg, page }; kept = true; clearTimeout(lookTimer); lookTimer = setTimeout(saveLook, 500); // not at every step of a colour being dragged
+    look = { ...look, bg, fg, page }; kept = true; saveLookSoon(); // not at every step of a colour being dragged
     for (const w of BrowserWindow.getAllWindows()) w.setBackgroundColor(page);
-    if (!mac) for (const w of BrowserWindow.getAllWindows()) try { w.setTitleBarOverlay({ color: bg, symbolColor: fg, height: 40 }); } catch { /* window without an overlay */ }
+    if (!mac) for (const w of BrowserWindow.getAllWindows()) try { w.setTitleBarOverlay({ color: bg, symbolColor: fg, height: titleHeight() }); } catch { /* window without an overlay */ }
   },
   'host.setDefaultMailApp': () => app.setAsDefaultProtocolClient('mailto'),
   'host.setBadge': n => { if (arg('hidden') === undefined) app.setBadgeCount(n); },
@@ -335,10 +374,12 @@ function start() {
   engine.on('event', (event: LookoutEvent) => {
     for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('event', event);
     if (event.type === 'new-mail') notify(event);
+    if (event.type === 'settings' && !telling) setTextSize(event.settings.textSize);
     if (event.type === 'reminders') remind(event);
   });
   engine.start();
   createMain();
+  void engine.call('settings.get', []).then(s => setTextSize((s as Settings).textSize), () => {});
   powerMonitor.on('resume', () => { void engine.call('sync.now', []).catch(() => {}); });
   setInterval(() => { if (net.isOnline() !== online) { online = !online; if (online) void engine.call('sync.now', []).catch(() => {}); } }, 5000);
   const mailto = process.argv.find(a => a.startsWith('mailto:'));
@@ -364,7 +405,7 @@ function showReminders(appear: (w: BrowserWindow) => void) {
   if (open) { if (arg('hidden') === undefined) appear(open); return; }
   const width = 460, height = 400, { workArea: a } = main ? screen.getDisplayMatching(main.getBounds()) : screen.getPrimaryDisplay();
   // To the side, so that it doesn't cover what someone is typing.
-  const w = createWindow('reminders', {}, { width, height, x: a.x + a.width - width - 24, y: a.y + Math.round((a.height - height) / 2), minWidth: 380, minHeight: 280, ...remindersAt, minimizable: false, maximizable: false, fullscreenable: false }, appear);
+  const w = createWindow('reminders', {}, { width, height, x: a.x + a.width - width - 24, y: a.y + Math.round((a.height - height) / 2), ...least('reminders'), ...remindersAt, minimizable: false, maximizable: false, fullscreenable: false }, appear);
   windows.set('reminders', w);
   w.on('focus', () => { if (win) w.flashFrame(false); });
   w.on('close', () => { remindersAt = w.getBounds(); });
@@ -393,7 +434,8 @@ function buildMenu() {
     { label: APP_NAME, submenu: [{ role: 'about' }, { type: 'separator' }, cmd('Settings…', 'options', 'Cmd+,'), { type: 'separator' }, { role: 'services' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
     { label: 'File', submenu: [cmd('New Email', 'new-mail', 'Cmd+N'), cmd('Send / Receive', 'sync'), cmd('Print…', 'print', 'Cmd+P'), { type: 'separator' }, { role: 'close' }] },
     { role: 'editMenu' },
-    { label: 'View', submenu: [cmd('Mail', 'go-mail', 'Cmd+1'), cmd('Calendar', 'go-calendar', 'Cmd+2'), cmd('People', 'go-people', 'Cmd+3'), cmd('Tasks', 'go-tasks', 'Cmd+4'), { type: 'separator' }, { role: 'togglefullscreen' }, ...(process.env.LOOKOUT_DEV ? [{ role: 'reload' as const }, { role: 'toggleDevTools' as const }] : [])] },
+    { label: 'View', submenu: [cmd('Mail', 'go-mail', 'Cmd+1'), cmd('Calendar', 'go-calendar', 'Cmd+2'), cmd('People', 'go-people', 'Cmd+3'), cmd('Tasks', 'go-tasks', 'Cmd+4'), { type: 'separator' }, cmd('Find in Message', 'find', 'F4'), { type: 'separator' },
+      { label: 'Bigger Text', accelerator: 'Cmd+Plus', click: () => stepTextSize(1) }, { label: 'Smaller Text', accelerator: 'Cmd+-', click: () => stepTextSize(-1) }, { label: 'Normal Text Size', accelerator: 'Cmd+0', click: () => stepTextSize(0) }, { type: 'separator' }, { role: 'togglefullscreen' }, ...(process.env.LOOKOUT_DEV ? [{ role: 'reload' as const }, { role: 'toggleDevTools' as const }] : [])] },
     { role: 'windowMenu' },
   ]));
 }

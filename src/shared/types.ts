@@ -41,7 +41,10 @@ export interface MessageRow {
   importance: Importance; hasAttachments: boolean; categories: string[];
   /** In the Outbox: the moment somebody chose for it to go. */
   sendAt?: number;
+  /** Follow-up: the days it starts and is due (their first moment), and when to remind. */
+  flagStart: number | null; flagDue: number | null; remindAt: number | null;
 }
+export type FollowUp = Pick<MessageRow, 'flagStart' | 'flagDue' | 'remindAt'>;
 
 export interface AttachmentInfo { index: number; name: string; mime: string; size: number; inline: boolean; blocked: boolean }
 
@@ -187,7 +190,9 @@ export interface Settings {
   animations: boolean;
   ribbon: 'classic' | 'simplified';
   readingPane: 'right' | 'bottom' | 'off';
-  folderPaneWidth: number; listWidth: number; listHeight: number; zoom: number;
+  folderPaneWidth: number; listWidth: number; listHeight: number;
+  /** Percent. zoom is for the text of messages only; textSize for everything in every window. */
+  zoom: number; textSize: number;
   folderPaneOpen: boolean;
   remoteImages: 'ask' | 'always';
   markReadSeconds: number;
@@ -236,6 +241,7 @@ export interface JobProgress {
 export interface Detected {
   kind: 'microsoft' | 'google' | 'imap' | 'unknown'; provider: string;
   config: AccountConfig; note?: string;
+  /** Microsoft only lets registered apps sign in, and this copy of Lookout doesn't have its registration's ID. */ needsId?: boolean;
 }
 
 export type LookoutEvent =

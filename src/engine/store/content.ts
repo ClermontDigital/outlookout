@@ -9,6 +9,7 @@ import { renamePatiently } from './files.ts';
 export interface Origin {
   account: string; folder: string; /** The folder's number here. It survives a rebuild, and the folder being renamed. */ folderId?: number; /** Folder names from the top down, for folders that exist only on this computer. */ path?: string[]; role: string | null;
   remoteId: string | null; uid?: number | null; received: number; isRead: boolean; flag: number; kind?: 'message' | 'file';
+  /** The dates of a follow-up. */ start?: string; due?: string; remind?: number;
   /** The message's number in the index when this was written. */ row?: number; /** Put here by this computer, and the server doesn't have it yet. */ mine?: boolean;
   /** The server no longer has it here. Kept for a week in case it only moved, but not to be brought back by a rebuild. */ gone?: boolean;
 }
@@ -173,6 +174,7 @@ export class ContentStore {
     return found;
   }
 
+  labelOf(ref: Stored): Origin | null { try { const r = this.use(ref.shard, db => db.get<{ origin: string }>('SELECT origin FROM blobs WHERE hash=?', ref.hash)); return r ? readOrigin(r.origin) : null; } catch (e) { if (e instanceof ContentDamaged || e instanceof ContentAway) return null; throw e; } }
   /** Change the labels of some items, in one step per file. Damaged files are left to their repair. */
   label(items: { ref: Stored; origin: Partial<Origin> }[]) {
     for (const [n, group] of Map.groupBy(items, i => i.ref.shard)) {

@@ -137,6 +137,11 @@ CREATE TABLE invites(
   date INTEGER NOT NULL, -- one date of a series: its original start. 0: all of it
   sequence INTEGER NOT NULL, stamp INTEGER NOT NULL, cancelled INTEGER NOT NULL DEFAULT 0, answer TEXT,
   PRIMARY KEY(account_id, uid, organizer, date)) WITHOUT ROWID;
+`, `
+ALTER TABLE messages ADD COLUMN flag_start TEXT; -- a day: 2027-03-09
+ALTER TABLE messages ADD COLUMN flag_due TEXT;
+ALTER TABLE messages ADD COLUMN remind_at INTEGER;
+CREATE INDEX messages_remind ON messages(remind_at) WHERE remind_at IS NOT NULL;
 `];
 
 export function migrate(db: Db) {

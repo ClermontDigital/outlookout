@@ -80,7 +80,7 @@ export const RecipientField = forwardRef<FieldHandle, Props>(function RecipientF
     else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) input.current?.focus();
   };
   const menu = (t: Token, at: { x: number; y: number }) => openMenu(at, [
-    { label: 'Edit', icon: 'edit', run: () => edit(t) }, { label: 'Copy address', icon: 'copy', run: () => void navigator.clipboard.writeText(t.address).catch(() => {}) },
+    { label: 'Edit', icon: 'edit', run: () => edit(t) }, { label: 'Copy address', icon: 'copy', run: () => void call('host.copyText', t.address).catch(() => {}) },
     ...(['to', 'cc', 'bcc'] as const).filter(f => f !== name).map(f => ({ label: `Move to ${FIELD_LABELS[f]}`, run: () => onMove(t.key, f) })),
     'separator', { label: 'Remove', icon: 'dismiss', run: () => remove(t) },
   ]);

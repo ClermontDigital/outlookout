@@ -176,4 +176,12 @@ test('reminders wait in a window, quietly, until they are dealt with, also over 
   const [empty] = await Promise.all([app.waitForEvent('window'), page.locator('.ribbon').getByRole('button', { name: 'Reminders' }).click()]); await empty.getByText('Nothing to be reminded of right now.').waitFor(); await empty.close();
 });
 
+test('a reminder on flagged mail comes up in the same window, and opens the message', async () => {
+  const inbox = (await call<{ id: number; role: string | null }[]>('folders.list')).find(f => f.role === 'inbox')!.id, id = (await call<number[]>('messages.ids', { folder: inbox, filter: 'all', sort: 'date', desc: true }, 0, 3))[2]!, m = (await call<MessageDetail>('messages.get', id));
+  const [w] = await Promise.all([app.waitForEvent('window'), call('messages.setFlag', [id], 1, { remindAt: Date.now() - MIN })]);
+  await w.locator('.rem-row').getByText(m.subject, { exact: true }).waitFor(); assert.equal(await w.locator('.rem-row').count(), 1);
+  await w.getByRole('button', { name: 'Open', exact: true }).click(); await page.locator('.mw-reading').getByText(m.subject, { exact: true }).first().waitFor();
+  await Promise.all([w.waitForEvent('close'), call('messages.setFlag', [id], 2)]); assert.deepEqual(await call('reminders.list'), []);
+});
+
 test('nothing went wrong along the way', () => { assert.deepEqual(problems, []); });

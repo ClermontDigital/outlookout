@@ -1,3 +1,4 @@
+import { dayText } from '../../shared/days.ts';
 import type { FlagState, FolderRole, Importance } from '../../shared/types.ts';
 import { MailError, type Context, type Envelope, type Provider } from '../provider.ts';
 import { sha256 } from '../store/content.ts';
@@ -5,7 +6,7 @@ import type { Row } from '../store/db.ts';
 import type { FolderRec, MessageRec, Op, OpKind, RemoteFolder, RemoteMessage, RemoteState } from '../store/mailstore.ts';
 import { busy, GraphError, GraphHttp, sleep, type Call, type GraphOptions, type Reply } from './graph-http.ts';
 import { asJson, fileJson, flagStatus, header, isSealed, split } from './graph-mime.ts';
-import { GraphPim } from './graph-pim.ts';
+import { dayOf, GraphPim } from './graph-pim.ts';
 
 export { GRAPH_SCOPES } from './oauth.ts';
 export type { GraphOptions } from './graph-http.ts';
@@ -29,6 +30,8 @@ const verb = (item: any, tag: number): number | undefined => { const p = item.si
 const person = (r: any) => ({ name: r?.emailAddress?.name ?? '', address: r?.emailAddress?.address ?? '' });
 const people = (r: any) => (Array.isArray(r) ? r : []).map(person).filter(a => a.address || a.name);
 const flagOf = (f: any): FlagState => f?.flagStatus === 'flagged' ? 1 : f?.flagStatus === 'complete' ? 2 : 0;
+/** Of a completed message only what happened to it is certain, so the days stay as they are here. */
+const flagDays = (f: any) => f?.flagStatus === 'flagged' ? { flagStart: f.startDateTime ? dayOf(f.startDateTime) : null, flagDue: f.dueDateTime ? dayOf(f.dueDateTime) : null } : {};
 const importanceOf = (i: any): Importance => i === 'high' ? 2 : i === 'low' ? 0 : 1;
 const answered = (item: any) => { const v = verb(item, LAST_VERB); return v === undefined ? {} : { isAnswered: v === 102 || v === 103, isForwarded: v === 104 }; };
 /** The server has forgotten where we were up to, so the folder has to be read again from the top. */
@@ -193,7 +196,7 @@ export class GraphProvider implements Provider {
       seen?.add(m.id);
       if ('receivedDateTime' in m && 'subject' in m) full.push(this.message(m, have.get(m.id)));
       // Only what changed is mentioned. Anything more than a mark on a message we have is worth reading in full.
-      else if (have.has(m.id) && Object.keys(m).every(k => k.startsWith('@') || MESSAGE_KEYS.has(k))) states.push({ remoteId: m.id, isRead: m.isRead, flag: 'flag' in m ? flagOf(m.flag) : undefined, importance: 'importance' in m ? importanceOf(m.importance) : undefined, categories: m.categories, ...answered(m) });
+      else if (have.has(m.id) && Object.keys(m).every(k => k.startsWith('@') || MESSAGE_KEYS.has(k))) states.push({ remoteId: m.id, isRead: m.isRead, flag: 'flag' in m ? flagOf(m.flag) : undefined, ...flagDays(m.flag), importance: 'importance' in m ? importanceOf(m.importance) : undefined, categories: m.categories, ...answered(m) });
       else look.push(m.id);
     }
     // Remember these first: if we stop here, reading them again is harmless and missing them isn't.
@@ -210,7 +213,7 @@ export class GraphProvider implements Provider {
     return {
       remoteId: m.id, messageId: m.internetMessageId ?? null, references: m.conversationId ? [m.conversationId] : undefined, subject: m.subject ?? '', from: from.address || from.name ? from : me,
       to: people(m.toRecipients), cc: people(m.ccRecipients), bcc: people(m.bccRecipients), replyTo: people(m.replyTo), received: Date.parse(m.receivedDateTime) || Date.now(), size: verb(m, SIZE) ?? size ?? 0,
-      preview: (m.bodyPreview ?? '').replace(/\s+/g, ' ').trim(), isRead: m.isRead === true, flag: flagOf(m.flag), ...answered(m), isDraft: m.isDraft === true, importance: importanceOf(m.importance), hasAttachments: m.hasAttachments === true, categories: m.categories ?? [],
+      preview: (m.bodyPreview ?? '').replace(/\s+/g, ' ').trim(), isRead: m.isRead === true, flag: flagOf(m.flag), ...flagDays(m.flag), ...answered(m), isDraft: m.isDraft === true, importance: importanceOf(m.importance), hasAttachments: m.hasAttachments === true, categories: m.categories ?? [],
     };
   }
   private me() { const a = this.store.account(this.id); return { name: a.name, address: a.email }; }
@@ -363,12 +366,18 @@ export class GraphProvider implements Provider {
     if (!rid) return op.kind === 'delete' && p.messageIdHeader ? undefined : null;
     const url = `/me/messages/${enc(rid)}`, patch = (body: unknown) => ({ rid, call: { method: 'PATCH' as const, url, body, prefer: 'return=minimal' } });
     if (op.kind === 'read') return patch({ isRead: p.value });
-    if (op.kind === 'flag') return patch({ flag: flagStatus(p.value) });
+    if (op.kind === 'flag') return patch({ flag: await this.flagJson(p.value, p.start, p.due) });
     if (op.kind === 'categories') return patch({ categories: p.value });
     if (op.kind === 'answered') { const f = p.how === 'forwarded'; return patch({ singleValueExtendedProperties: [{ id: 'Integer 0x1081', value: f ? '104' : '102' }, { id: 'SystemTime 0x1082', value: new Date(op.created).toISOString() }, { id: 'Integer 0x1080', value: f ? '262' : '261' }] }); }
     if (op.kind === 'delete') return { rid, call: this.noPurge ? { method: 'DELETE', url } : { method: 'POST', url: `${url}/permanentDelete` } };
     const to = await this.folderId(p.to);
     return to ? { rid, call: { method: 'POST', url: `${url}/move`, body: { destinationId: to } } } : null; // folder deleted here since; a later change says where the message went
+  }
+  /** Days go as midnight in the mailbox's own time zone, like those of a task. Graph refuses one without the other. null takes them off. */
+  private async flagJson(value: FlagState, start?: string | null, due?: string | null) {
+    if (start === undefined) return flagStatus(value);
+    const day = async (d: string | null | undefined) => d ? { dateTime: `${d}T00:00:00`, timeZone: await this.pim.mailboxZone() } : null;
+    return { ...flagStatus(value), startDateTime: await day(start ?? due), dueDateTime: await day(due ?? start) };
   }
   private async single(op: Op, rid: string, call: Call) {
     if (op.kind === 'delete') return this.purge(rid);
@@ -489,6 +498,7 @@ export class GraphProvider implements Provider {
   private async append(raw: Buffer, m: MessageRec, at: string): Promise<string> {
     if (isSealed(raw)) return this.upload(raw, at); // an intact signature matters more than being shown as a draft
     const { message, files } = await asJson(raw, m), send = files.reduce((n, f) => n + f.data.length, 0) * 4 / 3 + JSON.stringify(message).length < SIMPLE_LIMIT;
+    if (m.flag === 1 && (m.flagStart || m.flagDue)) message.flag = await this.flagJson(1, m.flagStart ? dayText(m.flagStart) : null, m.flagDue ? dayText(m.flagDue) : null);
     const id = (await this.http.post(at, send ? { ...message, attachments: files.map(fileJson) } : message, { once: true })).id as string;
     if (!send) await this.attachAll(id, files);
     return id;

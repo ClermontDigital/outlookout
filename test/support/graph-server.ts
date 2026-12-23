@@ -47,6 +47,14 @@ const when = (d: any) => { const wall = Date.parse(`${String(d.dateTime).slice(0
 const tag = (id: string) => { const m = /^(\w+) 0x0*([0-9a-f]+)$/i.exec(id); return m ? `${m[1]} 0x${m[2]!.toLowerCase()}` : id; };
 const dt = (t: number) => ({ dateTime: new Date(t).toISOString().slice(0, 19) + '.0000000', timeZone: 'UTC' });
 const at = (d: any) => { if (!(d?.timeZone in ZONES)) no(400, 'TimeZoneNotSupportedException', `A valid TimeZone value must be specified: ${d?.timeZone}`); return Date.parse(`${String(d.dateTime).slice(0, 19)}Z`) - ZONES[d.timeZone]! * 3_600_000; };
+/** "To set the due date, you must also specify the startDateTime; otherwise, you get a 400 Bad Request." What isn't mentioned stays; null takes a day off. */
+const flag = (old: any, f: any) => {
+  if (f.dueDateTime && !f.startDateTime) no(400, 'ErrorInvalidArgument', 'The start date is missing.');
+  if (f.flagStatus !== 'flagged' && (f.dueDateTime || f.startDateTime)) no(400, 'ErrorInvalidArgument', 'Only a flagged message has dates.');
+  const next = { ...(f.flagStatus === 'flagged' ? old : {}), ...f };
+  for (const k of ['startDateTime', 'dueDateTime']) if (next[k] === null) delete next[k]; else if (f[k]) next[k] = dt(at(f[k]));
+  return next;
+};
 const recipients = (a: AddressObject | AddressObject[] | undefined) => (a ? [a].flat() : []).flatMap(x => x.value).filter(x => x.address).map(x => ({ emailAddress: { name: x.name || x.address, address: x.address } }));
 
 export class GraphServer {
@@ -256,6 +264,7 @@ export class GraphServer {
       for (const p of body.singleValueExtendedProperties ?? []) { if (this.noAnswered) no(400, 'ErrorInvalidRequest', 'The property can only be set on a draft.'); m.ext.set(tag(p.id), String(p.value)); }
       const p = Object.fromEntries(Object.entries(body as Json).filter(([k]) => k !== 'singleValueExtendedProperties'));
       for (const k of Object.keys(p)) if (!['isRead', 'flag', 'importance', 'categories'].includes(k) && !(m.props.isDraft && ['subject', 'body', 'toRecipients', 'ccRecipients', 'bccRecipients'].includes(k))) no(400, 'ErrorInvalidPropertySet', k);
+      if (p.flag) p.flag = flag(m.props.flag, p.flag);
       if (Object.keys(p).length) this.change(m.key, p); else this.note(home, m.key, null);
       return /return=minimal/.test(headers.prefer ?? '') ? { status: 204 } : { status: 200, body: this.view(m, q, headers) };
     }
@@ -299,6 +308,7 @@ export class GraphServer {
       p = { subject: m.subject ?? '', from: recipients(m.from)[0] ?? null, toRecipients: recipients(m.to), ccRecipients: recipients(m.cc), bccRecipients: recipients(m.bcc), replyTo: recipients(m.replyTo), bodyPreview: (m.text ?? '').slice(0, 255), internetMessageId: m.messageId ?? `<${randomUUID()}@contoso.com>`, conversationId: `conv-${refs[0] ?? m.messageId}`, hasAttachments: m.attachments.some(a => !a.related), receivedDateTime: now };
     } else {
       const { singleValueExtendedProperties: props = [], attachments = [], ...rest } = body;
+      if (rest.flag) rest.flag = flag({}, rest.flag);
       for (const x of props) ext.set(tag(x.id), String(x.value));
       for (const k of Object.keys(rest)) if (!LISTED.includes(k)) no(400, 'BadRequest', `The property '${k}' does not exist on type 'microsoft.graph.message'.`);
       files = attachments.map((a: any) => ({ name: a.name, mime: a.contentType, data: Buffer.from(a.contentBytes, 'base64'), cid: a.contentId, inline: a.isInline }));

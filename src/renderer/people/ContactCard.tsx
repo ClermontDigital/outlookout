@@ -1,11 +1,12 @@
 import type { ReactNode } from 'react';
 import type { Contact } from '../../shared/types.ts';
+import { call } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { toast } from '../lib/store.ts';
 import { Avatar, Button } from '../lib/ui.tsx';
 import { editContact, email, meet, nameOf, removeContact } from './store.ts';
 
-const copy = (text: string) => navigator.clipboard.writeText(text).then(() => toast('Copied'), () => toast('That couldn’t be copied', { error: true }));
+const copy = (text: string) => call('host.copyText', text).then(() => toast('Copied'), () => toast('That couldn’t be copied', { error: true }));
 
 /** Everything known about one person. */
 export function ContactCard({ contact: c, account }: { contact: Contact; account: string }) {

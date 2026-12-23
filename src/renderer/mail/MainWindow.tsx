@@ -7,7 +7,7 @@ import { AppBar, Banner, MainTitle, Splitter, StatusBar, useBadge } from './Fram
 import { Icon } from '../lib/icons.tsx';
 import { isMailbox } from './folders.ts';
 import { list } from './list.ts';
-import { useMainKeys } from './keys.ts';
+import { focusList, useMainKeys } from './keys.ts';
 import { MailDialogs } from './MailDialogs.tsx';
 import { MessageList } from './MessageList.tsx';
 import { ReadingPane } from './ReadingPane.tsx';
@@ -93,6 +93,8 @@ export default function MainWindow() {
 
 function Ready({ module, skin, backstage }: { module: string; skin: string; backstage: boolean }) {
   useBadge();
+  // The arrow keys work from the start, and again on coming back from another module.
+  useEffect(() => { if (module === 'mail') focusList(); }, [module]);
   // Chosen once per visit, so a page that finishes loading while it is open isn't started afresh.
   const Other = useMemo(() => modules[module]?.get(), [module]), Backstage = useMemo(() => backstagePage.get(), [backstage]);
   useEffect(() => { const t = setTimeout(() => { for (const p of [...Object.values(modules), backstagePage]) p.warm().catch(() => {}); }, 400); return () => clearTimeout(t); }, []);

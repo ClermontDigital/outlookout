@@ -118,6 +118,7 @@ test('flagged mail appears among tasks and can be finished from there', () => {
   const m = store.insert(account, inbox, { subject: 'Sign this', from: { name: 'Jo', address: 'jo@x.co' }, to: [], received: 1, size: 1, isRead: true, flag: 1, hasAttachments: false });
   const t = pim.saveTask({ accountId: account, subject: 'Call', notes: '', due: at(5), done: false, importance: 2 });
   assert.deepEqual(pim.tasks().map(x => [x.subject, x.messageId]), [['Call', null], ['Sign this', m]]);
+  store.setFlag([m], 1, { flagStart: at(4), flagDue: at(6) }); assert.equal(pim.tasks()[1]!.due, new Date(at(6)).setHours(0, 0, 0, 0));
   const done = pim.saveTask({ ...pim.tasks()[1]!, done: true });
   assert.deepEqual([done.done, store.message(m)!.flag], [true, 2]);
   pim.saveTask({ ...done, done: false }); pim.deleteTask(done.id);

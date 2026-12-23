@@ -32,7 +32,7 @@ const BLOCKED = { test: (name: string) => !canOpen(name) };
 const tick = (ms = 0) => new Promise<void>(r => ms ? setTimeout(r, ms) : setImmediate(r));
 
 export function createEngine(o: EngineOptions) {
-  const store = new MailStore(o.dataDir, { hung: o.hung }), composer = new Composer(store), pim = new Pim(store), invites = new Invites(store, pim), reminders = new Reminders([pim.reminders]);
+  const store = new MailStore(o.dataDir, { hung: o.hung }), composer = new Composer(store), pim = new Pim(store), invites = new Invites(store, pim), reminders = new Reminders([pim.reminders, store.reminders]);
   let stopping = false, checking = false;
   const halt = new AbortController(), leftovers = o.fresh ? composer.unfinished() : [];
   /** Damage to the index: have every byte of it checked at the next start, which is now. */
@@ -49,7 +49,7 @@ export function createEngine(o: EngineOptions) {
     if (c.accounts) o.emit({ type: 'accounts' });
     if (c.calendar) { o.emit({ type: 'calendar' }); remind(); }
     if (c.contacts) o.emit({ type: 'contacts' });
-    if (c.tasks) o.emit({ type: 'tasks' });
+    if (c.tasks) { o.emit({ type: 'tasks' }); remind(); }
   };
   store.onChange = c => {
     if (c.body) o.emit({ type: 'body-ready', id: c.body });
@@ -60,9 +60,9 @@ export function createEngine(o: EngineOptions) {
   const remind = () => { const r = reminders.check(Date.now()); if (r) o.emit({ type: 'reminders', ...r }); };
   store.vault.onEvent = () => o.emit({ type: 'health' });
 
+  const appId = (provider: 'microsoft' | 'google') => { const s = store.settings(); return provider === 'microsoft' ? s.microsoftClientId || process.env.LOOKOUT_MS_CLIENT_ID : s.googleClientId || process.env.LOOKOUT_GOOGLE_CLIENT_ID; };
   const oauth = (provider: 'microsoft' | 'google') => {
-    const s = store.settings();
-    const clientId = provider === 'microsoft' ? s.microsoftClientId || process.env.LOOKOUT_MS_CLIENT_ID : s.googleClientId || process.env.LOOKOUT_GOOGLE_CLIENT_ID;
+    const s = store.settings(), clientId = appId(provider);
     if (!clientId) throw new Error(`Signing in with ${provider === 'microsoft' ? 'Microsoft' : 'Google'} needs to be set up once for this copy of Lookout. Add the application ID under Options, Advanced.`);
     return { provider, clientId, clientSecret: provider === 'google' ? s.googleClientSecret || undefined : undefined };
   };
@@ -202,7 +202,12 @@ export function createEngine(o: EngineOptions) {
 
   const api: Handlers<EngineApi> = {
     'accounts.list': () => store.accounts().map(a => ({ ...a, status: manager.status(a.id) })),
-    'accounts.detect': email => detect(email),
+    'accounts.detect': async email => {
+      const d = await detect(email);
+      if ((d.kind !== 'microsoft' && d.kind !== 'google') || appId(d.kind)) return d;
+      // Google also takes a password made for one app. Microsoft takes no passwords at all.
+      return d.kind === 'google' ? { ...d, kind: 'imap', config: { ...d.config, auth: 'password' } } : { ...d, needsId: true };
+    },
     'accounts.addImap': async input => {
       const email = input.email.trim();
       if (store.accounts().some(a => a.email.toLowerCase() === email.toLowerCase())) throw new Error('That account is already set up.');
@@ -263,7 +268,7 @@ export function createEngine(o: EngineOptions) {
         body: p ? 'ready' : error || m.bodyState === 2 ? 'unavailable' : 'pending', bodyError: error ?? store.db.get<Row>('SELECT body_error e FROM messages WHERE id=?', id)?.e ?? undefined,
         outbox: ob ? { state: ob.state, error: ob.error ?? undefined, sendAfter: ob.send_after, sendAt: row.sendAt } : undefined } satisfies MessageDetail;
     },
-    'messages.setRead': (ids, v, quiet) => store.setRead(ids, v, !quiet), 'messages.setFlag': (ids, f) => store.setFlag(ids, f), 'messages.setCategories': (ids, c) => store.setCategoriesOf(ids, c),
+    'messages.setRead': (ids, v, quiet) => store.setRead(ids, v, !quiet), 'messages.setFlag': (ids, f, when) => store.setFlag(ids, f, when), 'messages.setCategories': (ids, c) => store.setCategoriesOf(ids, c),
     'messages.move': (ids, f) => store.move(ids, f), 'messages.archive': ids => store.archive(ids), 'messages.junk': (ids, j) => store.junk(ids, j), 'messages.delete': (ids, p) => store.remove(ids, p),
     'messages.undo': () => store.undo(), 'messages.related': id => store.related(id),
     'messages.source': async id => { const raw = store.raw(id); if (!raw) throw new Error('This message is still downloading. Try again in a moment.'); return raw.toString('utf8').slice(0, 5e6); },
