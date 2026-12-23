@@ -42,10 +42,15 @@ export class Conversations {
   }
   private total(q: T.MessageQuery) { const k = this.kept(q); return Number(k && !k.was) + this.db.get<{ n: number }>('SELECT COALESCE(SUM(n),0) n FROM conversation_counts WHERE filter=? AND folder_id IN (SELECT value FROM json_each(?))', FILTERS[q.filter], JSON.stringify(this.folders(q)))!.n; }
   /** How many are newer than this: from that moment on, or before a message in the order of the list. */
-  private newer(q: T.MessageQuery, folders: number[], received: number, id = -1) {
-    const k = this.kept(q), after = (h?: Head | null) => Number(!!h && newest(h, { received, id }) < 0);
-    let n = after(k) - after(k?.was); for (const f of folders) n += this.db.get<{ n: number }>('SELECT COUNT(*) n FROM conversations WHERE folder_id=? AND filter=? AND (received,id)>(?,?)', f, FILTERS[q.filter], received, id)!.n;
-    return n;
+  private newer(q: T.MessageQuery, folders: number[], received: number, id = -1) { return this.before(q, folders, [{ received, id }])[0]!; }
+  /** The same for several, newest first. Each goes on from the one before, so all of them take one walk. */
+  private before(q: T.MessageQuery, folders: number[], of: { received: number; id: number }[]): number[] {
+    const k = this.kept(q); let n = 0, last = { received: Number.MAX_SAFE_INTEGER, id: 0 };
+    return of.map(m => {
+      const after = (h?: Head | null) => Number(!!h && newest(h, m) < 0);
+      for (const f of folders) n += this.db.get<{ n: number }>('SELECT COUNT(*) n FROM conversations WHERE folder_id=? AND filter=? AND (received,id)>(?,?) AND (received,id)<=(?,?)', f, FILTERS[q.filter], m.received, m.id, last.received, last.id)!.n;
+      last = m; return n + after(k) - after(k?.was);
+    });
   }
   private heads(q: T.MessageQuery, offset: number, limit: number): Head[] {
     const folders = this.folders(q), total = this.total(q), n = Math.min(limit, total - offset), k = this.kept(q);
@@ -84,8 +89,8 @@ export class Conversations {
     if (this.last?.key === key) return this.last.opened;
     const k = this.kept(q), heads = this.db.all<Head>('SELECT c.folder_id f, c.thread t, c.id, c.received FROM json_each(?) o CROSS JOIN json_each(?) l CROSS JOIN conversations c ON c.folder_id=l.value AND c.filter=? AND c.thread=o.value', JSON.stringify([...new Set(open)]), JSON.stringify(folders), FILTERS[q.filter]).filter(h => h.t !== k?.t);
     if (k && open.includes(k.t)) heads.push(k);
-    const members = this.members(q, heads), total = this.total(q);
-    const opened = heads.map(h => { const m = members.get(h.t)!, before = this.newer(q, folders, h.received, h.id); return { at: q.desc ? before : total - 1 - before, f: h.f, t: h.t, received: h.received, all: [...m.here, ...m.other].sort(newest) }; }).filter(o => o.all.length > 1).sort((a, b) => a.at - b.at);
+    const members = this.members(q, heads.sort(newest)), total = this.total(q), above = this.before(q, folders, heads);
+    const opened = heads.map((h, i) => { const m = members.get(h.t)!, before = above[i]!; return { at: q.desc ? before : total - 1 - before, f: h.f, t: h.t, received: h.received, all: [...m.here, ...m.other].sort(newest) }; }).filter(o => o.all.length > 1).sort((a, b) => a.at - b.at);
     this.last = { key, opened };
     return opened;
   }
