@@ -63,6 +63,17 @@ Every change is applied to the local store at once and queued in the `ops` table
 - **Mail only this computer has** and mail whose number the server is changing both have no `remote_id`. `was_there` tells them apart: 1 means the server has had it, so if it's gone there it can go here too. With 0 it's never deleted by a sync.
 - **Undo** is a list of actions in `mailstore.ts`, each with the messages it was about, so a notice can take back its own action even when others came after it. What rules do never goes on it.
 
+### Shared mailboxes
+
+A mailbox opened with someone's own sign-in is an account of its own, with its own folders, queue and outbox. `config.sharedFrom` names the account whose sign-in opens it.
+
+- **Other people work in it too.** What follows from that is decided in one place, `isShared` in `src/shared/accounts.ts`, and its twin for SQL, `OWN` in `store/db.ts`: no All Inboxes, badge, notifications, reminders or rules, and no contacts or tasks kept in it. Anything new that goes through all accounts should ask there.
+- **Requests** are written for `/me`. `graph-http.ts` sends them to `/users/{address}` instead, also inside batches.
+- **A refusal isn't believed at once.** When access ends, Microsoft may answer that a message or folder doesn't exist. So after a 403, 404 or 410, `open()` asks for the mailbox itself, and then the question is asked once more. If the mailbox doesn't open, the error is `closed`: nothing is deleted here, queued changes wait, and it's tried again every 10 minutes.
+- **Sending** needs a permission of its own, and the copy can be filed with the sender or nowhere. `went()` looks in both mailboxes before it says that a message didn't go. If no copy turns up, ours is added to Sent Items.
+- **What Microsoft doesn't document** for other people's mailboxes has a second way: lists instead of delta queries for mail and calendar, and an ordinary delete instead of `permanentDelete`.
+- **Removing** the account that opens a mailbox removes the mailbox from this computer in the same transaction.
+
 ## The calendar
 
 - **A repeating event is one row**, the *master*: its first date, its rule as iCalendar writes it, and the time zone whose clock it goes by, so nine o'clock stays nine o'clock when the clocks change. For a calendar kept on this computer the dates are worked out as they're looked at (`repeat.ts`, `store/calendar.ts`), so a series without an end takes no space. Only a date changed by itself gets a row, and deleted ones are listed in the master.
