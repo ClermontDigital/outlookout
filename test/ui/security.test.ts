@@ -113,7 +113,28 @@ test('only ordinary files open from a message, marked as coming from the interne
   for (const i of [0, 1, 2]) await assert.rejects(call(page, 'host.openAttachment', id, i), /could be unsafe/); assert.deepEqual(await opened(), []);
   await call(page, 'host.openAttachment', id, 3); const [file] = await opened(); assert.equal(path.basename(file!), 'plan.pdf'); assert.equal(readFileSync(file!, 'utf8').trim(), 'hello');
   assert.match(path.basename(path.dirname(file!)), new RegExp(`^lookout-open-${app.process().pid}-.{6}$`)); assert.ok(mark(file!), 'marked'); if (!win) assert.equal(statSync(path.dirname(file!)).mode & 0o777, 0o700);
+  rmSync(path.dirname(file!), { recursive: true }); await call(page, 'host.openAttachment', id, 3); assert.equal(existsSync((await opened())[0]!), true, 'also after the system cleared the folder');
   const saved = path.join(files, 'saved.eml'); await choose([saved]); await call(page, 'host.saveText', 'A message.eml', 'Subject: x\r\n\r\nx'); assert.ok(mark(saved), 'a saved message is marked too');
+});
+test('imports and exports only touch what was picked in a dialog', async () => {
+  const [f] = await call<Folder[]>(page, 'folders.list'), victim = path.join(files, 'victim.txt'), first = path.join(files, 'Export One.mbox'), second = path.join(files, 'two.mbox'), refused = /choose the file again/; writeFileSync(victim, 'precious');
+  await assert.rejects(call(page, 'export.start', f!.id, 'mbox', victim), refused); for (const x of [[victim], victim, [null], null]) await assert.rejects(call(page, 'import.start', 'eml', x), refused);
+  // The place stays good after another one is looked at, and however the page writes it.
+  for (const p of [first, second]) { await choose([p]); assert.equal(await call(page, 'host.pickSave', 'x.mbox', 'mbox'), p); }
+  await assert.rejects(call(page, 'export.start', f!.id, 'mbox', path.join(first, 'inside')), refused); await assert.rejects(call(page, 'export.start', f!.id, 'mbox', files), refused);
+  await call(page, 'export.start', f!.id, 'mbox', win ? first.toUpperCase().replaceAll('\\', '/') : `${files}/./Export One.mbox`); await until('the export', async () => existsSync(first));
+  await pause(300); assert.equal(readFileSync(victim, 'utf8'), 'precious'); assert.equal(existsSync(second), false); assert.ok(readdirSync(files).includes('Export One.mbox'), 'under the name that was picked');
+});
+test('importing and exporting through the real dialogs works again and again, also after a failure', async () => {
+  const eml = path.join(files, 'again.eml'), late = path.join(files, 'late.eml'), out = path.join(files, 'out.mbox'), nowhere = path.join(files, 'no such folder', 'out.mbox'), text = (n: string) => `From: a@example.com\r\nSubject: ${n}\r\nMessage-ID: <${n}@again.example>\r\n\r\nHi`; writeFileSync(eml, text('Again'));
+  const dialog = page.getByRole('dialog'), press = (name: string) => dialog.getByRole('button', { name, exact: true }).click(), says = (t: string) => dialog.getByText(t, { exact: true }).waitFor(), file = (tile: string) => page.getByRole('button', { name: tile }).click();
+  await page.getByRole('button', { name: 'File', exact: true }).click(); await page.getByText('Open & Export', { exact: true }).click();
+  await file('Import other mail'); await dialog.getByText('Single messages').click();
+  for (const _ of [1, 2]) { await choose([eml]); await press('Choose files…'); await says('Import finished'); await press('Import more'); }
+  await choose([late]); await press('Choose files…'); await says('That didn’t finish'); await press('Import more');
+  writeFileSync(late, text('Late')); await press('Choose files…'); await says('Import finished'); await press('Done');
+  await file('Export a folder'); await choose([nowhere]); await press('Choose where to save…'); await says('That didn’t finish'); await press('Done');
+  await file('Export a folder'); await choose([out]); await press('Choose where to save…'); await says('Export finished'); assert.ok(existsSync(out)); await press('Done'); await page.keyboard.press('Escape');
 });
 test('whatever a message is made of, a browser finds nothing in it that was meant to be taken out', async () => {
   let seed = 20261223; const r = (n: number) => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return (seed >> 8) % n; };

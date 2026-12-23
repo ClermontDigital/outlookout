@@ -152,9 +152,16 @@ async function openLink(raw: string) {
 }
 
 // ---- things only the main process may do ------------------------------------------------------
+/** Files and folders someone picked in one of our own dialogs: the only ones an import may read or an export may write. */
+const chosen = new Map<string, string>();
+const placeOf = (p: unknown) => { const full = path.resolve(String(p)); return win ? full.toLowerCase() : full; };
+/** What the dialog gave, however the page wrote it. It stays good until Lookout closes, so trying again works. */
+const asChosen = (p: unknown) => { const own = chosen.get(placeOf(p)); if (own === undefined) throw new Error('Please choose the file again.'); return own; };
 /** Attachments that are open in other programs, in a folder of this copy's own that only this person can look in. */
 const OPEN = 'lookout-open-';
-let openDir: Promise<string> | undefined;
+let openDir = '';
+/** Made again when it is gone: systems clear out old temporary files, and Lookout can run for weeks. */
+const openFolder = async () => existsSync(openDir) ? openDir : openDir = await mkdtemp(path.join(os.tmpdir(), `${OPEN}${process.pid}-`));
 /** Folders left behind by a copy that never got to tidy up. */
 async function clearLeftovers() {
   for (const name of await readdir(os.tmpdir()).catch(() => [])) {
@@ -207,7 +214,7 @@ const host: Handlers<HostApi> = {
     const a = await engine.call('attachments.read', [messageId, index]) as Part;
     const name = fileName(a.name);
     if (!canOpen(name)) throw new Error(`${APP_NAME} doesn't open this type of file straight from a message, because it could be unsafe. Save ${name} first if you trust it.`);
-    const problem = await shell.openPath(await writeUnique(await (openDir ??= mkdtemp(path.join(os.tmpdir(), `${OPEN}${process.pid}-`))), name, a.data));
+    const problem = await shell.openPath(await writeUnique(await openFolder(), name, a.data));
     if (problem) throw new Error(problem);
   },
   'host.saveAttachment': async (messageId, index) => {
@@ -234,12 +241,14 @@ const host: Handlers<HostApi> = {
     const opts: Electron.OpenDialogOptions = { properties: ['openFile', 'multiSelections'], filters: filters[kind] };
     const r = await ask(w => w ? dialog.showOpenDialog(w, opts) : dialog.showOpenDialog(opts));
     if (r.canceled) return [];
+    for (const p of r.filePaths) chosen.set(placeOf(p), p);
     const withData = kind === 'attach' || kind === 'image' || kind === 'theme';
     return Promise.all(r.filePaths.map(async p => ({ path: p, name: path.basename(p), mime: MIME[path.extname(p).toLowerCase()] ?? 'application/octet-stream', data: withData ? new Uint8Array(await readFile(p)) : undefined })));
   },
   'host.pickSave': async (suggested, kind) => {
     const file = kind === 'folder' ? (await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'], buttonLabel: 'Save here' })).filePaths[0]
       : (await dialog.showSaveDialog({ defaultPath: path.join(app.getPath('downloads'), fileName(suggested)) })).filePath;
+    if (file) chosen.set(placeOf(file), file);
     return file || null;
   },
   'host.saveText': async (suggested, text) => {
@@ -292,6 +301,8 @@ function start() {
     // Only our own top-level pages may call in; a message body never can.
     if (!e.senderFrame || e.senderFrame.parent || !e.senderFrame.url.startsWith(`${APP_ORIGIN}/`)) throw new Error('Not allowed');
     if (!Array.isArray(args)) throw new Error('Bad request');
+    if (method === 'import.start') args = [args[0], [args[1]].flat().map(asChosen)];
+    if (method === 'export.start') args = [args[0], args[1], asChosen(args[2])];
     const fn = Object.hasOwn(host, method) ? (host as Record<string, (...a: unknown[]) => unknown>)[method] : undefined;
     return fn ? caller.run(e.sender, () => fn(...args)) : engine.call(method, args);
   });
@@ -353,7 +364,7 @@ app.on('before-quit', e => {
     for (const w of open) w.close();
     await Promise.race([closed, new Promise(r => setTimeout(r, 4000))]);
     await engine.stop();
-    if (openDir) await openDir.then(d => rm(d, { recursive: true, force: true })).catch(() => {});
+    if (openDir) await rm(openDir, { recursive: true, force: true }).catch(() => {});
     closedProperly = true;
     app.quit();
   })();

@@ -272,11 +272,14 @@ test('nothing jumps or gets in the way while people and files are added', async 
 
 test('a reply that goes somewhere other than the sender says so, and shows the real address', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'lookout-eml-')), mail = (n: string, heads: string[]) => { const f = path.join(dir, `${n}.eml`); writeFileSync(f, [...heads, `Subject: Reply test ${n}`, `Message-ID: <${n}@reply.example>`, 'Date: Tue, 22 Dec 2026 10:00:00 +1000', '', 'Hello'].join('\r\n')); return f; };
-  await call(main, 'import.start', 'eml', [
+  const files = [
     mail('trick', ['From: "PayPal" <service@paypal.com>', 'To: you@harrowfinch.example', 'Reply-To: "\u202Eservice@paypal.com" <drop@evil.example>']),
     mail('list', ['From: Ann <ann@example.com>', 'To: gardeners@lists.example', 'List-Id: <gardeners.lists.example>', 'Reply-To: Gardeners <gardeners@lists.example>']),
     mail('plain', ['From: Ann <ann@example.com>', 'To: you@harrowfinch.example', 'Reply-To: Ann at work <Ann@example.com>']),
-  ]);
+  ];
+  // Only files picked in a dialog are read, so pick them. The stand-in puts the real dialog back as it is used.
+  await app.evaluate(({ dialog }, filePaths) => { const real = dialog.showOpenDialog; Object.assign(dialog, { showOpenDialog: async () => { Object.assign(dialog, { showOpenDialog: real }); return { canceled: false, filePaths }; } }); }, files);
+  await call(main, 'host.pickFiles', 'eml'); await call(main, 'import.start', 'eml', files);
   const find = async (n: string) => { for (const f of await call<Folder[]>(main, 'folders.list')) if (f.name === 'Imported messages') return (await inFolder(f.id)).find(m => m.subject === `Reply test ${n}`); };
   const reply = async (n: string) => { await until(`${n} to arrive`, () => find(n), 15_000); return open({ mode: 'reply', sourceId: (await find(n))!.id }); };
   const said = (w: Page) => w.locator('.cw-notice').allInnerTexts(), shut = async (w: Page, id: number) => { await call(main, 'compose.discard', id); await w.close({ runBeforeUnload: false }); };
