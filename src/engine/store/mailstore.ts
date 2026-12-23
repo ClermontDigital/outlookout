@@ -357,8 +357,8 @@ export class MailStore {
         // Moved or deleted here moments ago and the server hasn't caught up: don't bring it back.
         if (this.db.get("SELECT 1 FROM ops WHERE account_id=? AND remote_key=? AND kind IN ('move','delete','draft-delete')", f.accountId, m.remoteId)) continue;
         let id = this.db.get<{ id: number }>('SELECT id FROM messages WHERE account_id=? AND remote_id=?', f.accountId, m.remoteId)?.id;
-        // Something this computer filed here before the server gave it an id. Senders choose the Message-ID, so that alone proves nothing.
-        id ??= m.messageId ? this.db.get<{ id: number }>('SELECT id FROM messages WHERE folder_id=? AND remote_id IS NULL AND message_id=? AND lower(from_addr)=lower(?) AND subject=? AND id NOT IN (SELECT message_id FROM outbox)', folderId, m.messageId, m.from.address, m.subject)?.id : undefined;
+        // Something this computer filed here before the server gave it an id. Senders choose the Message-ID, and copies through a mailing list share it, so that alone proves nothing.
+        id ??= m.messageId ? this.db.get<{ id: number }>('SELECT id FROM messages WHERE folder_id=? AND remote_id IS NULL AND message_id=? AND lower(from_addr)=lower(?) AND subject=? AND (received/1000=? OR (is_draft=1 AND ?)) AND id NOT IN (SELECT message_id FROM outbox)', folderId, m.messageId, m.from.address, m.subject, Math.floor(m.received / 1000), Number(m.isDraft ?? 0))?.id : undefined;
         const rec = people(m);
         if (id !== undefined) {
           if (this.db.get('SELECT 1 FROM messages WHERE id=? AND folder_id<>?', id, folderId)) elsewhere.push(id);

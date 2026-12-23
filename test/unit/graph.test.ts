@@ -363,6 +363,25 @@ test('hundreds of folders: asked about in turn, within what Microsoft allows', a
   assert.ok(server.peak <= 4);
 });
 
+test('a copy with the same Message-ID, from a mailing list say, is never taken for ours', async t => {
+  const c = await connect(t), { server, store } = c, folder = server.addFolder('List'), when = '2026-03-01T10:00:00Z', from = { name: 'Ann', address: 'ann@example.com' };
+  const their = server.add('List', { internetMessageId: '<plans@example.com>', subject: 'Plans', from: { emailAddress: from }, receivedDateTime: '2026-03-01T10:00:09Z' }); await c.sync();
+  const copy = (received = Date.parse(when)) => { const f = c.folder('List').id, id = store.insert(c.account, f, { subject: 'Plans', from, to: [], messageId: '<plans@example.com>', received, size: 100, isRead: true, flag: 0, hasAttachments: false }); store.saveBodies([{ id, raw: Buffer.from('From: ann@example.com\r\nSubject: Plans\r\nMessage-ID: <plans@example.com>\r\n\r\nWithout the footer.') }]); store.queue(c.account, 'append', id, null, { to: f }); return id; };
+  // Copied from another account, with the server's own copy in the same folder; the first try never got there.
+  const mine = copy(); server.fail(new RegExp(`POST /me/mailFolders/${folder.id}/messages`), 'drop'); await assert.rejects(c.sync()); await c.sync(); await c.sync();
+  assert.equal(server.in('List').length, 2); assert.deepEqual(c.in('List').map(m => m.id).sort(), [c.msg(their)!.id, mine].sort());
+  // Not known here yet, and listed while ours is still waiting.
+  const late = server.add('List', { internetMessageId: '<plans@example.com>', subject: 'Plans', from: { emailAddress: from }, receivedDateTime: '2026-03-01T10:00:20Z' }), two = copy();
+  store.db.run('UPDATE ops SET next_at=?', Date.now() + 60_000); await c.sync(); assert.equal(store.message(two)!.remoteId, null); assert.ok(c.msg(late)); store.db.run('UPDATE ops SET next_at=0');
+  await c.sync(); assert.equal(server.in('List').length, 4);
+  // One of ours that did get there is still found, and not added twice.
+  const three = copy(Date.parse('2026-03-02T10:00:00Z')); server.fail(new RegExp(`POST /me/mailFolders/${folder.id}/messages`), 'lose'); await assert.rejects(c.sync()); await c.sync(); await c.sync();
+  assert.equal(server.in('List').length, 5); assert.equal(c.in('List').length, 5); assert.ok(store.message(three)!.remoteId);
+  // Deleted here before we heard: only ours goes, and it can still be got back.
+  const four = copy(Date.parse('2026-03-03T10:00:00Z')); server.fail(new RegExp(`POST /me/mailFolders/${folder.id}/messages`), 'lose'); await assert.rejects(c.flush()); store.remove([four], true); await c.sync();
+  assert.equal(server.in('List').length, 5); assert.equal(server.in('deleteditems').length, 1);
+});
+
 test('folders renamed, moved and deleted elsewhere', async t => {
   const c = await connect(t), { server } = c, a = server.addFolder('A'), b = server.addFolder('B'), x = server.addFolder('X', a.id); server.add('X'); server.add('B');
   await c.sync(); const id = c.folder('X').id;

@@ -30,6 +30,7 @@ const WELL_KNOWN: [FolderRole, string][] = [['inbox', 'inbox'], ['drafts', 'draf
 const SKIPPED = ['outbox', 'syncissues', 'searchfolders'];
 const FOLDER_FIELDS = '$top=100&$select=displayName,parentFolderId,childFolderCount,totalItemCount,unreadItemCount';
 const MESSAGE_KEYS = new Set(['id', 'isRead', 'flag', 'importance', 'categories', 'singleValueExtendedProperties', 'singleValueExtendedProperties@odata.context']);
+const DRAFTS = '/me/mailFolders/drafts/messages';
 const enc = encodeURIComponent;
 const quote = (s: string) => enc(`'${s.replace(/'/g, "''")}'`);
 const verb = (item: any, tag: number): number | undefined => { const p = item.singleValueExtendedProperties?.find((x: any) => parseInt(String(x.id).split(' ')[1] ?? '', 16) === tag); return p ? Number(p.value) : undefined; };
@@ -473,23 +474,24 @@ export class GraphProvider implements Provider {
         const to = await this.folderId(p.to) ?? await this.folderId(m.folderId);
         if (!to) throw new GraphError('rejected', 'That folder is not on the server.');
         const at = `/me/mailFolders/${enc(to)}/messages`;
-        const { id } = await this.make(op, (mark, begun) => this.append(raw, m, at, mark, begun), () => this.byMessageId(raw, at));
+        const { id } = await this.make(op, (mark, begun) => this.append(raw, m, at, mark, begun), () => this.search(header(raw, 'message-id'), at, m, this.rec(p.to)?.role, m.id));
         return this.adopt(m.id, id);
       }
       case 'draft': {
         const raw = m && this.store.raw(m.id), old = op.remoteKey ?? m?.remoteId ?? null;
         if (!m || !raw || !this.draftHere(m)) return; // sent, discarded or moved to another account since
         // MIME can't be edited in place: put the new draft up, then take the old one down.
-        const { id } = await this.make(op, (mark, begun) => this.upload(raw, undefined, mark, begun), () => this.byMessageId(raw, '/me/mailFolders/drafts/messages', old));
+        const { id } = await this.make(op, (mark, begun) => this.upload(raw, undefined, mark, begun), () => this.search(header(raw, 'message-id'), DRAFTS, m, 'drafts', m.id, op.remoteKey));
         if (this.draftHere(this.store.message(m.id))) await this.adopt(m.id, id); else await this.discard(id, true);
         if (old && old !== id) await this.discard(old);
         return;
       }
       case 'draft-delete': if (op.remoteKey) await this.discard(op.remoteKey, true); return;
       case 'delete': {
-        // Deleted here before we heard its id. If it did reach the server, take it down.
-        const at = await this.folderId(p.from), id = at && await this.byHeader(p.messageIdHeader, `/me/mailFolders/${enc(at)}/messages`);
-        if (id && !this.store.db.get('SELECT 1 FROM messages WHERE account_id=? AND remote_id=?', this.id, id)) await this.discard(id, true);
+        // Deleted here before we heard its id. If it did reach the server, take it down, in the way that can be undone: we only know it by its looks.
+        const f = this.rec(p.from), at = f?.remoteId, about = p.about ?? {};
+        const id = at && await this.search(p.messageIdHeader, `/me/mailFolders/${enc(at)}/messages`, { subject: about.subject ?? '', fromAddr: about.from ?? '', received: about.received ?? 0 }, f!.role, Infinity);
+        if (id) await this.http.call('DELETE', `/me/messages/${enc(id)}`).catch(e => { if ((e as MailError).kind !== 'gone') throw e; });
         return;
       }
       case 'folder-create': await this.folderId(p.folderId); return;
@@ -541,11 +543,18 @@ export class GraphProvider implements Provider {
     if (!this.store.message(messageId)) return this.discard(id, true); // deleted here while it was going up
     db.tx(() => { db.run('DELETE FROM messages WHERE account_id=? AND remote_id=? AND id<>?', this.id, id, messageId); this.store.setRemoteId(messageId, id); });
   }
-  private byMessageId(raw: Buffer, at: string, not?: string | null) { return this.byHeader(header(raw, 'message-id'), at, not); }
-  private async byHeader(messageId: string, at: string, not?: string | null): Promise<string | null> {
+  /**
+   * The message on the server that is this one of ours. The Message-ID alone doesn't prove that: the sender chooses it, and a copy
+   * through a mailing list has the same one. For a draft it does, as nobody else has seen it. For sent mail the subject settles it.
+   * Elsewhere the sender and the moment of arrival have to agree too, unless it is marked as a draft, as everything is that we upload
+   * whole. after: one that was here before our own message can't be it.
+   */
+  private async search(messageId: string, at: string, m: Pick<MessageRec, 'subject' | 'fromAddr' | 'received'>, role: FolderRole | null | undefined, after: number, not?: string | null): Promise<string | null> {
     if (!messageId) return null;
-    const r = await this.http.get(`${at}?$filter=internetMessageId%20eq%20${quote(messageId)}&$select=id`);
-    return r.value.find((x: any) => x.id !== not)?.id ?? null;
+    const flat = (s: unknown) => String(s ?? '').normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 200), second = (t: number) => Math.floor(t / 1000);
+    const all = await this.http.all(`${at}?$filter=internetMessageId%20eq%20${quote(messageId)}&$select=subject,from,receivedDateTime,isDraft`);
+    const same = (x: any) => role === 'drafts' ? x.isDraft === true : flat(x.subject) === flat(m.subject) && (role === 'sent' || x.isDraft === true || (flat(person(x.from).address) === flat(m.fromAddr) && second(Date.parse(x.receivedDateTime)) === second(m.received)));
+    return all.find(x => x.id !== not && same(x) && !this.store.db.get('SELECT 1 FROM messages WHERE account_id=? AND remote_id=? AND id<?', this.id, x.id, after))?.id ?? null;
   }
   private async discard(id: string, must = false) {
     try { await this.purge(id); } catch (e) { if (must) throw e; }
@@ -646,7 +655,7 @@ export class GraphProvider implements Provider {
     // Once it has gone, nothing that happens here may make it look as if it hadn't.
     const sent = () => { this.sentDue = Date.now() + 2 * MINUTE; try { this.store.setKv(key, null); } catch (e) { console.error('sent, but the note about it could not be cleared', e); } return { savedToSent: true }; };
     let begun: Begun | undefined;
-    if (before?.startsWith('part ')) { const id = before === 'part ?' ? await this.byMessageId(raw, '/me/mailFolders/drafts/messages') : before.slice(5); if (id) begun = readBegun(id); }
+    if (before?.startsWith('part ')) { const id = before === 'part ?' ? await this.search(header(raw, 'message-id'), DRAFTS, { subject: '', fromAddr: '', received: 0 }, 'drafts', 0) : before.slice(5); if (id) begun = readBegun(id); }
     else if (before) {
       const went = await this.went(raw, before).catch(e => { throw Object.assign(e, { uncertain: true }); });
       if (went) return sent();
