@@ -43,7 +43,7 @@
 .cw-files > .there, .cw-token.there { animation: none; } .cw-files > .busy { animation: m-fade var(--t2) linear 250ms backwards; }
 .mw-row:hover > .mw-quick, .cw-drop { animation: m-fade var(--t1) linear; }
 .mw-twist > svg, .mw-group > svg:first-child { transition: rotate var(--t2) var(--out); }
-:is(.mw-line[aria-expanded=true] > .mw-twist, .mw-group[aria-expanded=true]) > svg:first-child { rotate: 90deg; }
+:is(:is(.mw-line, .mw-row)[aria-expanded=true] > .mw-twist, .mw-group[aria-expanded=true]) > svg:first-child { rotate: 90deg; }
 
 /* A ticked task pops, stays struck through for a moment, then fades just before it moves to Completed (2.5 s, see tasks/store.ts). */
 @keyframes m-tick { from { scale: .6; } 60% { scale: 1.12; } }

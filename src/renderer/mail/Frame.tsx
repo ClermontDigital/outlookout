@@ -39,7 +39,7 @@ export function StatusBar() {
   const text = !accounts.some(isMailbox) ? '' : !shown ? 'All folders are up to date.' : shown.status.message ?? { auth: `${shown.email} needs you to sign in.`, offline: 'Working offline', error: `${shown.email} couldn't be updated.`, syncing: 'Updating folders…', idle: '' }[shown.status.state];
   const zoomTo = (n: number) => { const z = Math.max(50, Math.min(200, n)); setZoom(z); void saveSettings({ zoom: z }); };
   return <footer className="mw-status-bar" data-pane="status">
-    {module === 'mail' && <span className="mw-num">{l.q.search ? `Results: ${count(l.total)}` : <>Items: {count(l.total)}<i />Unread: {count(unread)}</>}</span>}
+    {module === 'mail' && <span className="mw-num">{l.q.search ? `Results: ${count(l.total)}` : <>{l.layout?.conversations === undefined ? `Items: ${count(l.total)}` : `Conversations: ${count(l.layout.conversations)}`}<i />Unread: {count(unread)}</>}</span>}
     <span className="mw-status-link">{link}</span>
     {shown?.status.state === 'auth' ? <button type="button" className="mw-status-alert" onClick={() => openDialog('reauth', { accountId: shown.id })}><Icon name="warning" size={14} /><span title={text}>{text}</span></button>
       : <span className="mw-status-text" role="status">{shown?.status.state === 'offline' && <Icon name="wifi_off" size={14} />}{shown?.status.state === 'error' && <Icon name="warning" size={14} />}<span title={shown?.status.state === 'error' ? text : undefined}>{text}</span></span>}

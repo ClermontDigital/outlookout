@@ -1,0 +1,141 @@
+// The message list of the window, with the real mail engine behind it, on a computer where every answer takes a different time.
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { after, test } from 'node:test';
+import { createEngine } from '../../src/engine/engine.ts';
+import type { RemoteMessage } from '../../src/engine/store/mailstore.ts';
+import type { MessageQuery, MessageRow, OutlookoutEvent, Settings } from '../../src/shared/types.ts';
+
+let random = 1; const rnd = (n: number) => { random = (random * 48271) % 2147483647; return random % n; }, some = <X>(a: X[]) => a[rnd(a.length)];
+const pause = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+const dir = mkdtempSync(path.join(tmpdir(), 'outlookout-live-')), listeners = new Set<(e: OutlookoutEvent) => void>();
+const engine = createEngine({ dataDir: dir, emit: e => queueMicrotask(() => { for (const l of listeners) l(e); }), encrypt: async x => x, decrypt: async x => x, openUrl: async () => {}, onFatal: e => { throw e; } });
+await engine.start(); after(async () => { await engine.stop(); rmSync(dir, { recursive: true, force: true }); });
+
+/** Answers come one after the other, as from the real engine, each after a moment. */
+let turn = Promise.resolve(), waiting = 0, slow = 4; const failed: string[] = [];
+const answer = (method: string, args: unknown[]) => { waiting++; const mine = turn.then(async () => { if (slow) await pause(rnd(slow)); return structuredClone(await engine.call(method, args)); }); turn = mine.then(() => {}, e => { failed.push(`${method}: ${(e as Error).stack}`); }); return mine.finally(() => { waiting--; }); };
+const element = { style: { setProperty() {} }, dataset: {} as Record<string, string> };
+// Pauses in the list are for people, and there are none here.
+Object.assign(globalThis, { window: { outlookout: { call: (m: string, a: unknown[]) => m.startsWith('host.') ? Promise.resolve(m === 'host.confirm') : answer(m, a), on: (l: (e: OutlookoutEvent) => void) => { listeners.add(l); }, platform: 'win32' }, setTimeout: (f: () => void, ms: number) => setTimeout(f, ms / 20) }, document: { documentElement: element, visibilityState: 'hidden', querySelector: () => null }, matchMedia: () => ({ matches: true, addEventListener() {} }), localStorage: { getItem: () => null, setItem() {} } });
+const { list } = await import('../../src/renderer/mail/list.ts'), { get, set } = await import('../../src/renderer/lib/store.ts'), act = await import('../../src/renderer/mail/actions.ts');
+const press = (key: 'Up' | 'Down' | 'Left' | 'Right') => { const c = list.cursor; if (key === 'Up' || key === 'Down') void list.go(key === 'Up' ? 'up' : 'down'); else if (c && 'row' in c) list.side(c.row, key === 'Right'); };
+
+const account = engine.store.addAccount({ kind: 'imap', email: 'me@contoso.com', name: 'Me', config: {} }), folder = (r: 'inbox' | 'sent' | 'trash' | 'archive') => engine.store.role(account, r).id, inbox = folder('inbox');
+const START = Date.now() - 20 * 86_400_000; let made = 0; const ids = new Map<number, string>();
+/** Mail that starts something, or answers something that is there. */
+function deliver(to = inbox, answers = rnd(3) > 0) {
+  const before = answers ? some([...ids.keys()]) : undefined, key = `<m${++made}@contoso.com>`, about = before === undefined ? `Topic ${made}` : engine.store.message(before)?.subject.replace('RE: ', '') ?? `Topic ${made}`;
+  const m: RemoteMessage = { remoteId: `r${made}`, messageId: key, inReplyTo: before === undefined ? null : ids.get(before), subject: before === undefined ? about : `RE: ${about}`, from: { name: `Person ${made % 7}`, address: `p${made % 7}@contoso.com` }, to: [], received: START + made * 60_000 - rnd(3) * 90_000, size: 100, isRead: rnd(2) > 0, flag: 0, hasAttachments: false, preview: '' };
+  const [id] = engine.store.upsert(to, [m]); ids.set(id!, key); return id!;
+}
+for (let i = 0; i < 200; i++) deliver(rnd(6) ? inbox : folder('sent'));
+set({ settings: await engine.call('settings.get', []) as Settings, folders: engine.store.folders(), accounts: [] }); list.resize(600, 62, 30, 26);
+/** Everything has been answered and nothing more is on its way. */
+async function rest() { const l = list as unknown as { timer: unknown; refreshing: boolean; opening: boolean }; for (let quiet = 0; quiet < 5;) { await pause(35); quiet = waiting || l.timer || l.refreshing || l.opening ? 0 : quiet + 1; await turn; } }
+const rowsOf = (r: MessageRow) => r.within?.elsewhere ? [] : r.conversation?.ids ?? [r.id];
+const inside = (r: MessageRow | undefined, id: number) => !!r && (r.id === id || !!r.conversation?.ids.includes(id));
+
+/** What is on screen, against what the engine says about the same list. */
+async function check(what: string) {
+  assert.deepEqual(failed, [], `${what}: nothing went wrong`); assert.equal((list as unknown as { retries: number }).retries, 0, `${what}: nothing had to be tried again`);
+  // A message that has just been read stays in a list of unread ones until someone moves on.
+  const { held, stale, live: q } = list as unknown as { held: number | null; stale: boolean; live: MessageQuery }; if (held !== null && stale) return;
+  const { selection, focused } = get(), layout = engine.store.layout(q), rows = engine.store.page(q, 0, 1000);
+  assert.equal(list.total, layout.total, `${what}: how many rows`); assert.deepEqual(list.layout!.groups, layout.groups, `${what}: headings`);
+  for (let i = 0; i < layout.total; i++) { const r = list.row(i); if (r) assert.deepEqual(r, rows[i], `${what}: row ${i}`); }
+  for (const s of list.geo.spots(list.top, list.top + list.viewH)) if (s.kind === 'row') assert.ok(list.row(s.index), `${what}: row ${s.index} is on screen and here`);
+  assert.equal(new Set(selection).size, selection.length); const c = list.cursor;
+  if (focused !== null && c && 'row' in c && selection.length && (q.filter === 'all' || engine.store.locate(q, focused) >= 0)) assert.ok(inside(list.row(c.row) ?? rows[c.row], focused), `${what}: the cursor is at ${c.row}, and ${focused} is not`);
+  if (list.q.conversations) assert.deepEqual([...list.q.open ?? []].sort(), [...new Set(list.q.open)].filter(o => list.isOpen(o)).sort(), `${what}: the arrows are as the rows`);
+  // Whatever way the selection came about, what is known of it has to be true: that is what decides on questions, names and counts.
+  const t = act.selected(); for (const r of t.rows) for (const id of rowsOf(r)) assert.ok(selection.includes(id), `${what}: ${id} is not selected`);
+}
+
+for (const conversations of [false, true]) test(`whatever is clicked and whatever changes meanwhile, the list ends up right${conversations ? ', with conversations' : ''}`, { timeout: 170_000 }, async t => {
+  const settings = { ...await engine.call('settings.get', []) as Settings, conversations, conversationsElsewhere: true }; await engine.call('settings.set', [settings]);
+  set({ settings, folders: engine.store.folders(), accounts: [], query: { folder: inbox, filter: 'all', sort: 'date', desc: true }, selection: [], focused: null });
+  for (let i = 0; i < 60; i++) deliver(rnd(6) ? inbox : folder('sent'));
+  void list.open(get().query); await rest(); await check('the start');
+  const seen = () => list.geo.spots(list.top, list.top + list.viewH).flatMap(s => s.kind === 'row' && list.row(s.index) ? [{ i: s.index, r: list.row(s.index)! }] : []);
+  let done = '';
+  /** Exactly what someone chose with their last click, if that was a plain one. Nothing else may ever be selected without their doing. */
+  let chosen: number[] | null = null, asked = false, whole = false;
+  const choose = (r: MessageRow) => { chosen = rowsOf(r).length ? rowsOf(r) : [r.id]; whole = !!r.conversation; };
+  /** The conversation that was clicked can have other messages by now, or in the list that was on its way. */
+  const meant = (id: number) => chosen!.includes(id) || whole && engine.store.page({ ...list.q, open: [] }, 0, 1000).some(r => r.conversation?.ids.includes(id) && chosen!.some(x => inside(r, x)));
+  const steps: [string, () => unknown][] = [
+    ['click', () => { const s = some(seen()); if (!s) return; choose(s.r); void list.pick({ row: s.i }, 'only', s.r.id).then(() => list.reveal()); }], ['click', () => { const s = some(seen()); if (!s) return; choose(s.r); void list.pick({ row: s.i }, 'only', s.r.id); }],
+    ['arrow', () => { chosen = null; void list.go(some(['up', 'down', 'down', 'pagedown', 'home', 'end'] as const)!, rnd(4) ? 'only' : 'range'); }],
+    ['keys', () => { chosen = null; for (let n = 1 + rnd(3); n; n--) press(some(['Right', 'Right', 'Left', 'Down', 'Up'] as const)!); }],
+    ['add', () => { const s = some(seen()); chosen = null; if (s) void list.pick({ row: s.i }, some(['toggle', 'range'] as const), s.r.id); }],
+    ['open or close', () => { const c = some(seen().flatMap(s => s.r.conversation ?? [])); if (c) { chosen = null; list.expand(c.id, !list.isOpen(c.id)); } }], ['open or close', () => { const c = some(seen().flatMap(s => s.r.conversation ?? [])); if (c) { chosen = null; list.expand(c.id, !list.isOpen(c.id)); } }],
+    ['delete', () => { if (get().selection.length > 12) return; chosen = null; void act.remove(act.selected()); }], ['undo', () => { chosen = null; void act.undo(); }],
+    ['read', () => { act.toggleRead(act.selected()); }], ['flag', () => { act.cycleFlag(act.selected()); }], ['category', () => { void act.categorize(act.selected(), some(['Red category', 'Blue category'])!); }],
+    ['mail', () => { deliver(); }], ['a sent answer', () => { deliver(folder('sent'), true); }],
+    ['elsewhere it goes', () => { const id = some([...ids.keys()].filter(i => engine.store.message(i)?.folderId === inbox)); if (id) void engine.call('messages.move', [[id], folder('archive')]); }],
+    ['elsewhere it is read', () => { const id = some([...ids.keys()].filter(i => engine.store.message(i)?.folderId === inbox)); if (id) void engine.call('messages.setRead', [[id], true]); }],
+    ['scroll', () => { list.top = Math.max(0, Math.min(rnd(list.geo.height + 1), list.geo.height - list.viewH)); list.ensure(); }],
+    ['filter', () => { chosen = null; const q = { ...get().query, filter: some(['all', 'all', 'unread', 'flagged'] as const)!, desc: rnd(3) > 0 }; set({ query: q }); void list.open(q); }],
+    ['the view', () => { if (!conversations || rnd(3)) return; chosen = null; const s = { ...get().settings, ...(rnd(2) ? { conversations: !get().settings.conversations } : { conversationsElsewhere: !get().settings.conversationsElsewhere }) }; set({ settings: s }); void list.open(get().query); }],
+    ['shown by name', () => { if (rnd(3)) return; const id = some([...ids.keys()].filter(i => engine.store.message(i)?.folderId === inbox)); if (!id) return; chosen = null; asked = true; void list.showMessage(id).then(() => { void list.open(get().query); }); }],
+  ];
+  const rounds = Number(process.env.OUTLOOKOUT_ROUNDS ?? 25), from = Number(process.env.OUTLOOKOUT_SEED ?? 1);
+  for (let round = from; round < from + rounds; round++) {
+    random = round * 7919 + 1; slow = some([1, 6, 25])!; asked = false; done = `round ${round}:`;
+    try {
+      for (let i = 2 + rnd(9); i; i--) {
+        const [name, step] = some(steps)!; done += ` ${name},`; step(); await pause(some([0, 0, 2, 8, 30])!);
+        if (asked) chosen = null; // A message asked for by name comes first, whatever is clicked until it is there.
+        if (chosen) assert.deepEqual(get().selection.filter(x => !list.auto && !meant(x)), [], 'only what was clicked is selected');
+      }
+      await rest(); await check(done);
+      if (chosen && !list.auto) assert.deepEqual(get().selection.filter(x => !meant(x)), [], `${done} only what was clicked is selected`);
+    } catch (e) { t.diagnostic(`${done} ${get().selection} at ${JSON.stringify(list.cursor)}`); throw e; }
+  }
+});
+
+/** A mailbox that no other test has touched: 120 messages, and between them a long conversation, which is row `at`. */
+async function mailbox(conversations: boolean) {
+  const id = engine.store.addAccount({ kind: 'imap', email: `me${++made}@contoso.com`, name: 'Me', config: {} }), box = engine.store.role(id, 'inbox').id, query: MessageQuery = { folder: box, filter: 'all', sort: 'date', desc: true };
+  const mail = (key: string, received: number, subject: string, inReplyTo: string | null = null): RemoteMessage => ({ remoteId: key, messageId: `<${key}@contoso.com>`, inReplyTo, subject, from: { name: 'Ann', address: 'ann@contoso.com' }, to: [], received, size: 1, isRead: true, flag: 0, hasAttachments: false, preview: '' });
+  engine.store.upsert(box, [...Array.from({ length: 120 }, (_, i) => mail(`s${i}`, START + i * 60_000, `Single ${i}`)), ...Array.from({ length: 60 }, (_, i) => mail(`t${i}`, START + 60 * 60_000 + i, 'A long talk', i ? `<t${i - 1}@contoso.com>` : null))]);
+  const settings = { ...get().settings, conversations, conversationsElsewhere: true }; await engine.call('settings.set', [settings]);
+  slow = 1; set({ settings, folders: engine.store.folders(), query }); void list.open(query); await rest();
+  const rows = engine.store.page({ ...query, conversations: true, others: true, open: [] }, 0, 1000), at = rows.findIndex(r => r.conversation); assert.equal(rows.length, 121);
+  return { query, rows, at, row: rows[at]!, talk: rows[at]!.conversation! };
+}
+
+test('opening and closing conversations keeps the place in the list', async () => {
+  const { rows, at, talk: { id } } = await mailbox(true), y = (n: number) => list.geo.yOf(engine.store.locate(list.q, rows[n]!.id, true)) - list.top; slow = 6;
+  list.top = list.geo.yOf(at) - 200; list.ensure(); await rest();
+  const was = y(at - 3); list.expand(id, true); await rest(); assert.equal(list.total, rows.length + 60); assert.deepEqual([y(at - 3), y(at), y(at + 1)], [was, 200, 200 + 62 + 60 * 26], 'what is above stays where it is, and what is below makes room');
+  // Read on until its own row is out of sight, pick a message, and close it from there.
+  const row = engine.store.locate(list.q, rows[at]!.id, true); list.top = list.geo.yOf(row + 30); list.ensure(); await rest(); await list.pick({ row: row + 35 }); assert.equal(get().selection.length, 1);
+  list.expand(id, false); assert.equal(get().selection.length, 60, 'the message goes out of sight, so now its conversation is selected'); assert.equal(list.auto, true, 'which is not asking to read it'); await rest(); assert.equal(list.total, rows.length); assert.equal(y(at), 0, 'its own row takes the place of its messages');
+});
+
+test('keys pressed on a conversation that is still opening or closing are about its messages', async () => {
+  const { rows, at, talk } = await mailbox(true), below = [rows[at + 1]!.id]; slow = 25; list.top = list.geo.yOf(at) - 200; list.ensure(); await rest();
+  const from = async (keys: Parameters<typeof press>[0][], open = false) => { list.expand(talk.id, open); await rest(); await list.pick({ row: at }); list.reveal(); await rest(); for (const k of keys) press(k); };
+  const is = async (want: number[], what: string) => { await rest(); assert.deepEqual(get().selection, want, what); assert.equal(list.auto, false, what); };
+  await from(['Right', 'Right']); assert.deepEqual(get().selection, [], 'until they are here nothing is selected, so that Delete has nothing to take'); await is([talk.ids[0]!], 'Right twice: the first of them');
+  await from(['Right', 'Right', 'Down']); await is([talk.ids[1]!], 'and one further');
+  await from(['Right', 'Down', 'Down', 'Down', 'Up']); await is([talk.ids[1]!], 'and back up');
+  await from(['Right', 'Right', 'Left']); await is(talk.ids, 'Left: the conversation'); assert.ok(list.isOpen(talk.id));
+  await from(['Right', 'Right']); await list.pick({ row: at + 1 }); await is(below, 'whatever is clicked meanwhile comes first');
+  await from(['Left', 'Down'], true); await is(below, 'closing: Down goes past its messages'); assert.ok(!list.isOpen(talk.id));
+  await from(['Left', 'Right'], true); await is(talk.ids, 'closed and opened again'); assert.ok(list.isOpen(talk.id));
+  list.top = list.geo.height; list.ensure(); list.changed(); await rest(); assert.equal(list.row(at), undefined); assert.equal(list.side(at, false), true, 'out of sight'); assert.ok(list.isOpen(talk.id)); await rest(); assert.ok(list.row(at), 'the first press only leads back to it');
+  press('Left'); await is(talk.ids, 'and the next one closes it'); assert.ok(!list.isOpen(talk.id));
+});
+
+test('one message that was chosen is all that is selected, also when it is the newest of a conversation', async () => {
+  const { query, row: newest } = await mailbox(false); slow = 25;
+  // Clicked in the list of single messages, while the one with conversations is on its way.
+  set({ settings: { ...get().settings, conversations: true } }); void list.open(query); await pause(5); await list.pick({ row: engine.store.locate(query, newest.id) }, 'only', newest.id); await rest();
+  assert.deepEqual(get().selection, [newest.id]); assert.ok(list.isOpen(newest.conversation!.id), 'its conversation is open around it');
+  void list.open({ ...query, filter: 'unread' }); await rest(); void list.showMessage(newest.id).then(() => { void list.open(get().query); }); await rest(); assert.deepEqual(get().selection, [newest.id], 'the same when it is asked for by name');
+});

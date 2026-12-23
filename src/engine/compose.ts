@@ -83,7 +83,7 @@ export class Composer {
     const files = src ? src.p.parts.filter(x => x.inline || input.mode === 'forward') : input.attach ? await this.messagesAsFiles(input.attach) : [];
     const refs = files.length ? store.content.put(files.map(f => ({ raw: f.data, origin: { account: accountId, folder: '', role: null, remoteId: null, received: Date.now(), isRead: true, flag: 0, kind: 'file' as const } }))) : [];
     const id = store.db.tx(() => {
-      const id = store.insert(accountId, drafts.id, { subject: d.subject, from: { name: account.name, address: account.email }, to: d.to, cc: d.cc, received: Date.now(), size: 0, isRead: true, flag: 0, isDraft: true, hasAttachments: files.some(f => !f.inline) });
+      const id = store.insert(accountId, drafts.id, { subject: d.subject, from: { name: account.name, address: account.email }, to: d.to, cc: d.cc, received: Date.now(), size: 0, isRead: true, flag: 0, isDraft: true, hasAttachments: files.some(f => !f.inline), beside: src?.m.accountId === accountId ? src.m.id : undefined });
       store.db.run('UPDATE messages SET body_state=1 WHERE id=?', id);
       store.db.run('INSERT INTO drafts VALUES(?,?)', id, JSON.stringify(d));
       files.forEach((f, i) => store.db.run('INSERT INTO draft_files(message_id,name,mime,size,cid,content_hash,content_shard) VALUES(?,?,?,?,?,?,?)', id, f.name, f.mime, f.size, f.inline ? f.cid : null, refs[i]!.hash, refs[i]!.shard));
@@ -145,7 +145,8 @@ export class Composer {
         // The From account changed, so the draft belongs in that account's Drafts folder now.
         this.takeDown(input.id, 'moved');
         store.db.run("UPDATE drafts SET data=json_remove(data,'$.base') WHERE message_id=?", input.id);
-        store.db.run('UPDATE messages SET account_id=?, folder_id=?, remote_id=NULL, uid=NULL WHERE id=?', account.id, store.role(account.id, 'drafts').id, input.id);
+        store.threads.leave(input.id);
+        store.db.run('UPDATE messages SET account_id=?, folder_id=?, remote_id=NULL, uid=NULL, thread_key=NULL WHERE id=?', account.id, store.role(account.id, 'drafts').id, input.id);
       }
       this.list(input.id, d, account);
     });
@@ -184,7 +185,7 @@ export class Composer {
     const { store } = this, m = store.message(id)!, account = store.account(m.accountId);
     const files = store.db.all<Row>('SELECT * FROM draft_files WHERE message_id=? ORDER BY id', id).map(f => ({ name: f.name, mime: f.mime, cid: f.cid, data: this.content(f) }));
     let thread: { inReplyTo: string; references: string[] } | null = null;
-    if (d.sourceId && d.mode !== 'new') try { const { p } = await this.source(d.sourceId); if (p.messageId) thread = { inReplyTo: p.messageId, references: [...p.references, p.messageId].slice(-30) }; } catch { /* the original is gone; the reply still goes */ }
+    if (d.sourceId && d.mode !== 'new') try { const { p } = await this.source(d.sourceId); if (p.messageId) thread = { inReplyTo: p.messageId, references: [...p.references.slice(0, 1), ...p.references.slice(1).slice(-28), p.messageId] }; } catch { /* the original is gone; the reply still goes */ }
     return buildMail({ ...d, from: { name: account.name, address: account.email }, files, messageId: newMessageId(account.email), ...(thread ?? {}), date, headers: final ? {} : { 'X-Outlookout-Draft': `${d.mode} ${d.sourceId ?? 0}` } });
   }
   /** Replace the working copy with the finished message, in one step. */
@@ -264,7 +265,7 @@ export class Composer {
     const envelope: Envelope = { from: account.email, to: [...new Set(everyone.map(a => a.address))], ...(at === undefined ? {} : { sendAt: at }) };
     this.settle(id, raw, p.messageId, () => {
       this.takeDown(id, 'sent', d.base);
-      store.db.run('UPDATE messages SET folder_id=?, remote_id=NULL, uid=NULL, is_draft=0, is_read=1, received=?, thread_key=? WHERE id=?', outbox.id, Date.now(), p.references[0] ?? p.inReplyTo ?? p.messageId, id);
+      store.db.run('UPDATE messages SET folder_id=?, remote_id=NULL, uid=NULL, is_draft=0, is_read=1, received=? WHERE id=?', outbox.id, Date.now(), id);
       store.db.run('INSERT INTO outbox(message_id,account_id,state,send_after,envelope) VALUES(?,?,?,?,?)', id, m.accountId, 'queued', sendAfter, JSON.stringify({ ...envelope, mode: d.mode, sourceId: d.sourceId }));
     });
     this.live.delete(id);

@@ -282,7 +282,7 @@ export class GraphProvider implements Provider {
   private message(m: any, size?: number): RemoteMessage {
     const from = person(m.from ?? m.sender), me = this.me();
     return {
-      remoteId: m.id, messageId: m.internetMessageId ?? null, references: m.conversationId ? [m.conversationId] : undefined, subject: m.subject ?? '', from: from.address || from.name ? from : me,
+      remoteId: m.id, messageId: m.internetMessageId ?? null, conversation: m.conversationId ?? null, subject: m.subject ?? '', from: from.address || from.name ? from : me,
       to: people(m.toRecipients), cc: people(m.ccRecipients), bcc: people(m.bccRecipients), replyTo: people(m.replyTo), received: Date.parse(m.receivedDateTime) || Date.now(), size: verb(m, SIZE) ?? size ?? 0,
       preview: (m.bodyPreview ?? '').replace(/\s+/g, ' ').trim(), isRead: m.isRead === true, flag: flagOf(m.flag), ...flagDays(m.flag), ...answered(m), isDraft: m.isDraft === true, importance: importanceOf(m.importance), hasAttachments: m.hasAttachments === true, categories: m.categories ?? [],
     };

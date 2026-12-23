@@ -3,23 +3,25 @@ import type { ListLayout } from '../../shared/types.ts';
 /** Where a row sits: a message by its position in the query, or the header of a group. */
 export type Spot = { kind: 'row'; index: number; y: number } | { kind: 'head'; group: number; y: number };
 export type Stop = { row: number } | { head: number };
-type Block = { key: string; label: string; count: number; start: number; top: number; open: boolean; head: number };
+/** h: how high its rows are. shown: what the heading counts, which leaves out the messages of opened conversations. */
+type Block = { key: string; label: string; count: number; start: number; top: number; open: boolean; head: number; h: number; shown: number };
 
-/** Pixel positions for a grouped list of any length, worked out from group sizes alone. */
+/** Pixel positions for a grouped list of any length, worked out from group sizes alone. The messages of an open conversation are a block of their own, without a heading. */
 export class Geometry {
   readonly blocks: Block[] = [];
   readonly height: number;
   readonly total: number;
   readonly rowH: number;
-  constructor(layout: ListLayout, closed: ReadonlySet<string>, rowH: number, headH: number) {
+  constructor(layout: ListLayout, closed: ReadonlySet<string>, rowH: number, headH: number, lineH = rowH) {
     this.rowH = rowH; this.total = layout.total;
-    let start = 0, top = 0;
-    const add = (key: string, label: string, count: number, head: number) => {
-      const open = !head || !closed.has(key);
-      this.blocks.push({ key, label, count, start, top, open, head });
-      start += count; top += head + (open ? count * rowH : 0);
+    const opened = layout.opened ?? []; let start = 0, top = 0, next = 0;
+    const add = (key: string, label: string, count: number, head: number, shown = count) => {
+      const end = start + count, open = !head || !closed.has(key); let b = { key, label, open, head, shown };
+      const put = (count: number, h: number) => { this.blocks.push({ ...b, count, start, top, h }); start += count; top += b.head + (open ? count * h : 0); b = { key: '', label: '', open, head: 0, shown: 0 }; };
+      for (; next < opened.length && opened[next]!.row < end; next++) if (open) { put(opened[next]!.row + 1 - start, rowH); put(opened[next]!.lines, lineH); }
+      if (start < end) put(end - start, rowH);
     };
-    for (const g of layout.groups) if (g.count > 0) add(g.key, g.label, g.count, headH);
+    for (const g of layout.groups) if (g.count > 0) add(g.key, g.label, g.count, headH, g.conversations);
     if (start < layout.total) add('', '', layout.total - start, 0);
     this.height = top;
   }
@@ -29,14 +31,17 @@ export class Geometry {
     return lo;
   }
   groupOf(index: number) { return this.find(b => b.start <= index); }
+  /** The group with a heading that this row is under, or -1. */
+  headOf(index: number) { let g = this.groupOf(index); while (g >= 0 && !this.blocks[g]?.head) g--; return g; }
+  heightOf(index: number) { return this.blocks[this.groupOf(index)]?.h ?? this.rowH; }
   /** Top edge of a message; for a message in a closed group, its header. */
-  yOf(index: number) { const b = this.blocks[this.groupOf(index)]; return !b ? 0 : b.open ? b.top + b.head + (index - b.start) * this.rowH : b.top; }
+  yOf(index: number) { const b = this.blocks[this.groupOf(index)]; return !b ? 0 : b.open ? b.top + b.head + (index - b.start) * b.h : b.top; }
   yOfStop(s: Stop) { return 'row' in s ? this.yOf(s.row) : this.blocks[s.head]?.top ?? 0; }
   at(y: number): Stop | null {
     if (!this.blocks.length) return null;
     const g = this.find(b => b.top <= y), b = this.blocks[g]!;
     if (!b.open) return { head: g };
-    return { row: b.start + Math.max(0, Math.min(b.count - 1, Math.floor((y - b.top - b.head) / this.rowH))) };
+    return { row: b.start + Math.max(0, Math.min(b.count - 1, Math.floor((y - b.top - b.head) / b.h))) };
   }
   /** Everything touching the band from y0 to y1. */
   spots(y0: number, y1: number): Spot[] {
@@ -46,8 +51,8 @@ export class Geometry {
       if (b.top >= y1) break;
       if (b.head && b.top + b.head > y0) out.push({ kind: 'head', group: g, y: b.top });
       if (!b.open) continue;
-      const base = b.top + b.head, from = Math.max(0, Math.floor((y0 - base) / this.rowH)), to = Math.min(b.count, Math.ceil((y1 - base) / this.rowH));
-      for (let i = from; i < to; i++) out.push({ kind: 'row', index: b.start + i, y: base + i * this.rowH });
+      const base = b.top + b.head, from = Math.max(0, Math.floor((y0 - base) / b.h)), to = Math.min(b.count, Math.ceil((y1 - base) / b.h));
+      for (let i = from; i < to; i++) out.push({ kind: 'row', index: b.start + i, y: base + i * b.h });
     }
     return out;
   }

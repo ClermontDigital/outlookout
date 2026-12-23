@@ -25,6 +25,9 @@ export const slowly = (app: ElectronApplication, ms = SLOW) => app.evaluate(asyn
   g.slow = ms;
 }, ms);
 
+/** Run tests with other settings than the usual ones, such as OUTLOOKOUT_SETTINGS='{"conversations":true}'. */
+const SETTINGS = process.env.OUTLOOKOUT_SETTINGS;
+
 const running = new Set<ElectronApplication>(), folders = new Set<string>();
 // Also after a failed test: an app left open would keep the test run alive for ever. Windows refuses to remove a folder
 // that is in use, so the apps go first, and their last processes get a moment to let go.
@@ -57,5 +60,6 @@ export async function launch(opts: { demo?: boolean; data?: string; args?: strin
   // A computer that is shared with others can stand still for half a minute.
   const page = await app.firstWindow({ timeout: 60_000 }); page.setDefaultTimeout(60_000);
   await page.waitForLoadState('domcontentloaded');
+  if (SETTINGS) await page.evaluate(s => window.outlookout.call('settings.set' as never, [s] as never), JSON.parse(SETTINGS));
   return { app, page, data };
 }

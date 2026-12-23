@@ -17,7 +17,7 @@ const key = (label: string, keys: string) => `${label} (${shortcut(keys)})`;
 
 /** The buttons that act on messages. The main window and a message's own window share them. */
 export function messageGroups(t: act.Target, own = false): Record<'delete' | 'respond' | 'move' | 'tags', RibbonGroup> {
-  const none = !t.ids.length, one = t.ids.length === 1, unread = act.anyUnread(t), size = 'large' as const;
+  const none = !t.ids.length, one = t.one !== undefined, unread = act.anyUnread(t), size = 'large' as const;
   return {
     delete: { label: 'Delete', items: [
       { id: 'delete', label: 'Delete', icon: 'delete', size, disabled: none, tip: key('Delete', 'Ctrl+D'), run: () => void act.remove(t) },
@@ -43,13 +43,21 @@ export const FILTERS: { id: MessageFilter; label: string; icon: string }[] = [
   { id: 'attachments', label: 'Has attachments', icon: 'attach' }, { id: 'important', label: 'Important', icon: 'important' }];
 export const filterItems = (): MenuItem[] => FILTERS.map(f => ({ label: f.label, icon: f.icon, checked: get().query.filter === f.id || undefined, run: () => setQuery({ filter: f.id }) }));
 
+const save = (s: Partial<Settings>) => void saveSettings(s);
+/** The tick for one row for each conversation. That goes by date, so choosing it sorts by date, as in Outlook. */
+export function conversations() {
+  const { query: q, settings: { conversations: on } } = get(), dated = q.sort === 'date', search = !!q.search;
+  return { label: 'Show as Conversations', icon: 'mail_multiple', active: on && (dated || search), disabled: search,
+    tip: search ? 'Search results are always shown one by one' : dated ? 'Show messages that belong together as one, wherever they are in the list' : 'Conversations are for mail that is sorted by date. This sorts it by date.',
+    run: () => { if (!dated) setQuery({ sort: 'date', desc: true }); save({ conversations: !dated || !on }); } };
+}
 const choice = <K extends keyof Settings>(k: K, options: [Settings[K], string, string?][]): MenuItem[] =>
   options.map(([v, label, swatch]) => ({ label, swatch, checked: get().settings[k] === v, run: () => void saveSettings({ [k]: v }) }));
 export const themeItems = (): MenuItem[] => [...choice('theme', [...THEMES, ...get().settings.customThemes].map(t => [t.id, t.name, t.colors.titleBg])), 'separator', { label: 'More appearance options…', icon: 'paint_brush', run: () => openDialog('options', { page: 'appearance' }) }];
 
 export function useMailTabs(): RibbonTab[] {
   const list = useMailList(), selection = useStore(s => s.selection), folders = useStore(s => s.folders), categories = useStore(s => s.categories), settings = useStore(s => s.settings), query = useStore(s => s.query), accounts = useStore(s => s.accounts), last = useStore(s => s.undo);
-  const t = act.selected(), state = t.rows.map(r => `${r.id}${r.isRead ? 1 : 0}${r.flag}${r.categories.length}`).slice(0, 400).join();
+  const t = act.selected(), state = t.rows.slice(0, 400).map(r => { const c = r.conversation; return c ? JSON.stringify(c) : `${r.id}${r.isRead ? 1 : 0}${r.flag}${r.categories.length}`; }).join();
   // Rebuilt only when something a button shows has changed, not on every scroll.
   return useMemo(() => {
     const g = messageGroups(t), f = folderById(query.folder), size = 'large' as const;
@@ -80,6 +88,8 @@ export function useMailTabs(): RibbonTab[] {
         { label: 'Layout', items: [pane, { id: 'folder-pane', label: 'Folder Pane', icon: 'panel_left', size, tone: 'blue', active: settings.folderPaneOpen, run: () => void saveSettings({ folderPaneOpen: !get().settings.folderPaneOpen }) },
           { id: 'density', label: 'Spacing', icon: 'text_density', size, menu: () => choice('density', [['compact', 'Compact'], ['normal', 'Normal'], ['roomy', 'Roomy']]) },
           { id: 'text-size', label: 'Text Size', icon: 'text_font_size', size, menu: () => choice('textSize', TEXT_SIZES.map(n => [n, n === 100 ? '100% (normal)' : `${n}%`])) }] },
+        { label: 'Messages', items: [{ id: 'conversations', ...conversations() },
+          { id: 'conversation-settings', label: 'Conversation Settings', icon: 'options', disabled: !settings.conversations, menu: () => [{ label: 'Show messages from other folders', checked: get().settings.conversationsElsewhere, run: () => save({ conversationsElsewhere: !get().settings.conversationsElsewhere }) }] }] },
         { label: 'Arrangement', items: [{ id: 'expand', label: 'Expand All Groups', icon: 'chevron_down', disabled: query.sort === 'size', run: () => list.toggleAllGroups(true) }, { id: 'collapse', label: 'Collapse All Groups', icon: 'chevron_right', disabled: query.sort === 'size', run: () => list.toggleAllGroups(false) }] },
         { label: 'Appearance', items: [{ id: 'theme', label: 'Theme', icon: 'color', size, tone: 'purple', menu: themeItems }, { id: 'skin', label: 'Skin', icon: 'paint_brush', size, tone: 'orange', menu: () => choice('skin', SKINS.map(s => [s.id, s.name])) },
           { id: 'ribbon-style', label: 'Ribbon Style', icon: 'layout_row_two', size, menu: () => choice('ribbon', [['classic', 'Classic ribbon'], ['simplified', 'Simplified ribbon']]) }] }] },

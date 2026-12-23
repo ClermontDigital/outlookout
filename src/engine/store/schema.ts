@@ -1,5 +1,22 @@
 import type { Db } from './db.ts';
 
+/**
+ * For migration 6, and as fixed as that is. A message counts in a list of conversations for every filter it fits. When something
+ * about it changes it leaves the lists it was in and arrives in the ones it belongs in now, whatever the order of the two.
+ */
+const FITS = [(_: string) => '1', (m: string) => `${m}is_read=0`, (m: string) => `${m}flag=1`, (m: string) => `${m}has_attachments=1`, (m: string) => `${m}importance=2`];
+const arrive = (unless = (_f: string) => '') => FITS.map((fits, i) => `
+  INSERT INTO conversations SELECT NEW.folder_id, ${i}, ifnull(NEW.thread, NEW.id), NEW.received, NEW.id, 1 WHERE ${fits('NEW.')}${unless(fits('OLD.'))}
+    ON CONFLICT DO UPDATE SET n = n + 1, id = iif((excluded.received, excluded.id) > (received, id), excluded.id, id), received = max(received, excluded.received);`).join('');
+const leave = (unless = (_f: string) => '') => FITS.map((fits, i) => {
+  const row = `folder_id = OLD.folder_id AND filter = ${i} AND thread = ifnull(OLD.thread, OLD.id) AND ${fits('OLD.')}${unless(fits('NEW.'))}`;
+  return `
+  DELETE FROM conversations WHERE ${row} AND n = 1;
+  UPDATE conversations SET n = n - 1 WHERE ${row};
+  UPDATE conversations SET (received, id) = (SELECT received, id FROM messages WHERE ifnull(thread, id) = ifnull(OLD.thread, OLD.id) AND folder_id = OLD.folder_id AND ${fits('')} ORDER BY received DESC, id DESC LIMIT 1) WHERE ${row} AND id = OLD.id;`;
+}).join('');
+const ELSEWHERE = 'OLD.folder_id <> NEW.folder_id OR ifnull(OLD.thread, OLD.id) <> ifnull(NEW.thread, NEW.id) OR OLD.received <> NEW.received';
+
 /** Append only. Each entry runs once, inside a transaction with the version bump. */
 const MIGRATIONS = [`
 CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
@@ -147,6 +164,48 @@ ALTER TABLE messages ADD COLUMN was_there INTEGER NOT NULL DEFAULT 0; -- 1: remo
 -- Given up on after one refusal, which may have passed since. body_state 2 is now only for what no server has.
 UPDATE messages SET body_state = 0 WHERE body_state = 2 AND remote_id IS NOT NULL;
 UPDATE messages SET was_there = 1 WHERE remote_id IS NULL AND id IN (SELECT message_id FROM ops WHERE kind = 'move') AND id NOT IN (SELECT message_id FROM ops WHERE kind IN ('append', 'draft') AND message_id IS NOT NULL);
+`, `
+-- The conversation a message is in: the number of the message it began with, or one below zero. NULL: its own number. See threads.ts.
+-- thread_key is only for what Microsoft calls the conversation now. In older mail it can be the first of its references.
+ALTER TABLE messages ADD COLUMN thread INTEGER;
+DROP INDEX messages_thread;
+CREATE INDEX messages_conversation ON messages(ifnull(thread, id), folder_id, received DESC, id DESC, is_read, flag, importance, has_attachments, categories);
+-- The conversations a Message-ID leads to, whether that message is here or was only mentioned. key: see threads.ts.
+CREATE TABLE names(key INTEGER PRIMARY KEY, thread INTEGER NOT NULL);
+
+-- What a list of conversations shows, kept by the database itself like the folder counts: for every folder and filter (0 all, 1 unread,
+-- 2 flagged, 3 with attachments, 4 important) each conversation with its newest message there that fits, and how many do.
+CREATE TABLE conversations(
+  folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE, filter INTEGER NOT NULL, thread INTEGER NOT NULL,
+  received INTEGER NOT NULL, id INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY(folder_id, filter, thread)) WITHOUT ROWID;
+CREATE TABLE conversation_counts(
+  folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE, filter INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY(folder_id, filter)) WITHOUT ROWID;
+-- Everything stored so far is by itself at first. What belongs together is worked out bit by bit afterwards.
+${FITS.map((fits, i) => `INSERT INTO conversations SELECT folder_id, ${i}, id, received, id, 1 FROM messages WHERE ${fits('')} ORDER BY folder_id, id;`).join('\n')}
+INSERT INTO conversation_counts SELECT folder_id, filter, COUNT(*) FROM conversations GROUP BY folder_id, filter;
+INSERT INTO kv SELECT 'threads', json_object('at', 0, 'to', MAX(id)) FROM messages HAVING COUNT(*);
+CREATE INDEX conversations_list ON conversations(folder_id, filter, received DESC, id DESC);
+
+CREATE TRIGGER conversations_added AFTER INSERT ON conversations BEGIN
+  INSERT INTO conversation_counts VALUES (NEW.folder_id, NEW.filter, 1) ON CONFLICT DO UPDATE SET n = n + 1;
+END;
+CREATE TRIGGER conversations_removed AFTER DELETE ON conversations BEGIN
+  UPDATE conversation_counts SET n = n - 1 WHERE folder_id = OLD.folder_id AND filter = OLD.filter;
+END;
+CREATE TRIGGER messages_joined AFTER INSERT ON messages BEGIN ${arrive()}
+END;
+CREATE TRIGGER messages_left AFTER DELETE ON messages BEGIN ${leave()}
+  DELETE FROM names WHERE thread = ifnull(OLD.thread, OLD.id) AND NOT EXISTS (SELECT 1 FROM messages WHERE ifnull(thread, id) = ifnull(OLD.thread, OLD.id));
+END;
+CREATE TRIGGER messages_rejoined AFTER UPDATE OF folder_id, thread, received ON messages WHEN ${ELSEWHERE} BEGIN ${leave()}${arrive()}
+END;
+CREATE TRIGGER messages_marked AFTER UPDATE OF is_read, flag, has_attachments, importance ON messages
+WHEN NOT (${ELSEWHERE}) AND (OLD.is_read <> NEW.is_read OR OLD.flag <> NEW.flag OR OLD.has_attachments <> NEW.has_attachments OR OLD.importance <> NEW.importance) BEGIN
+  ${leave(f => ` AND NOT (${f})`)}${arrive(f => ` AND NOT (${f})`)}
+END;
+CREATE INDEX names_thread ON names(thread);
+-- Finding what a server has just numbered, among mail that has no number yet. Many messages can have the same Message-ID.
+CREATE INDEX messages_unnumbered ON messages(folder_id, message_id) WHERE remote_id IS NULL AND message_id IS NOT NULL;
 `];
 
 export function migrate(db: Db, to = MIGRATIONS.length) {

@@ -9,11 +9,13 @@ import { isDue, LONGEST } from '../clock.ts';
 import type { ReminderSource } from '../reminders.ts';
 import { Careful } from './careful.ts';
 import { ContentAway, ContentDamaged, ContentMissing, ContentStore, sha256, type Origin, type Stored } from './content.ts';
+import { Conversations, grouped } from './conversations.ts';
 import { Db, isDamage, isStorage, keptIn, OWN, trouble, type Param, type Row } from './db.ts';
 import { Diary } from './diary.ts';
 import { writeAtomic } from './files.ts';
 import { parseSearch, type ParsedSearch } from './query.ts';
 import { SearchIndex } from './search.ts';
+import { linksOf, Threads, type Links } from './threads.ts';
 import { Vault, type Verify } from './vault.ts';
 
 export interface FolderRec extends T.Folder { remoteId: string | null; uidvalidity: string | null; modseq: string | null; cursor: string | null; complete: boolean; syncedAt: number | null }
@@ -21,10 +23,9 @@ export interface MessageRec extends T.MessageRow { remoteId: string | null; uid:
 export interface RemoteFolder { remoteId: string; parentRemoteId: string | null; name: string; role: T.FolderRole | null; position?: number }
 export interface Recipients { to: T.Address[]; cc: T.Address[]; bcc: T.Address[]; replyTo: T.Address[] }
 /** A message as a server describes it. */
-export interface RemoteMessage extends Partial<Recipients> {
+export interface RemoteMessage extends Partial<Recipients>, Links {
   /** Unique within the account. IMAP uses imapKey(folderId, uid). */
   remoteId: string; uid?: number;
-  messageId?: string | null; inReplyTo?: string | null; references?: string[];
   subject: string; from: T.Address; to: T.Address[];
   received: number; size: number; preview?: string;
   isRead: boolean; flag: T.FlagState; isAnswered?: boolean; isForwarded?: boolean; isDraft?: boolean;
@@ -74,13 +75,13 @@ export const DEFAULT_SETTINGS: T.Settings = {
   theme: 'colorful', customThemes: [], skin: 'modern', density: 'normal', animations: true, ribbon: 'classic', readingPane: 'right',
   folderPaneWidth: 230, listWidth: 380, listHeight: 320, zoom: 100, textSize: 100, folderPaneOpen: true, remoteImages: 'ask', markReadSeconds: 0, undoSendSeconds: 10,
   notifications: true, signatures: [], signatureFor: {}, replyFont: 'Aptos, Calibri, "Segoe UI", sans-serif', replySize: 11,
-  weekStart: 1, workStart: 8, workEnd: 17, conversations: false, updates: true, microsoftClientId: '', googleClientId: '', googleClientSecret: '',
+  weekStart: 1, workStart: 8, workEnd: 17, conversations: false, conversationsElsewhere: true, updates: true, microsoftClientId: '', googleClientId: '', googleClientSecret: '',
 };
 export const DEFAULT_CATEGORIES: T.Category[] = [['Blue', '#3A96DD'], ['Green', '#5FBE7D'], ['Orange', '#FF8C00'], ['Purple', '#8764B8'], ['Red', '#E74856'], ['Yellow', '#E8C500']].map(([n, color]) => ({ name: `${n} category`, color: color! }));
 
 /** Something someone did to messages. ids: those it still speaks for. */
 interface Undo { id: number; label: string; what: 'read' | 'flag' | 'categories' | 'place' | 'folder'; ids: Set<number>; /** What it's about when it isn't about mail. */ folder?: number; run: (ids: Set<number>) => void }
-export type Change = { folders?: boolean; accounts?: boolean; messages?: number[]; body?: number; calendar?: boolean; contacts?: boolean; tasks?: boolean };
+export type Change = { folders?: boolean; accounts?: boolean; messages?: number[]; /** Folders where only what belongs together has changed. */ conversations?: number[]; body?: number; calendar?: boolean; contacts?: boolean; tasks?: boolean };
 
 export class MailStore {
   readonly dir: string;
@@ -89,6 +90,8 @@ export class MailStore {
   readonly content: ContentStore;
   readonly search: SearchIndex;
   readonly careful: Careful;
+  readonly threads: Threads;
+  private conversations: Conversations;
   /** Set by the owner to hear about changes and about new queued work. */
   onChange: (c: Change) => void = () => {};
   onOp: (accountId: string) => void = () => {};
@@ -107,6 +110,8 @@ export class MailStore {
     this.profileFile = path.join(dir, 'profile.json');
     this.vault = new Vault(dir);
     this.db = this.vault.open();
+    this.threads = new Threads(this.db, folders => this.onChange({ conversations: folders }));
+    this.conversations = new Conversations(this.db, () => this.inboxes(), () => this.binned());
     try {
       this.content = new ContentStore(path.join(dir, 'content'), this.vault.quarantineDir, opts.shardLimit);
       this.search = new SearchIndex(this.db, path.join(dir, 'search.db'));
@@ -462,6 +467,7 @@ export class MailStore {
     return q.sort === 'date' ? `m.received ${d}, m.id ${d}` : `${by[q.sort]} ${d}, m.received DESC, m.id DESC`;
   }
   layout(q: T.MessageQuery): T.ListLayout {
+    if (grouped(q)) return this.conversations.layout(q, dateGroups());
     const w = this.where(q), b = dateGroups(), dated = q.sort === 'date';
     if (dated && q.filter === 'all' && !w.found && q.folder !== 'inboxes') {
       // The whole folder's total is already kept, so only the recent groups need counting, however big the folder is.
@@ -477,15 +483,18 @@ export class MailStore {
     return { total: groups.reduce((n, g) => n + g.count, 0), groups: q.desc || !dated ? groups : groups.reverse(), ...(w.found && { found: { words: w.found.words, notes: w.found.notes, aside: counts.get(-1) ?? 0 } }) };
   }
   page(q: T.MessageQuery, offset: number, limit: number): T.MessageRow[] {
+    if (grouped(q)) return this.conversations.page(q, offset, limit, ids => this.db.all(`SELECT ${ROW} FROM messages m WHERE m.id IN (SELECT value FROM json_each(?))`, JSON.stringify(ids)).map(toRow));
     const w = this.where(q);
     // Walk the narrow index to find the page, then fetch only those rows.
     return this.db.all(`SELECT ${ROW} FROM messages m WHERE m.id IN (SELECT m.id FROM messages m WHERE ${w.sql} ORDER BY ${this.order(q)} LIMIT ? OFFSET ?) ORDER BY ${this.order(q)}`, ...w.params, Math.min(limit, 1000), offset).map(toRow);
   }
   ids(q: T.MessageQuery, offset: number, limit: number): number[] {
+    if (grouped(q)) return this.conversations.ids(q, offset, limit);
     const w = this.where(q);
     return this.db.all<{ id: number }>(`SELECT m.id FROM messages m WHERE ${w.sql} ORDER BY ${this.order(q)} LIMIT ? OFFSET ?`, ...w.params, limit, offset).map(r => r.id);
   }
-  locate(q: T.MessageQuery, id: number): number {
+  locate(q: T.MessageQuery, id: number, head = false): number {
+    if (grouped(q)) return this.conversations.locate(q, id, head);
     const w = this.where(q), m = this.db.get<{ received: number }>(`SELECT m.received FROM messages m WHERE m.id=? AND ${w.sql}`, id, ...w.params);
     if (!m) return -1;
     if (q.sort !== 'date') return this.db.get<{ n: number }>(`SELECT n FROM (SELECT m.id, ROW_NUMBER() OVER (ORDER BY ${this.order(q)})-1 n FROM messages m WHERE ${w.sql}) WHERE id=?`, ...w.params, id)?.n ?? -1;
@@ -499,10 +508,6 @@ export class MailStore {
   /** The folders these are in, each once. */
   foldersOf(ids: number[]): number[] { return [...new Set(chunk(ids).flatMap(c => this.db.all<{ f: number }>(`SELECT DISTINCT folder_id f FROM messages WHERE id IN (${marks(c.length)})`, ...c).map(r => r.f)))]; }
   recipients(id: number): Recipients { return { to: [], cc: [], bcc: [], replyTo: [], ...JSON.parse(this.db.get<{ recipients: string }>('SELECT recipients FROM messages WHERE id=?', id)?.recipients ?? '{}') }; }
-  related(id: number): T.MessageRow[] {
-    const m = this.db.get<Row>('SELECT account_id, thread_key FROM messages WHERE id=?', id);
-    return m?.thread_key ? this.db.all(`SELECT ${ROW} FROM messages m WHERE m.account_id=? AND m.thread_key=? ORDER BY m.received DESC LIMIT 200`, m.account_id, m.thread_key).map(toRow) : [];
-  }
 
   // ---- what the server told us ------------------------------------------------------------------
   /** Ids of messages with changes still waiting to go to the server. Those win over what the server says. */
@@ -527,7 +532,7 @@ export class MailStore {
         if (id !== undefined && !m.isDraft && f.role !== 'drafts' && this.db.get('SELECT 1 FROM drafts WHERE message_id=?', id)) { this.lost(f.accountId, id, m.remoteId); id = undefined; }
         if (id !== undefined) {
           if (this.db.get('SELECT 1 FROM messages WHERE id=? AND folder_id<>?', id, folderId)) elsewhere.push(id);
-          if (this.db.get('SELECT 1 FROM ops WHERE message_id=?', id)) { this.db.run('UPDATE messages SET remote_id=COALESCE(remote_id,?), uid=COALESCE(uid,?) WHERE id=?', m.remoteId, m.uid ?? null, id); continue; }
+          if (this.db.get('SELECT 1 FROM ops WHERE message_id=?', id)) { this.db.run('UPDATE messages SET remote_id=COALESCE(remote_id,?), uid=COALESCE(uid,?) WHERE id=?', m.remoteId, m.uid ?? null, id); this.threads.place(id, m); continue; }
           // A draft edited or sent elsewhere has new content behind the same id. One that is open here keeps its own until it is closed.
           this.db.run('UPDATE messages SET body_state=0, index_state=0 WHERE id=? AND (? OR is_draft=1) AND NOT EXISTS(SELECT 1 FROM drafts WHERE message_id=?)', id, Number(m.isDraft ?? 0), id);
           this.db.run("UPDATE drafts SET data=json_set(data,'$.base.newer',json('true')) WHERE message_id=? AND json_extract(data,'$.base.as') IS NOT NULL", id);
@@ -536,6 +541,7 @@ export class MailStore {
             folderId, m.remoteId, m.uid ?? null, m.messageId ?? null, m.subject, unturned(m.from.name), m.from.address, names(m.to), JSON.stringify(rec), m.received, m.size, m.preview ?? '', m.preview ?? '',
             Number(m.isRead), m.flag, Number(m.isAnswered ?? 0), Number(m.isForwarded ?? 0), Number(m.isDraft ?? 0), m.importance ?? 1, Number(m.hasAttachments), m.categories ? JSON.stringify(m.categories) : null,
             ...dates(m.flag, followUp(this.db.get<Row>('SELECT flag_start, flag_due, remind_at FROM messages WHERE id=?', id)!), m), id);
+          this.threads.place(id, m);
           continue;
         }
         const gone = this.db.get<Row>('SELECT content_hash h, content_shard s FROM departed WHERE account_id=? AND remote_id=?', f.accountId, m.remoteId);
@@ -549,14 +555,43 @@ export class MailStore {
     if (items.length) this.onChange({ messages: [folderId], folders: true });
     return added;
   }
-  /** Insert a message row. For local mail (imports, drafts, sent copies) as well as synced mail. */
-  insert(accountId: string, folderId: number, m: Omit<RemoteMessage, 'remoteId'> & { remoteId?: string | null; content?: Stored | null }): number {
-    const thread = m.references?.[0] ?? m.inReplyTo ?? m.messageId ?? null;
-    const rec = people(m);
-    return Number(this.db.run(`INSERT INTO messages(account_id,folder_id,remote_id,uid,message_id,thread_key,subject,from_name,from_addr,to_text,recipients,received,size,preview,is_read,flag,is_answered,is_forwarded,is_draft,importance,has_attachments,categories,content_hash,content_shard,body_state,flag_start,flag_due,remind_at)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, accountId, folderId, m.remoteId ?? null, m.uid ?? null, m.messageId ?? null, thread, m.subject, unturned(m.from.name), m.from.address, names(m.to), JSON.stringify(rec),
-      m.received, m.size, (m.preview ?? '').slice(0, 300), Number(m.isRead), m.flag, Number(m.isAnswered ?? 0), Number(m.isForwarded ?? 0), Number(m.isDraft ?? 0), m.importance ?? 1, Number(m.hasAttachments),
-      JSON.stringify(m.categories ?? []), m.content?.hash ?? null, m.content?.shard ?? null, m.content ? 1 : 0, ...dates(m.flag, null, m)).lastInsertRowid);
+  /** Insert a message row. For local mail (imports, drafts, sent copies) as well as synced mail. beside: a message whose conversation this carries on, before it says so itself. */
+  insert(accountId: string, folderId: number, m: Omit<RemoteMessage, 'remoteId'> & { remoteId?: string | null; content?: Stored | null; beside?: number }): number {
+    return this.db.tx(() => {
+      const rec = people(m), near = m.beside === undefined ? undefined : this.threads.of(m.beside), thread = near !== undefined && this.threads.room(near) ? near : this.threads.join(accountId, m.subject, m);
+      const id = Number(this.db.run(`INSERT INTO messages(account_id,folder_id,remote_id,uid,message_id,thread_key,thread,subject,from_name,from_addr,to_text,recipients,received,size,preview,is_read,flag,is_answered,is_forwarded,is_draft,importance,has_attachments,categories,content_hash,content_shard,body_state,flag_start,flag_due,remind_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, accountId, folderId, m.remoteId ?? null, m.uid ?? null, m.messageId ?? null, m.conversation ?? null, thread, m.subject, unturned(m.from.name), m.from.address, names(m.to), JSON.stringify(rec),
+        m.received, m.size, (m.preview ?? '').slice(0, 300), Number(m.isRead), m.flag, Number(m.isAnswered ?? 0), Number(m.isForwarded ?? 0), Number(m.isDraft ?? 0), m.importance ?? 1, Number(m.hasAttachments),
+        JSON.stringify(m.categories ?? []), m.content?.hash ?? null, m.content?.shard ?? null, m.content ? 1 : 0, ...dates(m.flag, null, m)).lastInsertRowid);
+      this.threads.learn(accountId, m.subject, m, thread ?? id);
+      return id;
+    });
+  }
+  /** What a stored message says about its conversation. */
+  private links(m: Row): Links { const top = m.content_hash && this.content.top({ hash: m.content_hash, shard: m.content_shard }); return top ? { ...linksOf(top), messageId: m.message_id } : { messageId: m.message_id }; }
+  /**
+   * Works out what belongs together in mail from before Outlookout did that, for about as long as given. Returns whether there is more. How
+   * far it got is saved together with what it did, so it can be cut short anywhere.
+   */
+  gather(ms = 15): boolean {
+    const p = JSON.parse(this.kv('threads') ?? 'null') as { at: number; to: number } | null;
+    if (!p) return false;
+    const says = (m: Row): Links => {
+      const k = m.thread_key as string | null;
+      if (k && m.kind === 'graph' && !/[@<]/.test(k)) return { messageId: m.message_id, conversation: k };
+      if (k ? k === m.message_id || this.db.get('SELECT 1 FROM messages WHERE message_id=? LIMIT 1', k) : !m.content_hash) return { messageId: m.message_id, references: k && k !== m.message_id ? [k] : [] };
+      // What it answers isn't here, so it matters what else it mentions.
+      const l = this.links(m); return l.references?.length || l.inReplyTo ? l : { ...l, references: k ? [k] : [] };
+    };
+    this.db.tx(() => {
+      for (const end = performance.now() + ms; p.at < p.to && performance.now() < end;) {
+        const some = this.db.all('SELECT m.id, m.message_id, m.thread_key, m.content_hash, m.content_shard, a.kind FROM messages m JOIN accounts a ON a.id=m.account_id WHERE m.id>? AND m.id<=? ORDER BY m.id LIMIT 20', p.at, p.to);
+        for (const m of some) this.threads.place(m.id, says(m), true);
+        p.at = some.at(-1)?.id ?? p.to;
+      }
+      this.setKv('threads', p.at < p.to ? JSON.stringify(p) : null);
+    });
+    return p.at < p.to;
   }
   /** Read/flag changes made on another device. */
   updateStates(accountId: string, items: RemoteState[]) {
@@ -643,7 +678,10 @@ export class MailStore {
     // Moved by another program over IMAP, a message comes back as a new one with a flag and no more. The days are still with the old one.
     const dated = rows.filter(r => r.m.flag && !r.m.flag_start && !r.m.flag_due && !r.m.remind_at && !r.m.content_hash && this.datesFrom(r.m, sha256(r.raw)));
     const refs = this.content.put(rows.map(r => ({ raw: r.raw, origin: this.origin(r.m) })));
-    this.db.tx(() => rows.forEach((r, i) => this.db.run('UPDATE messages SET content_hash=?, content_shard=?, body_state=1, body_error=NULL, index_state=0, size=MAX(size,?) WHERE id=?', refs[i]!.hash, refs[i]!.shard, r.raw.length, r.id)));
+    this.db.tx(() => rows.forEach((r, i) => {
+      this.db.run('UPDATE messages SET content_hash=?, content_shard=?, body_state=1, body_error=NULL, index_state=0, size=MAX(size,?) WHERE id=?', refs[i]!.hash, refs[i]!.shard, r.raw.length, r.id);
+      this.threads.place(r.id, linksOf(r.raw)); // the list from the server can have left out what it answers
+    }));
     this.dropContent(rows.filter((r, i) => r.m.content_hash && (r.m.content_hash !== refs[i]!.hash || r.m.content_shard !== refs[i]!.shard)).map(r => ({ hash: r.m.content_hash, shard: r.m.content_shard })));
     for (const r of rows) this.onChange({ body: r.id });
     if (dated.length) this.changed(dated.map(r => ({ folderId: r.m.folder_id })));
@@ -932,7 +970,10 @@ export class MailStore {
     for (const { id } of this.db.all<{ id: number }>('SELECT id FROM messages WHERE subject=? AND from_addr=\'\'', UNREAD)) {
       const raw = this.raw(id), m = raw && await parse(raw).catch(() => null); if (!m) continue;
       const rec = people(m);
-      this.db.run('UPDATE messages SET message_id=?, thread_key=?, subject=?, from_name=?, from_addr=?, to_text=?, recipients=?, has_attachments=?, index_state=0 WHERE id=?', m.messageId ?? null, m.references?.[0] ?? m.inReplyTo ?? m.messageId ?? null, m.subject, unturned(m.from.name), m.from.address, names(m.to), JSON.stringify(rec), Number(m.hasAttachments), id);
+      this.db.tx(() => {
+        this.db.run('UPDATE messages SET message_id=?, subject=?, from_name=?, from_addr=?, to_text=?, recipients=?, has_attachments=?, index_state=0 WHERE id=?', m.messageId ?? null, m.subject, unturned(m.from.name), m.from.address, names(m.to), JSON.stringify(rec), Number(m.hasAttachments), id);
+        this.threads.place(id, m);
+      });
       this.onChange({ messages: [this.message(id)!.folderId], body: id });
     }
   }
@@ -1070,8 +1111,13 @@ export class MailStore {
   }
   /** The same message once more, sharing its content. No server knows this one. */
   private copyRow(id: number, accountId: string, folderId: number): number {
-    const src = this.db.get<Row>('SELECT * FROM messages WHERE id=?', id)!, cols = Object.keys(src).filter(k => !['id', 'account_id', 'folder_id', 'remote_id', 'uid', 'was_there', 'index_state', 'remind_at'].includes(k));
-    return Number(this.db.run(`INSERT INTO messages(account_id,folder_id,${cols.join(',')}) VALUES(?,?,${marks(cols.length)})`, accountId, folderId, ...cols.map(c => src[c] as Param)).lastInsertRowid);
+    const src = this.db.get<Row>('SELECT * FROM messages WHERE id=?', id)!, same = src.account_id === accountId, cols = Object.keys(src).filter(k => !['id', 'account_id', 'folder_id', 'remote_id', 'uid', 'was_there', 'index_state', 'remind_at', 'thread', ...(same ? [] : ['thread_key'])].includes(k));
+    // Conversations are within one account. In another one it belongs to whatever it answers there.
+    const thread = this.threads.of(id)!, links = same ? null : this.links(src);
+    const to = links ? this.threads.join(accountId, src.subject, links) : this.threads.room(thread) ? thread : null;
+    const copy = Number(this.db.run(`INSERT INTO messages(account_id,folder_id,thread,${cols.join(',')}) VALUES(?,?,?,${marks(cols.length)})`, accountId, folderId, to, ...cols.map(c => src[c] as Param)).lastInsertRowid);
+    if (links) this.threads.learn(accountId, src.subject, links, to ?? copy);
+    return copy;
   }
   /** Copies go into a folder and what was there stays. Undo takes them out again. */
   copy(ids: number[], folderId: number): number {

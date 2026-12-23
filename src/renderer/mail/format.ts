@@ -42,3 +42,5 @@ export function bytes(n: number) {
 export const nameOf = (a: Address) => a.name || a.address;
 export const senderOf = (m: MessageRow) => m.fromName || m.fromAddr || '(No sender)';
 export const subjectOf = (m: { subject: string }) => m.subject || '(No subject)';
+/** What a conversation is about, without RE: and FW: in front. */
+export const topicOf = (m: { subject: string }) => m.subject.replace(/^(\s*(re|fw|fwd|aw|wg|sv|vs|tr|rv|antw)\s*([[(]\d+[\])])?\s*:)+\s*/i, '');
