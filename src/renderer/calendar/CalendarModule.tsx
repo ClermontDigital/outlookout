@@ -2,10 +2,10 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { RibbonTab } from '../mail/ribbon-types.ts';
 import '../styles/modules.css';
 import '../styles/calendar.css';
-import { mod, on, shortcut } from '../lib/api.ts';
+import { call, mod, on, shortcut } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { useArrive } from '../lib/motion.ts';
-import { get as app, saveSettings, useStore } from '../lib/store.ts';
+import { attempt, get as app, saveSettings, useStore } from '../lib/store.ts';
 import { Button, focusAfter, openMenu } from '../lib/ui.tsx';
 import { Agenda } from './Agenda.tsx';
 import { categoryMenu } from './EventChip.tsx';
@@ -14,21 +14,23 @@ import { EventPeek } from './EventPeek.tsx';
 import * as L from './layout.ts';
 import { MonthGrid } from './MonthGrid.tsx';
 import { MonthNavigator, Popup } from './pickers.tsx';
-import { SHOW_AS, VIEWS, accountLabel, cal, calendarColor, change, defaultSlot, edit, events, goTo, newEvent, rangeTitle, remove, setView, show, toggleCalendar, useNow, useVisibleEvents } from './store.ts';
+import { search } from './search.ts';
+import { SearchResults } from './SearchResults.tsx';
+import { SHOW_AS, VIEWS, accountLabel, cal, calendarColor, change, defaultSlot, edit, events, goTo, newEvent, rangeTitle, remove, setView, show, toggleCalendar, useEvent, useNow, useVisibleEvents, watch } from './store.ts';
 import { TimeGrid } from './TimeGrid.tsx';
 
 export default function CalendarModule() {
   const view = cal.use(s => s.view), date = cal.use(s => s.date), hidden = cal.use(s => s.hidden);
   const weekStart = useStore(s => s.settings.weekStart), accounts = useStore(s => s.accounts), paneOpen = useStore(s => s.settings.folderPaneOpen);
   const { loaded, loading, error } = events.use(s => s);
-  const visible = useVisibleEvents(), now = useNow(), today = L.startOfDay(now);
+  const visible = useVisibleEvents(), searching = search.use(s => s.text.trim() !== ''), now = useNow(), today = L.startOfDay(now);
   const day = L.startOfDay(date);
   const days = useMemo(() => L.viewDays(view, day, weekStart), [view, day, weekStart]);
 
   // Load the days on screen together with the two months in the side pane, which show which days are busy.
   const from = Math.min(days[0]!, L.addMonths(L.startOfMonth(day), -2)), to = Math.max(L.addDays(days.at(-1)!, 1), L.addMonths(L.startOfMonth(day), 4));
+  useEffect(watch, []);
   useEffect(() => show(from, to), [from, to]);
-  useEffect(() => on('calendar', () => void events.reload()), []);
   useEffect(() => on('command', e => { if (e.command === 'new-item') newEvent(); }), []);
   // Outlook's keys for the views: Ctrl+Alt+1 to 4.
   useEffect(() => {
@@ -70,10 +72,12 @@ export default function CalendarModule() {
     <section ref={main} className="mod-card calendar-main" data-pane aria-label="Calendar" aria-busy={loading}>
       <header className="cal-head">
         <button className="icon-btn" aria-label={paneOpen ? 'Hide the calendar pane' : 'Show the calendar pane'} aria-pressed={paneOpen} onClick={() => void saveSettings({ folderPaneOpen: !paneOpen })}><Icon name="panel_left" /></button>
-        <Button onClick={() => goTo(Date.now())} disabled={L.sameDay(date, now)}>Today</Button>
-        <button className="icon-btn" aria-label={`Back one ${next}`} onClick={() => goTo(L.step(view, day, -1))}><Icon name="chevron_left" /></button>
-        <button className="icon-btn" aria-label={`Forward one ${next}`} onClick={() => goTo(L.step(view, day, 1))}><Icon name="chevron_right" /></button>
-        <h1 className="cal-title"><button aria-haspopup="dialog" title="Go to a date" onClick={e => setPicking(e.currentTarget)}><span className="wide">{rangeTitle(view, days, day)}</span><span className="narrow">{rangeTitle(view, days, day, true)}</span><Icon name="chevron_down" size={16} /></button></h1>
+        {!searching && <>
+          <Button onClick={() => goTo(Date.now())} disabled={L.sameDay(date, now)}>Today</Button>
+          <button className="icon-btn" aria-label={`Back one ${next}`} onClick={() => goTo(L.step(view, day, -1))}><Icon name="chevron_left" /></button>
+          <button className="icon-btn" aria-label={`Forward one ${next}`} onClick={() => goTo(L.step(view, day, 1))}><Icon name="chevron_right" /></button>
+        </>}
+        {searching ? <h1 className="cal-title found"><span>Search results</span><Button icon="dismiss" onClick={() => focusAfter(() => search.set({ text: '' }), () => main.current?.querySelector<HTMLElement>('[data-cell][tabindex="0"], .cal-title button'))}>Close search</Button></h1> : <h1 className="cal-title"><button aria-haspopup="dialog" title="Go to a date" onClick={e => setPicking(e.currentTarget)}><span className="wide">{rangeTitle(view, days, day)}</span><span className="narrow">{rangeTitle(view, days, day, true)}</span><Icon name="chevron_down" size={16} /></button></h1>}
         <div className="cal-views" role="radiogroup" aria-label="View" onKeyDown={e => {
           const by = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
           if (by) { e.preventDefault(); const bar = e.currentTarget; focusAfter(() => setView(VIEWS[(VIEWS.indexOf(viewName) + by + VIEWS.length) % VIEWS.length]!.id), () => bar.querySelector<HTMLElement>('[aria-checked=true]')); }
@@ -82,6 +86,7 @@ export default function CalendarModule() {
       </header>
       {loading && <div className="loading-line" />}
       {error && !loaded ? <div className="mod-blank"><Icon name="error_circle" size={48} /><h2>Your calendar couldn’t be opened</h2><p>{error}</p><Button onClick={() => void events.reload()}>Try again</Button></div>
+        : searching ? <SearchResults now={now} hidden={hidden} />
         : view === 'month' ? <MonthGrid days={days} events={visible} now={now} month={day} />
         : view === 'agenda' ? (loaded ? <Agenda days={days} events={visible} now={now} /> : <div className="mod-blank" />)
         : <TimeGrid days={days} events={visible} now={now} />}
@@ -94,7 +99,7 @@ export default function CalendarModule() {
 
 /** The ribbon while the calendar is open. */
 export function useCalendarRibbon(): RibbonTab[] {
-  const view = cal.use(s => s.view), selected = cal.use(s => s.selected), event = events.use(s => s.items.find(e => e.id === selected));
+  const view = cal.use(s => s.view), selected = cal.use(s => s.selected), event = useEvent(selected);
   const categories = useStore(s => s.categories), settings = useStore(s => s.settings);
   const views = { label: 'Arrange', items: VIEWS.map(v => ({ id: `view-${v.id}`, label: v.label, icon: v.icon, active: v.id === view, run: () => setView(v.id) })) };
   const home: RibbonTab = { id: 'home', label: 'Home', groups: [
@@ -109,7 +114,7 @@ export function useCalendarRibbon(): RibbonTab[] {
     ] },
     views,
     { label: 'Actions', items: [
-      { id: 'open', label: 'Open', icon: 'open', disabled: !event, run: () => { if (event) edit(event); } },
+      { id: 'open', label: 'Open', icon: 'open', disabled: !event, run: () => { if (event) void edit(event); } },
       { id: 'show-as', label: 'Show As', icon: 'calendar_clock', disabled: !event, menu: () => event ? (Object.keys(SHOW_AS) as (keyof typeof SHOW_AS)[]).map(k => ({ label: SHOW_AS[k], checked: event.showAs === k, run: () => void change(event, { ...event, showAs: k }) })) : [] },
       { id: 'categorize', label: 'Categorize', icon: 'tag', disabled: !event, menu: () => event ? categoryMenu(event, categories) : [] },
       { id: 'delete', label: 'Delete', icon: 'delete', tone: 'red', disabled: !event, run: () => { if (event) void remove(event); } },
@@ -120,6 +125,7 @@ export function useCalendarRibbon(): RibbonTab[] {
     views,
     { label: 'Layout', items: [
       { id: 'pane', label: 'Calendar Pane', icon: 'panel_left', size: 'large', active: settings.folderPaneOpen, run: () => void saveSettings({ folderPaneOpen: !app().settings.folderPaneOpen }) },
+      { id: 'reminders', label: 'Reminders', icon: 'alert', tip: 'Show what is due now', run: () => void attempt(call('host.showReminders')) },
       { id: 'week-start', label: 'First Day of Week', icon: 'calendar_week_start', menu: () => (['Sunday', 'Monday'] as const).map((label, i) => ({ label, checked: settings.weekStart === i, run: () => void saveSettings({ weekStart: i as 0 | 1 }) })) },
       { id: 'work-start', label: 'Work Starts', icon: 'clock', menu: () => [6, 7, 8, 9, 10, 11].map(h => ({ label: hour(h), checked: settings.workStart === h, run: () => void saveSettings({ workStart: h }) })) },
       { id: 'work-end', label: 'Work Ends', icon: 'clock', menu: () => [15, 16, 17, 18, 19, 20].map(h => ({ label: hour(h), checked: settings.workEnd === h, run: () => void saveSettings({ workEnd: h }) })) },

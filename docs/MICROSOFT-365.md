@@ -96,6 +96,7 @@ If Lookout says it can't reach Microsoft, a firewall or proxy may be in the way.
 - **Speed.** Microsoft allows each app 10,000 requests per mailbox every 10 minutes, and four at a time. Lookout lists the newest mail first. Message contents follow in the background, one request each, so a very large mailbox takes hours to download in full. You can use it meanwhile.
 - **Deleting for good.** Emptying Deleted Items uses Microsoft's *permanent delete*, so **Recover Deleted Items** in Outlook won't list those messages. Government and China clouds don't have it, so there the ordinary kind is used.
 - **What's included.** Your own mailbox, your main calendar from 6 months ago to 18 months ahead, contacts, and To Do lists. Not yet: shared mailboxes, other calendars, online archives and public folders.
+- **Repeating events.** Daily, weekly, monthly and yearly events can be made and changed, one date at a time or all together. Microsoft allows one date to be moved only as far as the dates before and after it. Reminders you dismiss in Lookout aren't dismissed in Outlook.
 - **National clouds.** Lookout uses the worldwide service. US Government and China organisations have separate addresses, which aren't supported yet.
 
 ## What to check first
@@ -110,3 +111,4 @@ These depend on behaviour Microsoft doesn't fully document, so try them with a t
 6. Copy a message into the mailbox from another account. It should not look like a draft.
 7. Make an all-day event, and check it's on the right day in both.
 8. Accept a meeting invitation, and check that the organiser hears about it.
+9. Make an event that repeats every week, move one date, and delete the later ones with **This and all following**. Check both in Outlook, also for a week after the clocks change.

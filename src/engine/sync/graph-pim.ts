@@ -3,9 +3,11 @@ import { htmlToText, esc } from '../mime.ts';
 import { MailError, type Context } from '../provider.ts';
 import type { Row } from '../store/db.ts';
 import type { Op } from '../store/mailstore.ts';
+import { dayOf as dayIn } from '../repeat.ts';
 import { Pim, type RemoteContact, type RemoteEvent, type RemoteTask } from '../store/pim.ts';
 import { GraphError, type GraphHttp } from './graph-http.ts';
 import { importanceName } from './graph-mime.ts';
+import { dayMeant, onClock, recurrenceOf, ruleFrom, zoneOf } from './graph-repeat.ts';
 
 const DAY = 86_400_000, PAGE = 'odata.maxpagesize=100';
 const UTC = 'outlook.timezone="UTC"', TEXT = 'outlook.body-content-type="text"', EVENT = `${UTC}, ${TEXT}`;
@@ -31,6 +33,7 @@ const dateOf = (t: number) => { const d = new Date(t); return `${d.getFullYear()
 const textOf = (b: any) => !b?.content ? '' : /html/i.test(b.contentType) ? htmlToText(b.content) : String(b.content).replace(/\r\n/g, '\n').trim();
 const SHOW: Record<string, T.CalendarEvent['showAs']> = { free: 'free', tentative: 'tentative', busy: 'busy', oof: 'oof', workingElsewhere: 'elsewhere' };
 const SAID: Record<string, T.Attendee['response']> = { accepted: 'accepted', tentativelyAccepted: 'tentative', declined: 'declined', organizer: 'organizer' };
+const ANSWERS: Record<string, T.Answer> = { accepted: 'accepted', tentativelyAccepted: 'tentative', declined: 'declined' };
 const KIND: Record<string, RemoteEvent['kind']> = { singleInstance: 'single', occurrence: 'occurrence', exception: 'exception', seriesMaster: 'master' };
 
 export function toEvent(e: any): RemoteEvent {
@@ -39,6 +42,7 @@ export function toEvent(e: any): RemoteEvent {
     remoteId: e.id, uid: e.iCalUId ?? null, masterId: e.seriesMasterId ?? null, kind: KIND[e.type] ?? 'single', subject: 'subject' in e ? e.subject ?? '' : null, location: e.location?.displayName ?? '',
     notes: textOf(e.body) || (e.bodyPreview ?? ''), start: e.isAllDay ? dayOf(e.start) : moment(e.start), end: e.isAllDay ? dayOf(e.end) : moment(e.end), allDay: e.isAllDay === true, showAs: SHOW[e.showAs] ?? 'busy',
     category: e.categories?.[0] ?? '', reminderMinutes: e.isReminderOn ? e.reminderMinutesBeforeStart ?? 15 : null, attendees, organizer: e.organizer?.emailAddress?.address || e.organizer?.emailAddress?.name || '', isMeeting: attendees.length > 0 || e.isOrganizer === false,
+    response: e.isOrganizer === false ? ANSWERS[e.responseStatus?.response] ?? 'none' : null, cancelled: e.isCancelled === true, rule: e.recurrence ? ruleFrom(e.recurrence) : null, zone: zoneOf(e), day: e.type === 'occurrence' || e.type === 'exception' ? dayMeant(e) : null,
   };
 }
 const addressOf = (a: any) => a ? [a.street, [a.city, a.state, a.postalCode].filter(Boolean).join(' '), a.countryOrRegion].filter(Boolean).join('\n') : '';
@@ -98,11 +102,11 @@ export class GraphPim {
       try { this.write('calendar', { ...at, link: await this.round(at.link, `${EVENT}, ${PAGE}`, page) }); return; }
       catch (e) { if (!lostPlace(e)) throw e; }
     }
-    const now = new Date(), seen = new Set<string>(), iso = (months: number) => enc(new Date(now.getFullYear(), now.getMonth() + months, now.getDate()).toISOString());
-    const link = await this.round(`/me/calendarView/delta?startDateTime=${iso(-6)}&endDateTime=${iso(18)}`, `${EVENT}, ${PAGE}`, page, seen);
+    const now = Date.now(), seen = new Set<string>(), [from, to] = this.window(now).map(t => enc(new Date(t).toISOString()));
+    const link = await this.round(`/me/calendarView/delta?startDateTime=${from}&endDateTime=${to}`, `${EVENT}, ${PAGE}`, page, seen);
     for (const canonical of this.series.values()) seen.add(canonical);
     this.pim.keepOnly('event', this.id, seen);
-    this.write('calendar', { link, made: Date.now() });
+    this.write('calendar', { link, made: now });
   }
   /** Bare occurrences need their series, which the calendar view may not include, or may know by another id. */
   private async knowSeries(events: RemoteEvent[]) {
@@ -113,6 +117,12 @@ export class GraphPim {
       if (known) { this.series.set(e.masterId, known); e.masterId = known; continue; }
       try { const m = toEvent(await this.http.get(`/me/events/${enc(e.masterId)}`, { prefer: EVENT })); this.pim.putEvents(this.id, [{ ...m, kind: 'master' }]); this.series.set(e.masterId, m.remoteId); e.masterId = m.remoteId; }
       catch (x) { if (!missing(x)) throw x; }
+    }
+    // Only the series says whether they are whole days.
+    const days = new Map<string, boolean>(events.filter(e => e.kind === 'master').map(e => [e.remoteId, e.allDay])), start = (t: number) => dayOf({ dateTime: new Date(t).toISOString() });
+    for (const e of events) if (e.masterId && e.subject === null) {
+      if (!days.has(e.masterId)) days.set(e.masterId, !!db.get<Row>('SELECT all_day d FROM events WHERE account_id=? AND remote_id=?', this.id, e.masterId)?.d);
+      if (days.get(e.masterId)) { e.start = start(e.start); e.end = start(e.end); }
     }
   }
   /** Removed can mean deleted, or merely changed outside our window. For a series that difference matters. */
@@ -175,41 +185,65 @@ export class GraphPim {
     try { await this.perform(op); }
     catch (e) {
       // It won't be sent, so read everything again and show what the server has.
+      if (e instanceof MailError && e.kind === 'rejected' && op.kind === 'event-save') this.pim.giveUp(op.payload.id);
       if (e instanceof MailError && e.kind === 'rejected') this.write(op.kind.startsWith('event') ? 'calendar' : op.kind.startsWith('contact') ? 'contacts' : 'tasks', null);
       throw e;
     }
   }
   private async perform(op: Op) {
     const kind = op.kind.split('-')[0] as 'event' | 'contact' | 'task', p = op.payload;
-    if (op.kind === 'event-respond') return this.respond(p);
+    if (op.kind === 'event-respond') return this.respond(op);
     if (op.kind.endsWith('-delete')) {
-      if (!op.remoteKey) return;
-      const url = kind === 'event' ? `/me/events/${enc(op.remoteKey)}` : kind === 'contact' ? `/me/contacts/${enc(op.remoteKey)}` : `/me/todo/lists/${enc(p.listId)}/tasks/${enc(op.remoteKey)}`;
+      const key = op.remoteKey ?? (p.series ? this.ctx.store.db.get<Row>('SELECT remote_key k FROM ops WHERE id=?', op.id)?.k ?? await this.date(p.series, p.day) : null);
+      if (!key) return;
+      const url = kind === 'event' ? `/me/events/${enc(key)}` : kind === 'contact' ? `/me/contacts/${enc(key)}` : `/me/todo/lists/${enc(p.listId)}/tasks/${enc(key)}`;
       try { await this.http.call('DELETE', url); } catch (e) { if (!missing(e)) throw e; }
       return;
     }
     if (!op.kind.endsWith('-save')) throw new GraphError('rejected', 'That change can\'t be sent to Microsoft 365.');
-    const r = this.pim.row(kind, p.id), remote = r && (r.remote_id as string | null);
+    const r = this.pim.row(kind, p.id); let remote = r && (r.remote_id as string | null);
     if (!r) return; // deleted here since
+    if (!remote && p.series) { // one date of a series the server didn't have yet
+      remote = await this.date(p.series, p.day);
+      if (!remote || !this.pim.link('event', r.id, remote)) { this.pim.giveUp(r.id); return; }
+    }
     const fields: string[] | null = remote ? p.fields ?? Object.keys(r) : null, has = (...f: string[]) => !fields || f.some(x => fields.includes(x));
     if (kind === 'event') return this.saveEvent(op, r, remote, has);
     if (kind === 'contact') return this.saveContact(op, r, remote, has);
     return this.saveTask(op, r, remote, has);
   }
+  /** What the server calls the date of a series that falls on a day. */
+  private async date(series: number, day: number): Promise<string | null> {
+    const m = this.pim.row('event', series); if (!m?.remote_id) return null;
+    const near = (await this.dates(m.remote_id, (day - 2) * DAY, (day + 3) * DAY)).find(d => (d.day ?? dayIn(m, d.start)) === day); return near?.remoteId ?? null;
+  }
+  private async dates(id: string, from: number, to: number): Promise<RemoteEvent[]> {
+    const iso = (t: number) => enc(new Date(t).toISOString()), all = await this.http.all(`/me/events/${enc(id)}/instances?startDateTime=${iso(from)}&endDateTime=${iso(to)}&$top=100`, EVENT);
+    return all.map(toEvent).map(e => e.kind === 'occurrence' ? { ...e, subject: null } : e);
+  }
+  private window(made: number) { const d = new Date(made), months = (n: number) => new Date(d.getFullYear(), d.getMonth() + n, d.getDate()).getTime(); return [months(-6), months(18)] as const; }
   private async saveEvent(op: Op, r: Row, remote: string | null, has: (...f: string[]) => boolean) {
-    const zone = r.all_day ? await this.mailboxZone() : 'UTC', when = (t: number) => ({ dateTime: r.all_day ? dateOf(t) : new Date(t).toISOString().slice(0, 19), timeZone: zone });
+    const series = r.kind === 'master', times = has('start', 'end', 'all_day', 'rule'), whole = has('start', 'end', 'all_day');
+    const zone = r.all_day ? await this.mailboxZone() : 'UTC', when = (t: number) => r.all_day ? { dateTime: dateOf(t), timeZone: zone } : series ? onClock(r, t) : { dateTime: new Date(t).toISOString().slice(0, 19), timeZone: zone };
     const url = `/me/events/${enc(remote ?? '')}`, attendees = JSON.parse(r.attendees) as T.Attendee[];
     const now = remote && has('attendees', 'notes') ? await this.http.get(`${url}?$select=attendees,body,isOnlineMeeting`) : null;
     const body = {
       ...(has('subject') ? { subject: r.subject ?? '' } : {}), ...(has('location') ? { location: { displayName: r.location } } : {}),
       ...(has('notes') && (remote || r.notes) ? { body: this.notes(r.notes, now) } : {}),
-      ...(has('start', 'end', 'all_day') ? { start: when(r.start), end: when(r.all_day ? Math.max(r.end, new Date(r.start).setDate(new Date(r.start).getDate() + 1)) : r.end), isAllDay: !!r.all_day } : {}),
+      ...(series && times ? { recurrence: recurrenceOf(r) ?? recurrenceOf(r, (await this.http.get(`${url}?$select=recurrence`)).recurrence) } : r.kind === 'single' && remote && op.payload.fields?.includes('rule') ? { recurrence: null } : {}),
+      ...(whole ? { start: when(r.start), end: when(r.all_day ? Math.max(r.end, new Date(r.start).setDate(new Date(r.start).getDate() + 1)) : r.end), isAllDay: !!r.all_day } : {}),
       ...(has('show_as') ? { showAs: Object.entries(SHOW).find(s => s[1] === r.show_as)?.[0] ?? 'busy' } : {}), ...(has('category') ? { categories: r.category ? [r.category] : [] } : {}),
       ...(has('reminder') ? { isReminderOn: r.reminder !== null, ...(r.reminder !== null ? { reminderMinutesBeforeStart: r.reminder } : {}) } : {}),
       // Keep who is optional and which are rooms: Lookout doesn't show that, but Outlook does.
       ...(has('attendees') && (remote || attendees.length) ? { attendees: attendees.map(a => ({ type: now?.attendees?.find((x: any) => x.emailAddress?.address?.toLowerCase() === a.address.toLowerCase())?.type ?? 'required', emailAddress: { address: a.address, name: a.name || a.address } })) } : {}),
     };
-    if (remote) { this.pim.putEvents(this.id, [toEvent(await this.http.call('PATCH', url, { body, prefer: EVENT }).then(x => x.body))], op.id); return; }
+    /** The server works out the dates of a series, so ask it for them. */
+    const listed = async (e: any) => {
+      if (!series || !times) return this.pim.putEvents(this.id, [toEvent(e)], op.id);
+      const [from, to] = this.window(this.read<{ made: number } | null>('calendar', null)?.made ?? Date.now());
+      this.pim.putSeries(this.id, r.id, toEvent(e), await this.dates(e.id, from, to), from, to, op.id);
+    };
+    if (remote) return listed((await this.http.call('PATCH', url, { body, prefer: EVENT })).body);
     // The server recognises this id if the same request arrives twice.
     const transactionId = `lookout-${this.id}-${op.id}`;
     const made = await this.http.post('/me/events', { ...body, transactionId }, { prefer: EVENT }).catch(async e => {
@@ -220,7 +254,7 @@ export class GraphPim {
       return same;
     });
     if (!this.pim.link('event', r.id, made.id)) { await this.http.call('DELETE', `/me/events/${enc(made.id)}`); return; }
-    this.pim.putEvents(this.id, [toEvent(made)], op.id);
+    await listed(made);
   }
   /** The joining details of an online meeting live in its notes. Losing them would break the meeting. */
   private notes(text: string, now: any) {
@@ -228,17 +262,16 @@ export class GraphPim {
     const html = String(now.body.content), cut = /_{20,}/, at = cut.exec(html), mine = text.split(cut)[0]!.trim();
     return { contentType: 'html', content: `<p>${esc(mine).replace(/\n/g, '<br>')}</p>${at ? html.slice(html.lastIndexOf('<', at.index)) : html}` };
   }
-  private async respond(p: Row) {
-    let id = this.ctx.store.db.get<Row>("SELECT remote_id r FROM events WHERE account_id=? AND uid=? AND kind<>'occurrence' AND remote_id IS NOT NULL", this.id, p.uid)?.r as string | undefined;
-    id ??= (await this.http.get(`/me/events?$filter=iCalUId%20eq%20${enc(`'${String(p.uid).replace(/'/g, "''")}'`)}&$select=id`)).value[0]?.id;
-    if (!id && p.messageId) {
-      const rid = this.ctx.store.message(p.messageId)?.remoteId;
-      if (rid) id = (await this.http.get(`/me/messages/${enc(rid)}?$expand=microsoft.graph.eventMessage/event($select=id)&$select=id`).catch(e => { if (e instanceof MailError && ['rejected', 'gone'].includes(e.kind)) return null; throw e; }))?.event?.id;
-    }
+  private async respond(op: Op) {
+    const p = op.payload, { store } = this.ctx, rid = p.messageId ? store.message(p.messageId)?.remoteId : null; let id = op.remoteKey as string | null | undefined;
+    // One date of a series has the id of the whole of it, so only its message says which one is meant.
+    if (!id && !p.one) id = store.db.get<Row>("SELECT remote_id r FROM events WHERE account_id=? AND uid=? AND kind<>'occurrence' AND remote_id IS NOT NULL", this.id, p.uid)?.r
+      ?? (await this.http.get(`/me/events?$filter=iCalUId%20eq%20${enc(`'${String(p.uid).replace(/'/g, "''")}'`)}&$select=id`)).value[0]?.id;
+    if (!id && rid) id = (await this.http.get(`/me/messages/${enc(rid)}?$expand=microsoft.graph.eventMessage/event($select=id)&$select=id`).catch(e => { if (e instanceof MailError && ['rejected', 'gone'].includes(e.kind)) return null; throw e; }))?.event?.id;
     if (!id) throw new GraphError('gone', 'That meeting is no longer in your calendar.');
     const how = { accepted: 'accept', tentative: 'tentativelyAccept', declined: 'decline' }[p.response as 'accepted'];
     await this.http.post(`/me/events/${enc(id)}/${how}`, { sendResponse: true });
-    try { this.pim.putEvents(this.id, [toEvent(await this.http.get(`/me/events/${enc(id)}`, { prefer: EVENT }))]); } catch (e) { if (!missing(e)) throw e; this.pim.drop('event', this.id, [id]); }
+    try { this.pim.putEvents(this.id, [toEvent(await this.http.get(`/me/events/${enc(id)}`, { prefer: EVENT }))], op.id); } catch (e) { if (!missing(e)) throw e; this.pim.drop('event', this.id, [id], op.id); }
   }
   /** Look for something we may already have made in an interrupted try, by the mark we put on it. */
   private async made(op: Op, at: string): Promise<any | null> {

@@ -15,7 +15,7 @@ export function AskHost() {
   useEffect(() => { show = setQ; return () => { show = null; }; }, []);
   if (!q) return null;
   const done = (id: string | null) => { setQ(null); q.answer(id); };
-  return <Dialog title={q.title} width={440} className="ask" onClose={() => done(null)} footer={q.buttons.map(b => <Button key={b.id} primary={b.primary} danger={b.danger} autoFocus={b.primary} onClick={() => done(b.id)}>{b.label}</Button>)}>
+  return <Dialog title={q.title} width={q.buttons.length > 2 ? 540 : 440} className="ask" onClose={() => done(null)} footer={q.buttons.map(b => <Button key={b.id} primary={b.primary} danger={b.danger} autoFocus={b.primary} onClick={() => done(b.id)}>{b.label}</Button>)}>
     <p className="ask-text">{q.text}</p>
   </Dialog>;
 }

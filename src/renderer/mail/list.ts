@@ -270,6 +270,5 @@ export function useMailList() { useSyncExternalStore(list.subscribe, list.snapsh
 on('messages', e => list.changed(e.folderIds));
 on('new-mail', () => list.release());
 on('engine', e => { if (e.state === 'ready') list.changed(); });
-on('show-message', e => { void list.showMessage(e.id); });
 export const setQuery = (patch: Partial<MessageQuery>) => set(s => ({ query: { ...s.query, ...patch } }));
 export const openFolder = (folder: MessageQuery['folder']) => set(s => ({ module: 'mail', query: { ...s.query, folder, filter: 'all', search: undefined, scope: undefined } }));

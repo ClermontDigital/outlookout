@@ -31,6 +31,7 @@ export const minuteOf = (t: number) => { const d = new Date(t); return d.getHour
 const dayNumber = (t: number) => { const d = new Date(t); return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / DAY; };
 export const daysBetween = (a: number, b: number) => dayNumber(b) - dayNumber(a);
 export const sameDay = (a: number, b: number) => dayNumber(a) === dayNumber(b);
+export const sameYear = (a: number, b: number) => new Date(a).getFullYear() === new Date(b).getFullYear();
 export const isWeekend = (t: number) => new Date(t).getDay() % 6 === 0;
 export const daysFrom = (first: number, n: number) => Array.from({ length: n }, (_, i) => addDays(startOfDay(first), i));
 /** ISO week number when weeks start on Monday; otherwise the week that contains 1 January is week 1. */

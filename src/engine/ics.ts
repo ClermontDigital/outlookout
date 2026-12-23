@@ -1,5 +1,5 @@
 import type { Address, Attendee, CalendarEvent, InviteInfo } from '../shared/types.ts';
-import { LOCAL, UTC, zone, zoneFromCities, zoneName, type Zone } from './timezones.ts';
+import { LOCAL, nameFor, UTC, zone, zoneFromCities, zoneName, type Zone } from './timezones.ts';
 
 // Times are handled as "wall" readings (the clock on the wall, written as if it were UTC) until the last moment,
 // so a weekly 9 am meeting stays at 9 am when daylight saving starts.
@@ -61,6 +61,9 @@ export function parseRule(value: string): Rule | null {
     byDay: p.BYDAY?.split(',').flatMap(d => { const m = /^([+-]?\d+)?(SU|MO|TU|WE|TH|FR|SA)$/.exec(d.trim()); return m ? [{ n: Number(m[1] ?? 0), day: DAYS.indexOf(m[2]!) }] : []; }),
   };
 }
+/** A rule as iCalendar writes it. An end that is a wall reading becomes a date. */
+export const writeRule = (r: Rule) => [`FREQ=${r.freq}`, `INTERVAL=${r.interval}`, r.byDay && `BYDAY=${r.byDay.map(d => `${d.n || ''}${DAYS[d.day]}`).join(',')}`, r.byMonthDay && `BYMONTHDAY=${r.byMonthDay.join(',')}`, r.byMonth && `BYMONTH=${r.byMonth.join(',')}`, r.bySetPos && `BYSETPOS=${r.bySetPos.join(',')}`, `WKST=${DAYS[r.weekStart]}`,
+  r.until && `UNTIL=${r.until.wall ? new Date(r.until.at).toISOString().slice(0, 10).replace(/-/g, '') : new Date(r.until.at).toISOString().replace(/[-:]|\.\d+/g, '')}`, r.count && `COUNT=${r.count}`].filter(Boolean).join(';');
 const ymd = (day: number) => { const d = new Date(day * DAY); return [d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()] as const; };
 const dayOf = (y: number, m: number, d: number) => Date.UTC(y, m, d) / DAY;
 const weekday = (day: number) => ((day + 4) % 7 + 7) % 7;
@@ -162,19 +165,25 @@ export interface Repeating {
 export interface IcsEvent extends Repeating {
   uid: string; subject: string; location: string; notes: string; start: number; end: number; allDay: boolean;
   organizer: Address | null; attendees: Attendee[]; showAs: CalendarEvent['showAs']; category: string; reminderMinutes: number | null;
-  cancelled: boolean; recurring: boolean; sequence: number;
+  cancelled: boolean; recurring: boolean;
+  /** Which edition of the meeting this is: the higher number, or the later time with the same number, is newer. */
+  sequence: number; stamp: number;
+  /** The rule as written, if it's one we work out. */
+  ruleText: string | null;
+  /** The name of its time zone, or null if that is of its own making. */
+  clock: () => string | null;
   /** Set when this replaces one date of a series: that date's original start. */
   replaces: number | null;
 }
 const moment = (e: Repeating, wall: number) => ({ start: e.zone(wall), end: e.exact ? e.zone(wall) + e.length : e.zone(wall + e.length) });
 
-/** Every time an event happens between two moments, in order, at most `limit` of them. */
-export function expand(event: Repeating, from: number, to: number, limit = 1000): { start: number; end: number }[] {
-  const out: { start: number; end: number }[] = [], seen = new Set<number>(), { rule, skip, skipDays } = event;
+/** Every time an event happens between two moments, in order, at most `limit` of them. day is the date on its own clock. */
+export function expand(event: Repeating, from: number, to: number, limit = 1000): { start: number; end: number; day: number }[] {
+  const out: { start: number; end: number; day: number }[] = [], seen = new Set<number>(), { rule, skip, skipDays } = event;
   const add = (wall: number) => {
     const m = moment(event, wall);
     if (m.start >= to || (rule?.until && (rule.until.wall ? wall : m.start) > rule.until.at)) return false;
-    if ((m.end > from || m.start >= from) && !seen.has(m.start) && !skip?.has(m.start) && !skipDays?.has(Math.floor(wall / DAY))) { seen.add(m.start); out.push(m); }
+    if ((m.end > from || m.start >= from) && !seen.has(m.start) && !skip?.has(m.start) && !skipDays?.has(Math.floor(wall / DAY))) { seen.add(m.start); out.push({ ...m, day: Math.floor(wall / DAY) }); }
     return out.length < limit;
   };
   if (rule) { for (const wall of repeats(rule, event.wall, from - event.length - 2 * DAY)) if (!add(wall)) break; }
@@ -206,7 +215,7 @@ export function readEvents(ics: string): { method: string; events: IcsEvent[] } 
       attendees: e.props.filter(p => p.name === 'ATTENDEE' && !/^(ROOM|RESOURCE)$/i.test(p.params.CUTYPE ?? '')).map(p => ({ name: p.params.CN ?? '', address: address(p), response: ({ ACCEPTED: 'accepted', TENTATIVE: 'tentative', DECLINED: 'declined' } as Record<string, Attendee['response']>)[(p.params.PARTSTAT ?? '').toUpperCase()] ?? 'none' })),
       showAs: ({ FREE: 'free', TENTATIVE: 'tentative', OOF: 'oof', WORKINGELSEWHERE: 'elsewhere', BUSY: 'busy' } as Record<string, CalendarEvent['showAs']>)[busy] ?? (/^TRANSPARENT$/i.test(text(e, 'TRANSP')) ? 'free' : /^TENTATIVE$/i.test(text(e, 'STATUS')) ? 'tentative' : 'busy'),
       category: text(e, 'CATEGORIES').split(',')[0]!.trim(), reminderMinutes: trigger && !stamp(trigger.value) ? Math.max(0, Math.round(-duration(trigger.value) / 60_000)) : null,
-      cancelled: /^CANCELLED$/i.test(text(e, 'STATUS')), recurring: Boolean(rule || extra.length), sequence: parseInt(text(e, 'SEQUENCE')) || 0, replaces: replaces ? replaces.zone(replaces.wall) : null,
+      cancelled: /^CANCELLED$/i.test(text(e, 'STATUS')), recurring: Boolean(rule || extra.length), sequence: parseInt(text(e, 'SEQUENCE')) || 0, stamp: stamp(get(e, 'DTSTAMP')?.value ?? '')?.wall ?? 0, ruleText: repeating.rule && rule ? rule.value.trim().toUpperCase() : null, clock: () => nameFor(start.zone), replaces: replaces ? replaces.zone(replaces.wall) : null,
     }];
   });
   return { method: (get(cal, 'METHOD')?.value ?? '').trim().toUpperCase(), events };

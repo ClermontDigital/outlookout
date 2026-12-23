@@ -5,17 +5,18 @@ import { get, openDialog, saveSettings, set, useStore, type Module } from '../li
 import * as act from './actions.ts';
 import { count } from './format.ts';
 import { useMailList } from './list.ts';
+import { CalendarSearch } from '../calendar/SearchBox.tsx';
 import { SearchBox } from './SearchBox.tsx';
 
 /** Drag area with room for the system's own window buttons: left on a Mac, right on Windows. */
 export const TitleBar = ({ children, className = '' }: { children: ReactNode; className?: string }) => <header className={`mw-title-bar ${isMac ? 'mw-mac' : isWindows ? 'mw-win' : ''} ${className}`}>{children}</header>;
 
 export function MainTitle() {
-  const busy = useStore(s => s.accounts.some(a => a.status.state === 'syncing'));
+  const busy = useStore(s => s.accounts.some(a => a.status.state === 'syncing')), module = useStore(s => s.module);
   return <TitleBar>
     <div className="mw-title-left"><button type="button" className={`icon-btn${busy ? ' mw-busy' : ''}`} aria-label="Send/Receive All Folders" title="Send/Receive All Folders (F9)" onClick={act.sync}><Icon name="arrow_sync" size={18} /></button>
       <button type="button" className="icon-btn" aria-label="Undo" title={`Undo (${shortcut('Ctrl+Z')})`} onClick={() => void act.undo()}><Icon name="arrow_undo" size={18} /></button></div>
-    <SearchBox />
+    {module === 'calendar' ? <CalendarSearch /> : <SearchBox />}
     <div className="mw-title-right"><button type="button" className="icon-btn" aria-label="Settings" title={`Settings (${shortcut('Ctrl+,')})`} onClick={() => openDialog('options')}><Icon name="settings" size={18} /></button></div>
   </TitleBar>;
 }

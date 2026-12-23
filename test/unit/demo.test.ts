@@ -6,6 +6,7 @@ import { after, test } from 'node:test';
 import { seedBulk, seedDemo } from '../../src/engine/demo.ts';
 import { parseMail, summarize } from '../../src/engine/mime.ts';
 import { MailStore } from '../../src/engine/store/mailstore.ts';
+import { Pim } from '../../src/engine/store/pim.ts';
 
 const dirs: string[] = [];
 const open = () => { const d = mkdtempSync(path.join(tmpdir(), 'lookout-demo-')); dirs.push(d); return new MailStore(d); };
@@ -25,7 +26,7 @@ test('the sample mailbox is full, tidy and never in the future', async () => {
     assert.ok(s.db.get('SELECT COUNT(*) n FROM messages WHERE received>=?', new Date(now).setHours(0, 0, 0, 0))!.n >= 10);
     const top = s.page({ folder: s.role(work!.id, 'inbox').id, filter: 'all', sort: 'date', desc: true }, 0, 3);
     assert.match(top[0]!.subject, /which side of the creek/);
-    assert.ok(s.db.get('SELECT COUNT(*) n FROM events WHERE start>?', now)!.n > 15);
+    assert.ok(new Pim(s).events(now, now + 30 * 864e5).length > 15);
     assert.ok(s.db.get('SELECT COUNT(*) n FROM contacts')!.n >= 25);
     s.close();
   }
