@@ -2,7 +2,7 @@
 import { readdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 const ALLOWED = /^(MIT|MIT-0|ISC|0BSD|BSD-[23]-Clause|Apache-2\.0|OFL-1\.1|BlueOak-1\.0\.0|CC0-1\.0|Unlicense|Python-2\.0)$/;
-const SHIPPED = ['react', 'react-dom', 'imapflow', 'mailparser', 'nodemailer', 'dompurify', '@fluentui/svg-icons', '@fontsource/poppins', '@fontsource/albert-sans', 'electron'];
+const SHIPPED = ['react', 'react-dom', 'imapflow', 'mailparser', 'nodemailer', 'dompurify', '@fluentui/svg-icons', '@fontsource/poppins', '@fontsource/albert-sans', '@sigstore/bundle', '@sigstore/protobuf-specs', '@sigstore/tuf', '@sigstore/verify', 'tuf-js', 'electron'];
 const seen = new Map();
 function find(name, from) { for (let d = from; ; d = path.dirname(d)) { const p = path.join(d, 'node_modules', name); if (existsSync(path.join(p, 'package.json'))) return p; if (d === path.dirname(d)) return null; } }
 function visit(name, from) {

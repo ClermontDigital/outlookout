@@ -95,7 +95,7 @@ npm start       # your own mail
 - Encrypted or signed mail (S/MIME)
 - On-premises Exchange (IMAP works if your server offers it)
 - Calendar and contacts for accounts that aren't Microsoft 365 stay on this computer, and meetings in them can't invite people
-- Automatic updates, and signed installers
+- Signed installers
 
 ## Contributing
 

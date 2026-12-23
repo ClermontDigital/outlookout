@@ -2,13 +2,16 @@
 import { build as esbuild, context } from 'esbuild';
 import { build as vite } from 'vite';
 import react from '@vitejs/plugin-react';
-import { rm, cp } from 'node:fs/promises';
+import { rm, cp, readFile } from 'node:fs/promises';
 import path from 'node:path';
 
 const watch = process.argv.includes('--watch');
 const dev = watch || process.argv.includes('--dev');
 // OUTLOOKOUT_OUT lets several builds exist side by side (tests, parallel work).
 const out = path.resolve(process.env.OUTLOOKOUT_OUT ?? 'dist');
+/** For scripts/try-update.ts: a copy that looks for updates somewhere else and believes other keys. Never set for anything people get. */
+const test = process.env.OUTLOOKOUT_UPDATE_TEST ? await readFile(process.env.OUTLOOKOUT_UPDATE_TEST, 'utf8') : '';
+if (test) console.warn('This copy takes its updates from a test server. Never give it to anyone.');
 const only = process.argv.find(a => a.startsWith('--only='))?.slice(7);
 
 const node = {
@@ -17,6 +20,7 @@ const node = {
   define: {
     'process.env.OUTLOOKOUT_MS_CLIENT_ID': JSON.stringify(process.env.OUTLOOKOUT_MS_CLIENT_ID ?? ''),
     'process.env.OUTLOOKOUT_GOOGLE_CLIENT_ID': JSON.stringify(process.env.OUTLOOKOUT_GOOGLE_CLIENT_ID ?? ''),
+    'process.env.OUTLOOKOUT_UPDATE_TEST': JSON.stringify(test),
   },
 };
 const targets = [

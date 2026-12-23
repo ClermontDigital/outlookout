@@ -92,6 +92,26 @@ Messages are shown in a frame with its own address (`outlookout://mail/<id>`), n
 
 Paging with the space bar and finding words need to look inside that frame, which our own page can't do. The main process does it through the browser's debugging interface (`src/main/message-frame.ts`): it attaches for one call, runs a few lines of ours in a separate world the message can't reach, and gets numbers back, never text. The message itself still can't run anything.
 
+## Updates
+
+An update runs with everything a person can do on their computer, so most of this is about not being fooled (`src/main/update*.ts`).
+
+**What is believed.** The Build workflow writes a list with the version and each installer's size and SHA-256, and GitHub vouches for it through Sigstore. Both are in the release as `Outlookout-Update.json`. A copy believes the list only if the certificate was made out to `build.yml` on `main` in this repository, by its number as well as its name, and the proof is about exactly these bytes. It checks this itself, with Sigstore's keys built in. No key of ours exists that could leak or get lost.
+
+- **Sigstore's keys change** every now and then. Before something new is believed, today's are fetched from Sigstore's own repository on GitHub, each set vouched for by the one before. So a copy that wasn't used for years still finds its way, and a key that was taken back doesn't count. If nobody can be asked, the built-in ones have to do.
+- **Never an older one.** The newest version ever proved is remembered, and an answer with less is taken for an old one that somebody repeats.
+- **Only GitHub is asked**, over https, and redirects are followed only there. The session has no cookies and says nothing but "Outlookout".
+
+**When.** A few minutes after the start and then about once a day, at a different time for everybody. The download goes on where it was cut off. One that arrives damaged twice isn't fetched again. The installer is started when Outlookout has closed everything on being asked to quit, never while the computer shuts down: ended halfway, it would leave nothing that works. The file is checked again right before.
+
+**On Windows** it's the ordinary installer without questions. Ours differs from electron-builder's in one thing (`build/installer.nsh`): it keeps the old files until the new ones are unpacked. Somebody who opens Outlookout meanwhile gets the new version a moment later.
+
+**On a Mac** the new app is copied next to the old one while Outlookout is still open. Then it's checked, and started once out of sight with an empty folder (`--trial`), so a version that can't run on this computer never replaces one that can. When Outlookout has ended, the two change places in one step. The old one stays, hidden, until the new one has run for a minute.
+
+**If it can't be done**, for example because an administrator installed Outlookout, the bar says why and offers the download page. Somebody who goes back to an older version isn't updated again until there's one after the version they left.
+
+What this can't do: notice that a new version starts but doesn't work well. For that there's the next release, or the one before, installed by hand.
+
 ## Appearance and movement
 
 A **theme** is 28 colours (`src/shared/themes.ts`). A **skin** changes shape and layout, and responds to `data-skin` in the stylesheets. To add a theme, add an entry to `THEMES`, or make one in the app and export it.
@@ -100,6 +120,6 @@ A **theme** is 28 colours (`src/shared/themes.ts`). A **skin** changes shape and
 
 ## Renaming
 
-The name, the app's identity and the address of the instructions are in `src/shared/brand.ts`; the installers get theirs from `electron-builder.yml` and `package.json`. It is also used in texts, in the `outlookout://` addresses inside the app and in settings for building, always spelled as `Outlookout`, `outlookout` or `OUTLOOKOUT`, so one search and replace over the repository changes all of it.
+The name, the app's identity and the address of the instructions are in `src/shared/brand.ts`; the installers get theirs from `electron-builder.yml` and `package.json`. It is also used in texts, in the `outlookout://` addresses inside the app and in settings for building, always spelled as `Outlookout`, `outlookout` or `OUTLOOKOUT`, so one search and replace over the repository changes all of it. Installed copies look for updates under the old name, though: [Releasing](RELEASING.md#what-installed-copies-do-with-it) says what to do first.
 
 The data folder is named after the app. Once people have mail in it, a new name also has to move that folder.

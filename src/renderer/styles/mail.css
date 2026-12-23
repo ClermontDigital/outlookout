@@ -24,7 +24,8 @@
 .mw-search-hints { position: absolute; z-index: 900; inset: calc(100% + 4px) 0 auto; padding: 4px; max-height: 60vh; overflow: auto; background: var(--ribbon-bg); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: 0 8px 24px rgb(0 0 0 / .22); -webkit-app-region: no-drag; }
 .mw-search-hints > div { display: flex; align-items: center; gap: 10px; min-height: 30px; padding: 0 10px; border-radius: var(--radius); } .mw-search-hints > [aria-selected=true] { background: var(--hover); } .mw-search-hints span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .mw-search-hints small { margin-left: auto; color: var(--text3); font-size: 12px; white-space: nowrap; } .mw-search-hints svg { flex: none; color: var(--text2); }
 
-.mw-engine-banner { grid-area: banner; display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 14px; background: var(--info-bg); border-bottom: 1px solid var(--info-border); }
+.mw-banners { grid-area: banner; min-width: 0; }
+.mw-engine-banner, .mw-update-bar { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 14px; background: var(--info-bg); border-bottom: 1px solid var(--info-border); } .mw-update-bar > :is(svg, button) { flex: none; }
 
 /* ---- app bar ------------------------------------------------------------------------------------- */
 .mw-app-bar { grid-area: rail; display: flex; flex-direction: column; gap: 4px; width: 48px; padding: 8px 4px; background: var(--rail-bg); color: var(--rail-fg); }
