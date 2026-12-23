@@ -51,6 +51,13 @@ What this can't protect: mail that exists *only* on this computer and sits in th
 - **Copies share one stored item.** Its label lists each copy that no server could bring back under `also`, so a rebuild makes them again. A copy deleted after the last backup returns if that backup has to be used: that's better than the chance of losing real mail.
 - **Search** (`store/query.ts`) turns what was typed into a query, plus the words to mark and a note for anything it didn't understand. Dates are read in the order this computer uses. Searching a whole mailbox leaves out Junk Email and Deleted Items, and says how many more are in there.
 
+## Conversations
+
+- **Which messages belong together** is worked out as they are stored (`store/threads.ts`). Microsoft says so itself, and that settles it. Elsewhere a message joins the one it answers, by Message-ID, In-Reply-To and References, as long as the subject is about the same thing. `names` remembers ids that were only mentioned, so mail can arrive in any order. Senders choose those ids, so a conversation never holds more than 250 messages, and the next one starts another.
+- **Mail stored earlier** is gone through in the background, a moment at a time, from what is on disk. `threads` in `kv` says how far that has got.
+- **The database keeps the list.** `conversations` has one line for each conversation in a folder, and for each filter, with its newest message. Triggers in `schema.ts` keep it in the same transaction as the messages, as with the folder counts. So neither the size of the folder nor of the mailbox matters to opening it, and nothing can be out of step after a crash or a repair.
+- **The engine places every row** (`store/conversations.ts`). An open conversation has a row for each of its messages, counted and paged like any other, so the list in the window (`mail/list.ts`) has one way of dealing with rows. What someone selects is always the messages themselves: mail that joins a conversation later isn't deleted with it.
+
 ## Sync
 
 Every change is applied to the local store at once and queued in the `ops` table in the same transaction. Each account's loop sends queued changes in order, then fetches what's new, then waits. A message with changes still queued ignores what the server says about it, so nothing you did is undone by a slow connection.
