@@ -68,9 +68,24 @@ export interface EngineApi {
   'contacts.suggest': (prefix: string) => T.Address[];
 
   'events.range': (start: number, end: number) => T.CalendarEvent[];
-  'events.save': (e: T.EventInput) => T.CalendarEvent;
-  'events.delete': (id: number) => void;
-  'invites.respond': (messageId: number, response: 'accepted' | 'tentative' | 'declined') => Promise<void>;
+  'events.get': (id: number) => T.CalendarEvent | null;
+  /** The whole series an event belongs to. With following: from this date on, as a series of its own would be. */
+  'events.series': (id: number, following?: boolean) => T.EventSeries;
+  /** Words from the title, place, people or notes. A series is found once, by its next date. */
+  'events.search': (text: string) => T.CalendarEvent[];
+  /** Saving a series by its own id changes all of it. */
+  'events.save': (e: T.EventInput, part?: T.SeriesPart) => T.CalendarEvent;
+  'events.delete': (id: number, part?: T.SeriesPart) => void;
+  /** Puts back what was deleted last, if it was this. null if that's no longer possible. */
+  'events.restore': (id: number) => T.CalendarEvent | null;
+  /** Answer a meeting from the calendar. */
+  'events.respond': (id: number, response: T.Answer) => Promise<void>;
+  /** Resolves to false when this was already the answer, so nobody was written to again. */
+  'invites.respond': (messageId: number, response: T.Answer) => Promise<boolean>;
+
+  'reminders.list': () => T.Reminder[];
+  'reminders.snooze': (keys: string[], until: number) => void;
+  'reminders.dismiss': (keys: string[]) => void;
 
   'tasks.list': () => T.Task[];
   'tasks.save': (t: T.TaskInput) => T.Task;
@@ -103,6 +118,10 @@ export interface HostApi {
   'host.info': () => { platform: 'darwin' | 'win32' | 'linux'; version: string; dataDir: string; demo: boolean };
   'host.openCompose': (draftId: number) => void;
   'host.openMessage': (id: number) => void;
+  /** Shows a message, an event or a task where it is, in the main window. */
+  'host.showItem': (what: 'message' | 'event' | 'task', id: number) => void;
+  /** The window with everything that is due. */
+  'host.showReminders': () => void;
   /** Opens a new, reply or forward window in one step. */
   'host.compose': (input: { mode: T.ComposeMode; sourceId?: number; accountId?: string; mailto?: string; to?: T.Address[] }) => Promise<void>;
   /** Closes the window that asked. */

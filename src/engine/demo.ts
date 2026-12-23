@@ -5,6 +5,7 @@ import { buildMime, mailbox, mailboxes, mailDate, type FilePart } from './import
 import { saveBatch, type Incoming, type Meta } from './importers/save.ts';
 import { htmlToText } from './mime.ts';
 import type { MailStore } from './store/mailstore.ts';
+import { localZone } from './timezones.ts';
 
 const DAY = 86_400_000, MIN = 60_000;
 const tick = () => new Promise<void>(r => setImmediate(r));
@@ -242,17 +243,18 @@ export async function seedDemo(store: MailStore, now = Date.now()): Promise<void
     for (const [name, address, phone] of [['Juniper Finch', 'juniper@finchfamily.example', '0491 574 632'], ['Dev Marlowe', 'dev@marlowe-household.example', '0491 575 254'], ['Hillside Veterinary', 'reminders@hillsidevet.example', '(02) 5550 0109']] as const) store.db.run('INSERT INTO contacts(account_id,name,emails,phones) VALUES(?,?,?,?)', home, name, JSON.stringify([address]), JSON.stringify([{ label: 'Mobile', number: phone }]));
     for (const [subject, notes, due, done, high] of C.TASKS) store.db.run('INSERT INTO tasks(account_id,subject,notes,due,done,importance) VALUES(?,?,?,?,?,?)', work, subject, notes, due === null ? null : day(due), Number(done), high ? 2 : 1);
 
-    const event = (start: number, end: number, subject: string, o: { location?: string; allDay?: boolean; show?: string; category?: string; who?: C.Who[]; reminder?: number | null; series?: string; account?: string } = {}) => store.db.run('INSERT INTO events(account_id,uid,master_id,kind,subject,location,start,end,all_day,show_as,category,reminder,attendees,organizer,is_meeting,reminded) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-      o.account ?? work, `demo-${subject.toLowerCase().replace(/\W+/g, '-')}@harrowfinch.example`, o.series ?? null, o.series ? 'occurrence' : 'single', subject, o.location ?? '', start, end, Number(o.allDay ?? false), o.show ?? 'busy', o.category ?? '', o.reminder ?? null,
-      JSON.stringify(o.who?.map((w, i) => ({ ...addr(w), response: i % 4 === 3 ? 'tentative' : i % 5 === 4 ? 'none' : 'accepted' })) ?? []), P.me.address, Number(Boolean(o.who?.length)), Number(start < now));
+    const event = (start: number, end: number, subject: string, o: { location?: string; allDay?: boolean; show?: string; category?: string; who?: C.Who[]; reminder?: number | null; rule?: string; account?: string } = {}) => store.db.run('INSERT INTO events(account_id,uid,kind,here,rule,zone,subject,location,start,end,all_day,show_as,category,reminder,attendees,organizer,is_meeting,reminded) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      o.account ?? work, `demo-${subject.toLowerCase().replace(/\W+/g, '-')}@harrowfinch.example`, o.rule ? 'master' : 'single', Number(!!o.rule), o.rule ?? null, o.rule ? localZone() : null, subject, o.location ?? '', start, end, Number(o.allDay ?? false), o.show ?? 'busy', o.category ?? '', o.reminder ?? null,
+      JSON.stringify(o.who?.map((w, i) => ({ ...addr(w), response: i % 4 === 3 ? 'tentative' : i % 5 === 4 ? 'none' : 'accepted' })) ?? []), P.me.address, Number(Boolean(o.who?.length)), o.rule ? now : Number(start < now));
     // Working days only: an offset counts Mondays to Fridays from today.
     const workday = (n: number) => { let d = 0; for (let left = Math.abs(n); left; ) { d += Math.sign(n); if (new Date(day(d)).getDay() % 6) left--; } return d; };
     for (const [n, time, minutes, subject, location, show, category, who, reminder] of C.EVENTS) { const start = day(workday(n), time); event(start, start + minutes * MIN, subject, { location, show, category, who, reminder }); }
+    // The invitation among the mail is for this one, and hasn't been answered.
+    store.db.run("UPDATE events SET uid='bridge-set-out@harrowfinch.example', organizer=?, response='none', show_as='tentative' WHERE subject='Site meeting: Wattle Creek bridge set-out'", P.tobias.address);
     const monday = -((new Date(now).getDay() + 6) % 7);
-    for (let w = -4; w <= 8; w++) {
-      const start = day(monday + w * 7, '08:00'); event(start, start + 30 * MIN, 'Crew meeting', { location: 'Depot', who: ['priya', 'tobias', 'callum', 'wes'], reminder: 10, series: 'demo-crew-meeting', category: 'Blue category' });
-      const row = day(monday + w * 7 + 5, '06:15'); event(row, row + 90 * MIN, 'Rowing', { location: 'Boat shed', series: 'demo-rowing', account: home, show: 'free' });
-    }
+    const crew = day(monday - 28, '08:00'), row = day(monday - 23, '06:15');
+    event(crew, crew + 30 * MIN, 'Crew meeting', { location: 'Depot', who: ['priya', 'tobias', 'callum', 'wes'], reminder: 10, rule: 'FREQ=WEEKLY;BYDAY=MO', category: 'Blue category' });
+    event(row, row + 90 * MIN, 'Rowing', { location: 'Boat shed', rule: 'FREQ=WEEKLY;BYDAY=SA', account: home, show: 'free' });
     event(day(monday + 3), day(monday + 5), 'Callum on leave', { allDay: true, show: 'free' }); event(day(monday + 9), day(monday + 12), 'Corrigal Show week', { allDay: true, show: 'free', category: 'Purple category' }); event(day(monday - 5), day(monday - 4), 'Total station away for calibration', { allDay: true, show: 'free', category: 'Yellow category' });
   });
   store.onChange({ accounts: true, folders: true, calendar: true, contacts: true, tasks: true, messages: [...owner.keys()] });

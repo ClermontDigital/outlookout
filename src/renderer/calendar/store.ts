@@ -1,12 +1,18 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
-import type { Account, CalendarEvent, Category, EventInput } from '../../shared/types.ts';
+import type { Account, Answer, CalendarEvent, Category, EventInput } from '../../shared/types.ts';
 import { contrast, parse } from '../../shared/themes.ts';
-import { call } from '../lib/api.ts';
-import { attempt, get as app, toast, useStore } from '../lib/store.ts';
+import { ask } from '../dialogs/ask.tsx';
+import { call, on } from '../lib/api.ts';
+import { attempt, get as app, set as go, toast, useStore } from '../lib/store.ts';
 import { createRows, createStore } from '../lib/rows.ts';
+import { focusAfter } from '../lib/ui.tsx';
 import * as L from './layout.ts';
+import { repeatText } from './repeat.ts';
+import { search } from './search.ts';
 
-export interface Editor { event: CalendarEvent | null; draft: EventInput }
+/** What of a series is meant: one date, that one and all after it, or everything. */
+export type Part = 'one' | 'following' | 'all';
+export interface Editor { event: CalendarEvent | null; draft: EventInput; part: Part }
 interface CalendarState {
   view: L.CalendarView; date: number;
   /** The time or days picked in the grid; new events start here. */
@@ -31,18 +37,28 @@ export const cal = createStore<CalendarState>({
 });
 
 // ---- events -------------------------------------------------------------------------------------
-let range: [number, number] = [0, 0];
+let range: [number, number] = [0, 0], open = false, stale = false;
 export const events = createRows<CalendarEvent>(() => call('events.range', ...range));
-/** Load from one time to another. Does nothing when that is already loaded. */
-export function show(from: number, to: number) { if (from === range[0] && to === range[1] && events.get().loaded) return; range = [from, to]; void events.reload(); }
+/** What a search found, which can be from any time. */
+export const found = createRows<CalendarEvent>(async () => { const { text } = search.get(); return text.trim() ? call('events.search', text) : []; });
+/** Load from one time to another. Does nothing when that is already loaded and still right. */
+export function show(from: number, to: number) { if (from === range[0] && to === range[1] && events.get().loaded && !stale) return; range = [from, to]; stale = false; void events.reload(); }
+/** On screen, the calendar follows every change. Behind another module it only notes that there was one, and catches up when it's opened. */
+export function watch() { open = true; return () => { open = false; }; }
+const changed = () => { if (!open) { stale = true; return; } void events.reload(); if (search.get().text) void found.reload(); };
+on('calendar', changed);
+on('engine', e => { if (e.state === 'ready') changed(); });
+const eventOf = (id: number | null | undefined) => id == null ? undefined : events.get().items.find(e => e.id === id) ?? found.get().items.find(e => e.id === id);
+/** An event on screen, in the calendar or among what was found. */
+export function useEvent(id: number | null | undefined) { const a = events.use(s => s.items.find(e => e.id === id)), b = found.use(s => s.items.find(e => e.id === id)); return a ?? b; }
 
 /** Change view, staying with whatever is picked: from a week, Day opens on the chosen event's day. */
 export function setView(view: L.CalendarView) {
-  const s = cal.get(), picked = (events.get().items.find(e => e.id === s.selected) ?? s.slot)?.start;
+  const s = cal.get(), picked = (eventOf(s.selected) ?? s.slot)?.start;
   const date = picked === undefined ? s.date : Math.max(picked, L.viewDays(s.view, s.date, app().settings.weekStart)[0]!);
-  remember('view', view); cal.set({ view, date, peek: null });
+  remember('view', view); search.set({ text: '' }); cal.set({ view, date, peek: null });
 }
-export const goTo = (date: number) => cal.set({ date, slot: null, selected: null, peek: null });
+export const goTo = (date: number) => { search.set({ text: '' }); cal.set({ date, slot: null, selected: null, peek: null }); };
 export function toggleCalendar(id: string) {
   const { hidden } = cal.get(), next = hidden.includes(id) ? hidden.filter(h => h !== id) : [...hidden, id];
   remember('hidden', next); cal.set({ hidden: next, peek: null });
@@ -58,19 +74,47 @@ function draftFrom(slot: L.Span, patch: Partial<EventInput> = {}): EventInput | 
   const { accounts } = app(), { hidden } = cal.get();
   const account = accounts.find(a => !hidden.includes(a.id)) ?? accounts[0];
   if (!account) { toast('Add an account first, so there is a calendar to save to.', { error: true }); return null; }
-  return { accountId: account.id, subject: '', location: '', notes: '', start: slot.start, end: slot.end, allDay: slot.allDay, showAs: slot.allDay ? 'free' : 'busy', category: '', reminderMinutes: slot.allDay ? 1080 : 15, attendees: [], ...patch };
+  return { accountId: account.id, subject: '', location: '', notes: '', start: slot.start, end: slot.end, allDay: slot.allDay, showAs: slot.allDay ? 'free' : 'busy', category: '', reminderMinutes: slot.allDay ? 1080 : 15, attendees: [], repeat: null, ...patch };
 }
 export function newEvent(patch: Partial<EventInput> = {}, slot = cal.get().slot ?? defaultSlot()) {
   const draft = draftFrom(slot, patch);
-  if (draft) cal.set({ editor: { event: null, draft }, peek: null });
+  if (draft) cal.set({ editor: { event: null, draft, part: 'one' }, peek: null });
 }
-export const edit = (event: CalendarEvent) => cal.set({ editor: { event, draft: toInput(event) }, peek: null, selected: event.id });
+/** One of its dates only, or more of the series? Asked in the same words wherever it matters. */
+function which(event: CalendarEvent, title: string, text: string, danger = false): Promise<Part | null> | Part {
+  if (!event.recurring) return 'one';
+  const known = event.seriesId !== null, one = { id: 'one' as const, label: 'Just this one' }, following = { id: 'following' as const, label: 'This and all following' };
+  return ask<Part>({ title, text: `${event.subject ? `“${event.subject}”` : 'This event'} ${event.repeat && event.repeat.every !== 'other' ? `repeats: ${repeatText(event.repeat, app().settings.weekStart).replace(/^E/, 'e')}` : 'repeats'}. ${text}`, buttons: [{ ...one, primary: !danger }, ...known || danger ? [following] : [], ...known ? [{ id: 'all' as const, label: 'The entire series', danger }] : []] });
+}
+/** Open an event. For one date of a series, ask first how much of it is meant. */
+export async function edit(event: CalendarEvent) {
+  cal.set({ peek: null, selected: event.id });
+  const part = event.seriesId === null ? 'one' : await which(event, 'Open repeating event', 'What do you want to open?');
+  if (part) await openEditor(event, part);
+}
+export async function openEditor(event: CalendarEvent, part: Part) {
+  const e = part === 'one' ? event : await attempt(call('events.series', event.id, part === 'following'));
+  if (e) cal.set({ editor: { event: e, draft: toInput(e, part !== 'one'), part }, peek: null, selected: event.id });
+}
+/** Show an event that was asked for somewhere else, such as in the reminders window. */
+export async function openEvent(id: number) {
+  const e = await attempt(call('events.get', id)); if (e === undefined) return;
+  go({ module: 'calendar' });
+  if (!e) { toast('That event is no longer in your calendar.'); return; }
+  goTo(e.start); await openEditor(e, 'one');
+}
+/** Go to the day of an event, from another module. */
+export function showDay(start: number, id: number | null) { go({ module: 'calendar' }); goTo(start); cal.set({ selected: id }); }
 /** Add an event straight from the grid with just a subject. */
 export function quickAdd(subject: string, slot: L.Span) {
   const draft = draftFrom(slot, { subject });
-  if (draft) void events.save({ ...draft, id: 0, organizer: '', recurring: false, isMeeting: false }, () => call('events.save', draft)).then(e => { if (e) cal.set({ selected: e.id }); });
+  if (draft) void events.save({ ...draft, id: 0, organizer: '', recurring: false, isMeeting: false, seriesId: null, repeat: null, response: null, cancelled: false }, () => call('events.save', draft)).then(e => { if (e) cal.set({ selected: e.id }); });
 }
-export function toInput(e: CalendarEvent): EventInput { const { recurring: _r, isMeeting: _m, organizer: _o, ...input } = e; return input; }
+/** What can be saved of an event. How it repeats is the business of the whole series, not of one of its dates. */
+export function toInput(e: CalendarEvent, series = !e.recurring): EventInput {
+  const { id, accountId, subject, location, notes, start, end, allDay, showAs, category, reminderMinutes, attendees } = e;
+  return { id, accountId, subject, location, notes, start, end, allDay, showAs, category, reminderMinutes, attendees, ...series ? { repeat: e.repeat } : {} };
+}
 
 /**
  * Whether changing this event makes the server write to people: Microsoft 365 does so for the organizer. The organizer can be
@@ -89,22 +133,52 @@ export async function change(event: CalendarEvent, next: CalendarEvent, shown?: 
   void events.save(next, () => call('events.save', toInput(next)));
   shown?.();
 }
-export async function remove(event: CalendarEvent) {
+/** Events on screen in the order the arrow keys walk through them. */
+export function inOrder(view: Element): HTMLElement[] {
+  const all = [...view.querySelectorAll<HTMLElement>('[data-event]:not(.floating)')]; if (view.matches('.month, .agenda-view')) return all;
+  return all.map(el => ({ el, r: el.getBoundingClientRect() })).sort((a, b) => a.r.left - b.r.left || a.r.top - b.r.top).map(o => o.el);
+}
+/** Where the keyboard goes when an event is gone: to the one after it, or before it, or else to the grid. */
+function neighbours(id: number) {
+  const view = document.querySelector('.calendar-main .cal-view'), all = view ? inOrder(view).map(el => el.dataset.event!) : [], i = all.indexOf(String(id)), near = i < 0 ? [] : [...all.slice(i + 1), ...all.slice(0, i).reverse()];
+  return () => {
+    const at = document.activeElement; if (at && at !== document.body && at.checkVisibility()) return;
+    const now = document.querySelector('.calendar-main .cal-view'), next = near.map(k => now?.querySelector<HTMLElement>(`[data-event="${k}"]:not(.floating)`)).find(Boolean);
+    (next ?? now?.querySelector<HTMLElement>('[data-cell][tabindex="0"], .btn') ?? document.querySelector<HTMLElement>('.cal-title button'))?.focus();
+  };
+}
+/** Delete an event. For one date of a series, ask first how much of it is meant, unless that is already known. */
+export async function remove(event: CalendarEvent, part?: Part) {
   cal.set({ peek: null });
-  const name = event.subject || 'this event';
-  if (event.isMeeting || event.recurring) {
-    const ok = await attempt(call('host.confirm', {
-      message: `Delete ${event.subject ? `“${event.subject}”` : name}?`, ok: 'Delete', danger: true,
-      detail: [event.recurring ? 'This event repeats. Only this one will be deleted; the others stay in your calendar.' : 'It will be removed from your calendar.', tellsPeople(event) && 'Everyone invited will be told it is cancelled.'].filter(Boolean).join(' '),
-    }));
-    if (!ok) return;
-  }
-  const gone = await events.remove(event.id, () => call('events.delete', event.id));
+  const name = event.subject || 'this event', quoted = event.subject ? `“${event.subject}”` : name, tells = tellsPeople(event), back = neighbours(event.id);
+  const more = [tells && 'Everyone invited will be told it is cancelled.', event.response && event.response !== 'declined' && !event.cancelled && 'The organizer isn’t told. To let them know you aren’t coming, decline it instead.'].filter(Boolean);
+  if (event.recurring && !part) part = await which(event, `Delete ${quoted}?`, ['What do you want to delete?', ...more].join(' '), true) ?? undefined;
+  else if (event.isMeeting || event.recurring) {
+    const detail = part === 'all' ? 'All its dates will be removed from your calendar, past ones too.' : part === 'following' ? 'This date and all after it will be removed from your calendar.' : event.recurring ? 'Only this date will be removed. The others stay in your calendar.' : 'It will be removed from your calendar.';
+    part = await attempt(call('host.confirm', { message: `Delete ${quoted}?`, ok: 'Delete', danger: true, detail: [detail, ...more].join(' ') })) ? part ?? 'one' : undefined;
+  } else part = 'one';
+  if (!part) return;
+  const id = part === 'all' ? event.seriesId ?? event.id : event.id, run = () => part === 'following' ? call('events.delete', id, part) : call('events.delete', id);
+  const gone = part === 'one' ? await events.remove(id, run) : await attempt(run().then(() => events.reload()).then(() => true));
   if (!gone) return;
-  cal.set({ selected: null });
-  // A single appointment can be put back exactly; a meeting or one of a series can't, which is why those ask first.
-  if (event.isMeeting || event.recurring) toast('Event deleted');
-  else toast(`Deleted ${name}`, { action: { label: 'Undo', run: () => { const { id: _, ...input } = toInput(event); void events.save({ ...event, id: 0 }, () => call('events.save', input)); } } });
+  if (found.get().items.length) await found.reload();
+  focusAfter(() => cal.set({ selected: null }), () => null); back();
+  // Whoever was invited has been told, and can't be untold.
+  toast(part === 'one' ? `Deleted ${name}` : `Deleted ${name} and its other dates`, tells ? {} : { action: { label: 'Undo', run: () => void attempt(call('events.restore', id).then(e => {
+    if (!e) toast('That can’t be undone any more.'); else if (part === 'one') { events.put(e); cal.set({ selected: e.id }); }
+  })) } });
+}
+
+const ANSWERED: Record<Answer, [string, string]> = { accepted: ['Accept', 'Accepted'], tentative: ['Accept tentatively', 'Tentatively accepted'], declined: ['Decline', 'Declined'] };
+/** Answer a meeting someone else called. Resolves to false when nothing came of it. */
+export async function respond(event: CalendarEvent, answer: Answer, part?: Part): Promise<boolean> {
+  const back = neighbours(event.id), [verb, done] = ANSWERED[answer], account = app().accounts.find(a => a.id === event.accountId);
+  part ??= event.seriesId === null ? 'one' : await ask<Part>({ title: `${verb}: ${event.subject || 'repeating meeting'}`, text: 'This meeting repeats. What do you want to answer?', buttons: [{ id: 'one', label: 'Just this one' }, { id: 'all', label: 'The entire series', primary: true }] }) ?? undefined;
+  if (!part || !await attempt(call('events.respond', part === 'all' ? event.seriesId ?? event.id : event.id, answer).then(() => true))) return false;
+  await events.reload(); if (found.get().items.length) await found.reload();
+  toast([`${done}.`, event.organizer && account?.kind !== 'local' && 'The organizer will be told.', answer === 'declined' && 'It’s no longer in your calendar.'].filter(Boolean).join(' '));
+  focusAfter(() => cal.set({ editor: null }), () => null); back();
+  return true;
 }
 
 // ---- hooks and colours ------------------------------------------------------------------------------
@@ -170,4 +244,4 @@ export function rangeTitle(view: L.CalendarView, days: number[], date: number, s
   return fmt({ day: 'numeric', month, year: 'numeric' }).formatRange(days[0]!, days.at(-1)!);
 }
 /** What an event's colours and icons say, for screen readers, which read its name and place first. */
-export const describe = (e: CalendarEvent) => [whenText(e), SHOW_AS[e.showAs], e.recurring && 'repeats', e.category].filter(Boolean).join(', ');
+export const describe = (e: CalendarEvent) => [e.cancelled && 'cancelled', whenText(e), SHOW_AS[e.showAs], e.response === 'none' && 'not answered yet', e.recurring && 'repeats', e.category].filter(Boolean).join(', ');

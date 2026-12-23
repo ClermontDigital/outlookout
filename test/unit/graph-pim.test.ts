@@ -73,16 +73,21 @@ test('the range includes anything touching it, and moments with no length', () =
   assert.deepEqual(pim.events(at(3), at(4)).map(e => e.subject), ['all', 'into', 'moment']);
 });
 
-test('reminders come up once, again after a change of time, and never for what is over', () => {
-  const { pim, account } = fresh();
+test('reminders stay until they are dealt with, come up again after a change of time, and can wait', () => {
+  const { pim, account } = fresh(), due = (now: number) => pim.dueReminders(now).map(x => x.id);
   const e = pim.saveEvent(input(account)); pim.saveEvent(input(account, { subject: 'No reminder', reminderMinutes: null }));
-  assert.equal(pim.dueReminders(at(3, 8, 44)).length, 0);
-  assert.deepEqual(pim.dueReminders(at(3, 8, 45)).map(x => x.id), [e.id]);
-  assert.equal(pim.dueReminders(at(3, 8, 46)).length, 0);
-  pim.saveEvent({ ...e, start: at(3, 11), end: at(3, 12) });
-  assert.equal(pim.dueReminders(at(3, 10, 45)).length, 1);
-  pim.saveEvent({ ...e, start: at(4, 9), end: at(4, 9, 30) });
-  assert.equal(pim.dueReminders(at(4, 9, 30) + MIN).length, 0);
+  assert.deepEqual([due(at(3, 8, 44)), due(at(3, 8, 45)), due(at(3, 8, 46))], [[], [e.id], [e.id]]);
+  pim.remind(e.id, at(3, 8, 55)); assert.deepEqual([due(at(3, 8, 54)), due(at(3, 8, 55))], [[], [e.id]]);
+  pim.saveEvent({ ...e, location: 'Room 9' }); assert.deepEqual(due(at(3, 8, 54)), [], 'a new room is no reason to ask again');
+  pim.remind(e.id, null); assert.deepEqual(due(at(3, 9)), []);
+  pim.saveEvent({ ...e, start: at(3, 11), end: at(3, 12) }); assert.deepEqual([due(at(3, 10, 44)), due(at(3, 10, 45))], [[], [e.id]]);
+  assert.deepEqual([due(at(20)), due(at(3) + 40 * 86_400_000)], [[e.id], []], 'missed ones are still there after a holiday, but not for ever');
+});
+
+test('no reminders for what was already over when it came', () => {
+  const { pim, account } = fresh(), ago = (h: number) => Date.now() - h * 3_600_000;
+  pim.putEvents(account, [remote({ start: ago(30), end: ago(29) }), remote({ remoteId: 'e2', subject: 'Now', start: ago(0.1), end: ago(-1) })]); pim.saveEvent(input(account, { start: ago(5), end: ago(4) }));
+  assert.deepEqual(pim.dueReminders(Date.now()).map(e => e.subject), ['Now']);
 });
 
 test('suggestions put the people written to most first and merge contacts', () => {

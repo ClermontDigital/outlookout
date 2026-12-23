@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, Notification, powerMonitor, protocol, session, shell, type WebContents } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, Notification, powerMonitor, protocol, screen, session, shell, type WebContents } from 'electron';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { APP_ID, APP_NAME } from '../shared/brand.ts';
 import type { EngineApi, Handlers, HostApi, Method } from '../shared/api.ts';
-import type { LookoutEvent } from '../shared/types.ts';
+import type { LookoutEvent, Reminder } from '../shared/types.ts';
 import { canOpen, fileName } from '../shared/unsafe.ts';
 import { EngineHost } from './engine-host.ts';
 
@@ -45,7 +45,12 @@ else {
 }
 
 async function openMailto(url: string) { if (/^mailto:/i.test(url)) await host['host.compose']({ mode: 'new', mailto: url }); }
-function focusMain() { if (!main) createMain(); else { if (main.isMinimized()) main.restore(); main.show(); main.focus(); } }
+function focusMain() { if (!main) createMain(); else { if (main.isMinimized()) main.restore(); if (arg('hidden') === undefined) { main.show(); main.focus(); } } }
+/** Bring up something in the main window. A new one finds it in its address, as it isn't listening yet. */
+function showInMain(what: 'message' | 'event' | 'task', id: number) {
+  if (!main) createMain({ show: `${what}:${id}` });
+  else { focusMain(); main.webContents.send('event', { type: 'show', what, id } satisfies LookoutEvent); }
+}
 
 // ---- content served to windows ----------------------------------------------------------------
 const APP_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-src lookout://mail; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -93,7 +98,7 @@ try { const was = JSON.parse(readFileSync(lookFile, 'utf8')); if ([was.bg, was.f
 const saveLook = () => { if (!lookTimer) return; clearTimeout(lookTimer); lookTimer = undefined; try { writeFileSync(lookFile, JSON.stringify(look)); } catch { /* cosmetic only */ } };
 app.on('will-quit', saveLook);
 
-function createWindow(view: string, params: Record<string, string>, opts: Electron.BrowserWindowConstructorOptions): BrowserWindow {
+function createWindow(view: string, params: Record<string, string>, opts: Electron.BrowserWindowConstructorOptions, appear = (w: BrowserWindow) => w.show()): BrowserWindow {
   const w = new BrowserWindow({
     show: false, backgroundColor: look.page, title: APP_NAME,
     icon: mac ? undefined : path.join(__dirname, 'icon.png'),
@@ -104,13 +109,13 @@ function createWindow(view: string, params: Record<string, string>, opts: Electr
   });
   const q = new URLSearchParams({ view, page: look.page, ...params });
   void w.loadURL(`${APP_ORIGIN}/index.html?${q}`);
-  w.once('ready-to-show', () => { if (arg('hidden') === undefined) w.show(); });
+  w.once('ready-to-show', () => { if (arg('hidden') === undefined) appear(w); });
   return w;
 }
 
-function createMain() {
+function createMain(params: Record<string, string> = {}) {
   const b = savedBounds();
-  main = createWindow('main', {}, { width: b.width, height: b.height, x: b.x, y: b.y, minWidth: 820, minHeight: 520 });
+  main = createWindow('main', params, { width: b.width, height: b.height, x: b.x, y: b.y, minWidth: 820, minHeight: 520 });
   if (b.maximized) main.maximize();
   const w = main;
   w.on('close', () => { try { writeFileSync(boundsFile, JSON.stringify({ ...w.getNormalBounds(), maximized: w.isMaximized() })); } catch { /* cosmetic only */ } });
@@ -212,6 +217,8 @@ const host: Handlers<HostApi> = {
     windows.set(key, w);
     w.on('closed', () => windows.delete(key));
   },
+  'host.showItem': (what, id) => showInMain(what, id),
+  'host.showReminders': () => showReminders(w => w.show()),
   'host.compose': async input => { const d = await engine.call('compose.create', [input]) as { id: number }; await host['host.openCompose'](d.id); },
   'host.closeWindow': () => { sender()?.close(); },
   'host.edit': action => { const c = caller.getStore(); if (c && ['cut', 'copy', 'paste', 'pasteAndMatchStyle'].includes(action)) c[action](); },
@@ -317,10 +324,7 @@ function start() {
   engine.on('event', (event: LookoutEvent) => {
     for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('event', event);
     if (event.type === 'new-mail') notify(event);
-    if (event.type === 'reminder' && Notification.isSupported()) {
-      const n = new Notification({ title: event.event.subject || 'Reminder', body: `${new Date(event.event.start).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}${event.event.location ? ` · ${event.event.location}` : ''}` });
-      n.on('click', focusMain); n.show();
-    }
+    if (event.type === 'reminders') remind(event);
   });
   engine.start();
   createMain();
@@ -338,8 +342,36 @@ function notify(event: Extract<LookoutEvent, { type: 'new-mail' }>) {
   for (const m of many ? [first!] : event.messages) {
     const n = many ? new Notification({ title: `${event.messages.length} new messages`, body: event.messages.slice(0, 3).map(x => x.fromName || x.fromAddr).join(', ') })
       : new Notification({ title: m.fromName || m.fromAddr, body: `${m.subject}\n${m.preview.slice(0, 120)}` });
-    n.on('click', () => { focusMain(); main?.webContents.send('event', { type: 'show-message', id: m.id } satisfies LookoutEvent); });
+    n.on('click', () => showInMain('message', m.id));
     n.show();
+  }
+}
+
+let remindersAt: Partial<Electron.Rectangle> | undefined;
+function showReminders(appear: (w: BrowserWindow) => void) {
+  const open = windows.get('reminders');
+  if (open) { if (arg('hidden') === undefined) appear(open); return; }
+  const width = 460, height = 400, { workArea: a } = main ? screen.getDisplayMatching(main.getBounds()) : screen.getPrimaryDisplay();
+  // To the side, so that it doesn't cover what someone is typing.
+  const w = createWindow('reminders', {}, { width, height, x: a.x + a.width - width - 24, y: a.y + Math.round((a.height - height) / 2), minWidth: 380, minHeight: 280, ...remindersAt, minimizable: false, maximizable: false, fullscreenable: false }, appear);
+  windows.set('reminders', w);
+  w.on('focus', () => { if (win) w.flashFrame(false); });
+  w.on('close', () => { remindersAt = w.getBounds(); });
+  w.on('closed', () => windows.delete('reminders'));
+}
+/** Reminders come up by themselves, but never take the keyboard from whatever someone is doing. The window goes when all are dealt with. */
+function remind({ due, fresh }: { due: Reminder[]; fresh: string[] }) {
+  if (!due.length) { windows.get('reminders')?.close(); return; }
+  const news = due.filter(r => fresh.includes(r.key)), hidden = arg('hidden') !== undefined;
+  if (!news.length || quitting || (hidden && arg('reminders') === undefined)) return;
+  showReminders(w => { w.showInactive(); w.moveTop(); if (win) w.flashFrame(true); else if (mac) app.dock?.bounce('informational'); });
+  if (hidden || !Notification.isSupported()) return;
+  const day = (t: number) => new Date(t).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' }), today = day(Date.now());
+  const when = (r: Reminder) => [day(r.start) !== today && day(r.start), !r.allDay && new Date(r.start).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })].filter(Boolean).join(', ') || 'Today';
+  for (const r of news.length > 3 ? [news[0]!] : news) {
+    const n = news.length > 3 ? new Notification({ title: `${news.length} reminders`, body: news.slice(0, 3).map(x => x.subject || 'No subject').join(', ') })
+      : new Notification({ title: r.subject || 'Reminder', body: `${when(r)}${r.location ? ` · ${r.location}` : ''}` });
+    n.on('click', () => showReminders(w => w.show())); n.show();
   }
 }
 
@@ -357,6 +389,8 @@ function buildMenu() {
 
 app.on('activate', focusMain);
 app.on('window-all-closed', () => { if (!mac) app.quit(); });
+// Reminders alone don't keep the program open on Windows, where it ends with its last window.
+app.on('browser-window-created', (_e, w) => w.on('closed', () => { const left = BrowserWindow.getAllWindows(), last = windows.get('reminders'); if (!mac && last && left.length === 1 && left[0] === last) last.close(); }));
 let closedProperly = false;
 app.on('before-quit', e => {
   if (closedProperly) return;

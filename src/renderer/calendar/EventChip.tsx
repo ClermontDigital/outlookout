@@ -4,7 +4,7 @@ import { Icon } from '../lib/icons.tsx';
 import { get as app } from '../lib/store.ts';
 import { focusAfter, openMenu, type MenuItem } from '../lib/ui.tsx';
 import * as L from './layout.ts';
-import { SHOW_AS, cal, change, describe, edit, goTo, remove, time } from './store.ts';
+import { SHOW_AS, cal, change, describe, edit, goTo, inOrder, remove, time } from './store.ts';
 
 export interface ChipProps {
   event: CalendarEvent; kind: 'block' | 'bar' | 'agenda';
@@ -15,10 +15,10 @@ export interface ChipProps {
 export function eventMenu(event: CalendarEvent): MenuItem[] {
   const { categories } = app();
   return [
-    { label: 'Open', icon: 'open', run: () => edit(event) }, 'separator',
+    { label: 'Open', icon: 'open', run: () => void edit(event) }, 'separator',
     { label: 'Show as', icon: 'calendar_clock', items: (Object.keys(SHOW_AS) as CalendarEvent['showAs'][]).map(k => ({ label: SHOW_AS[k], checked: event.showAs === k, run: () => void change(event, { ...event, showAs: k }) })) },
     { label: 'Categorize', icon: 'tag', disabled: !categories.length, items: categoryMenu(event, categories) }, 'separator',
-    { label: 'Delete', icon: 'delete', danger: true, run: () => void remove(event) },
+    { label: event.cancelled ? 'Remove from calendar' : 'Delete', icon: 'delete', danger: true, run: () => void remove(event) },
   ];
 }
 export const categoryMenu = (event: CalendarEvent, categories: Category[]): MenuItem[] => [
@@ -47,11 +47,11 @@ export function EventChip({ event, kind, color, style, before, after, short, sli
   const timed = !event.allDay, name = event.subject || '(No subject)';
   const icons = <span className="chip-icons">{event.recurring && <Icon name="arrow_repeat_all" size={12} />}{event.isMeeting && kind !== 'bar' && <Icon name="people" size={12} />}</span>;
   return <button type="button" data-event={event.id} tabIndex={ghost ? -1 : 0} aria-hidden={ghost || undefined}
-    className={`chip ${kind} ${event.showAs}${selected ? ' on' : ''}${before ? ' before' : ''}${after ? ' after' : ''}${short ? ' short' : ''}${slim ? ' slim' : ''}${dimmed ? ' dimmed' : ''}${ghost ? ' floating' : ''}`}
+    className={`chip ${kind} ${event.showAs}${selected ? ' on' : ''}${before ? ' before' : ''}${after ? ' after' : ''}${short ? ' short' : ''}${slim ? ' slim' : ''}${dimmed ? ' dimmed' : ''}${ghost ? ' floating' : ''}${event.cancelled ? ' cancelled' : ''}${event.response === 'none' ? ' unanswered' : ''}`}
     style={{ ...color, ...style }} aria-haspopup="dialog" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight Alt+Shift+ArrowUp Alt+Shift+ArrowDown Delete"
     onPointerDown={e => { e.stopPropagation(); if (e.button === 0) onGrab?.(e, event, null); }}
     onClick={e => { e.stopPropagation(); cal.set({ selected: event.id, peek: { id: event.id, anchor: e.currentTarget, focus: e.detail === 0 } }); }}
-    onDoubleClick={e => { e.stopPropagation(); edit(event); }}
+    onDoubleClick={e => { e.stopPropagation(); void edit(event); }}
     onContextMenu={e => { e.preventDefault(); e.stopPropagation(); cal.set({ selected: event.id, peek: null }); openMenu({ x: e.clientX, y: e.clientY }, eventMenu(event)); }}
     onFocus={() => { if (cal.get().selected !== event.id) cal.set({ selected: event.id }); }}
     onKeyDown={e => {
@@ -75,9 +75,7 @@ export function EventChip({ event, kind, color, style, before, after, short, sli
 
 /** Arrow keys walk through the events on screen in time order. */
 function focusNear(from: HTMLElement, dir: number) {
-  const all = [...from.closest('.cal-view')!.querySelectorAll<HTMLElement>('[data-event]:not(.floating)')];
-  const order = all.map(el => ({ el, r: el.getBoundingClientRect() })).sort((a, b) => a.r.left - b.r.left || a.r.top - b.r.top).map(o => o.el);
-  if (from.closest('.month, .agenda-view')) order.sort((a, b) => all.indexOf(a) - all.indexOf(b));
+  const order = inOrder(from.closest('.cal-view')!);
   order[order.indexOf(from) + dir]?.focus();
 }
 
