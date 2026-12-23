@@ -1,6 +1,6 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { ElectronApplication, Page } from 'playwright-core';
@@ -216,6 +216,41 @@ test('files dropped on the window are attached; a promised attachment is asked a
   assert.deepEqual((await call<Draft>(main, 'compose.load', id)).attachments.map(a => [a.name, a.size]), [['plan.txt', 5]]);
   await w.getByRole('button', { name: 'Remove plan.txt' }).click();
   await until('it to go', async () => !(await call<Draft>(main, 'compose.load', id)).attachments.length);
+  await call(main, 'compose.discard', id); await w.close({ runBeforeUnload: false });
+});
+
+test('an attached file can be opened, saved and removed before the message goes', async () => {
+  const opened = () => app.evaluate(() => (globalThis as { opened?: string[] }).opened!);
+  await app.evaluate(({ shell }) => { const g = globalThis as { opened?: string[]; realOpen?: unknown }; g.opened = []; g.realOpen = shell.openPath; Object.assign(shell, { openPath: async (f: string) => { g.opened!.push(f); return ''; } }); });
+  const { w, id } = await open({ mode: 'new' }), drop = (...names: string[]) => w.locator('.cw-head').evaluate((el, names) => { const d = new DataTransfer(); for (const n of names) d.items.add(new File([`this is ${n}`], n)); el.dispatchEvent(new DragEvent('drop', { dataTransfer: d, bubbles: true, cancelable: true })); }, names);
+  await drop('plan.pdf', 'setup.exe', 'notes.txt'); await until('the files', async () => await w.locator('.cw-file').count() === 3);
+  const file = (n: string) => w.getByRole('button', { name: new RegExp(`^${n}`) }), focused = () => w.evaluate(() => document.activeElement?.querySelector('b')?.textContent ?? document.activeElement?.getAttribute('aria-label'));
+
+  await file('plan.pdf').click(); await w.waitForTimeout(150);
+  assert.deepEqual(await opened(), [], 'one click only selects');
+  await file('plan.pdf').dblclick(); await until('the file to open', async () => (await opened()).length === 1);
+  assert.equal(path.basename((await opened())[0]!), 'plan.pdf'); assert.equal(readFileSync((await opened())[0]!, 'utf8'), 'this is plan.pdf', 'what is opened is what will be sent');
+  await w.keyboard.press('Enter'); await until('Enter to open it', async () => (await opened()).length === 2);
+
+  // The same rule as for files other people send: what could start a program has to be saved first.
+  await file('setup.exe').dblclick(); const menu = w.getByRole('menu'); await menu.waitFor();
+  assert.equal(await menu.getByRole('menuitem', { name: 'Open' }).getAttribute('aria-disabled'), 'true');
+  await assert.rejects(call(main, 'host.openAttached', id, (await call<Draft>(main, 'compose.load', id)).attachments[1]!.id), /could be unsafe/);
+  await w.keyboard.press('Escape'); assert.equal((await opened()).length, 2);
+
+  const dir = mkdtempSync(path.join(tmpdir(), 'lookout-save-')), to = path.join(dir, 'kept.txt');
+  await app.evaluate(({ dialog }, filePath) => { const real = dialog.showSaveDialog; Object.assign(dialog, { showSaveDialog: async () => { Object.assign(dialog, { showSaveDialog: real }); return { canceled: false, filePath }; } }); }, to);
+  await file('notes.txt').click({ button: 'right' }); await w.getByRole('menuitem', { name: 'Save as…' }).click();
+  await w.getByText(`Saved to ${to}`).waitFor(); assert.equal(readFileSync(to, 'utf8'), 'this is notes.txt'); rmSync(dir, { recursive: true, force: true });
+
+  await file('setup.exe').focus(); await w.keyboard.press('Delete'); await until('it to go', async () => await w.locator('.cw-file').count() === 2);
+  assert.equal(await focused(), 'notes.txt', 'the focus goes to the next file');
+  await file('notes.txt').click({ button: 'right' }); await w.getByRole('menuitem', { name: 'Remove' }).click(); await until('it to go', async () => await w.locator('.cw-file').count() === 1);
+  await until('the focus', async () => await focused() === 'plan.pdf');
+  await w.keyboard.press('Backspace'); await until('the last one to go', async () => !await w.locator('.cw-file').count());
+  assert.equal(await focused(), 'Message', 'and to the text when none are left');
+  assert.deepEqual((await call<Draft>(main, 'compose.load', id)).attachments, []);
+  await app.evaluate(({ shell }) => { Object.assign(shell, { openPath: (globalThis as { realOpen?: unknown }).realOpen }); });
   await call(main, 'compose.discard', id); await w.close({ runBeforeUnload: false });
 });
 

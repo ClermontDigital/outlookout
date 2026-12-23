@@ -1,13 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { Account, Address, Draft, Importance, MessageDetail } from '../../shared/types.ts';
+import type { Account, Address, Draft, DraftAttachment, Importance, MessageDetail } from '../../shared/types.ts';
 import { call, isMac, isWindows, mod, on, shortcut } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { attempt, boot, openDialog, toast, useStore } from '../lib/store.ts';
 import { findTheme } from '../lib/theme.ts';
-import { Button, openMenu } from '../lib/ui.tsx';
+import { Button, focusAfter, openMenu, type MenuItem } from '../lib/ui.tsx';
 import { bytes, clock } from '../mail/format.ts';
 import { Ribbon } from '../mail/Ribbon.tsx';
 import { parse } from '../../shared/themes.ts';
+import { canOpen } from '../../shared/unsafe.ts';
 import { ask } from '../dialogs/ask.tsx';
 import { DialogHost } from '../dialogs/DialogHost.tsx';
 import { announceSend } from '../dialogs/outbox.ts';
@@ -158,7 +159,19 @@ function Compose({ draft, source }: { draft: Draft; source: MessageDetail | null
     const got = await attempt(call('host.pickFiles', kind));
     if (got?.length) takeFiles(got.map(g => new File([g.data! as BlobPart], g.name, { type: g.mime })), kind === 'image');
   };
-  const detach = async (a: Draft['attachments'][number]) => { const d = await attempt(queue(() => call('compose.detach', id, a.id))); if (d) setFiles(d); };
+  const fileList = useRef<HTMLUListElement>(null);
+  const detach = async (a: DraftAttachment) => {
+    const d = await attempt(queue(() => call('compose.detach', id, a.id))); if (!d) return;
+    const all = [...fileList.current?.children ?? []], at = all.findIndex(li => li.contains(document.activeElement));
+    if (at < 0) { setFiles(d); return; }
+    focusAfter(() => setFiles(d), () => { const left = fileList.current?.querySelectorAll<HTMLElement>('.cw-file'); return left?.[Math.min(at, left.length - 1)] ?? page.current; });
+  };
+  const openFile = (a: DraftAttachment, el: Element) => { if (canOpen(a.name)) void attempt(call('host.openAttached', id, a.id)); else openMenu(el, fileMenuFor(a)); };
+  const fileMenuFor = (a: DraftAttachment): MenuItem[] => [
+    { label: 'Open', icon: 'open', disabled: !canOpen(a.name), run: () => void attempt(call('host.openAttached', id, a.id)) },
+    { label: 'Save as…', icon: 'save', run: () => void attempt(call('host.saveAttached', id, a.id)).then(p => { if (p) toast(`Saved to ${p}`); }) },
+    'separator', { label: 'Remove', icon: 'delete', shortcut: isMac ? '⌫' : 'Delete', run: () => void detach(a) },
+  ];
 
   // ---- recipients ----
   const move = (key: number, to: FieldName, before?: number) => {
@@ -305,8 +318,12 @@ function Compose({ draft, source }: { draft: Draft; source: MessageDetail | null
       {elsewhere.length > 0 && <div className="cw-notice" role="status"><Icon name="info" size={16} /><span>Replies to this message go to {elsewhere.slice(0, 3).join(', ')}{elsewhere.length > 3 ? ` and ${elsewhere.length - 3} more` : ''}, {everyone.some(isSender) ? 'as well as' : 'not'} to the sender.</span></div>}
       {notice && <div className="cw-notice bad" role="alert"><Icon name="error_circle" size={16} /><span>{notice}</span><button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setNotice('')}><Icon name="dismiss" size={14} /></button></div>}
       {total > WARN && <div className="cw-notice" role="status"><Icon name="warning" size={16} /><span>The attachments add up to {bytes(total)}. Many mail systems refuse messages over 20–25 MB, so it may come back.</span></div>}
-      {(row.length > 0 || adding > 0) && <ul className="cw-files" aria-label="Attachments">
-        {row.map(a => <li key={a.id} className={draft.attachments.some(x => x.id === a.id) ? 'there' : undefined} title={`${a.name} (${bytes(a.size)})`}><Icon name={/^image\//.test(a.mime) ? 'image' : /pdf/.test(a.mime) ? 'document_pdf' : /message/.test(a.mime) ? 'mail' : 'document'} size={24} /><span><b>{a.name}</b><small>{bytes(a.size)}</small></span>
+      {(row.length > 0 || adding > 0) && <ul className="cw-files" aria-label="Attachments" ref={fileList}>
+        {row.map(a => <li key={a.id} className={draft.attachments.some(x => x.id === a.id) ? 'there' : undefined} onContextMenu={e => { e.preventDefault(); openMenu({ x: e.clientX, y: e.clientY }, fileMenuFor(a)); }}>
+          {/* A click only selects, so that it takes a real double click to start another program. Enter and screen readers come without a mouse click. */}
+          <button type="button" className="cw-file" title={`${a.name} (${bytes(a.size)})\n${canOpen(a.name) ? 'Double-click to open' : 'This type of file could be unsafe, so it can’t be opened from here'}`} onClick={e => { if (!e.detail) openFile(a, e.currentTarget); }} onDoubleClick={e => openFile(a, e.currentTarget)}
+            onKeyDown={e => { if ((e.key === 'Delete' || e.key === 'Backspace') && !mod(e)) { e.preventDefault(); void detach(a); } }}>
+            <Icon name={/^image\//.test(a.mime) ? 'image' : /pdf/.test(a.mime) ? 'document_pdf' : /message/.test(a.mime) ? 'mail' : 'document'} size={24} /><span><b>{a.name}</b><small>{bytes(a.size)}</small></span></button>
           <button type="button" className="icon-btn" aria-label={`Remove ${a.name}`} onClick={() => void detach(a)}><Icon name="dismiss" size={14} /></button></li>)}
         {adding > 0 && <li className="busy" role="status"><span>Adding {adding === 1 ? 'a file' : `${adding} files`}…</span></li>}
       </ul>}

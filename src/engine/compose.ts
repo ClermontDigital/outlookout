@@ -131,6 +131,8 @@ export class Composer {
     if (f) this.store.dropContent([{ hash: f.content_hash, shard: f.content_shard }]);
     return this.draft(id, this.data(id)!);
   }
+  /** An attached file, to look at before it goes. */
+  attached(id: number, fileId: number) { const f = this.store.db.get<Row>('SELECT * FROM draft_files WHERE message_id=? AND id=?', id, fileId); if (!f) throw new Error('That file is no longer attached.'); return { name: f.name as string, mime: f.mime as string, data: this.content(f) }; }
   file(id: number, cid: string) { const f = this.store.db.get<Row>('SELECT * FROM draft_files WHERE message_id=? AND cid=?', id, cid); return f ? { mime: f.mime as string, data: this.content(f) } : null; }
 
   private async build(id: number, d: Data, final: boolean): Promise<Buffer> {

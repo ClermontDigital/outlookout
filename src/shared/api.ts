@@ -49,6 +49,7 @@ export interface EngineApi {
   'compose.save': (draft: Omit<T.Draft, 'attachments' | 'savedAt'>) => T.Draft;
   'compose.attach': (id: number, files: { name: string; mime: string; data: Uint8Array; cid?: string }[]) => T.Draft;
   'compose.detach': (id: number, attachmentId: number) => T.Draft;
+  'compose.file': (id: number, attachmentId: number) => { name: string; mime: string; data: Uint8Array };
   /** Queues for sending. The person can still pull it back for undoSendSeconds. */
   'compose.send': (id: number) => Promise<{ outboxId: number; sendAfter: number }>;
   /** Pull a queued message back out of the Outbox; it becomes a draft again. */
@@ -113,6 +114,9 @@ export interface HostApi {
   'host.openAttachment': (messageId: number, index: number) => Promise<void>;
   /** Returns the saved path, or null when cancelled. index null saves every attachment to a folder. */
   'host.saveAttachment': (messageId: number, index: number | null) => Promise<string | null>;
+  /** The same for a file attached to a message that is being written. */
+  'host.openAttached': (draftId: number, attachmentId: number) => Promise<void>;
+  'host.saveAttached': (draftId: number, attachmentId: number) => Promise<string | null>;
   'host.pickFiles': (kind: 'attach' | 'image' | 'pst' | 'mbox' | 'eml' | 'theme') => Promise<{ path: string; name: string; mime: string; data?: Uint8Array }[]>;
   'host.pickSave': (suggested: string, kind: 'mbox' | 'folder' | 'theme') => Promise<string | null>;
   'host.saveText': (suggested: string, text: string) => Promise<string | null>;
