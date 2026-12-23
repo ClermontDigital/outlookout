@@ -39,8 +39,8 @@ export function StatusBar() {
   return <footer className="mw-status-bar" data-pane="status">
     {module === 'mail' && <span className="mw-num">{l.q.search ? `Results: ${count(l.total)}` : <>Items: {count(l.total)}<i />Unread: {count(unread)}</>}</span>}
     <span className="mw-status-link">{link}</span>
-    {shown?.status.state === 'auth' ? <button type="button" className="mw-status-alert" onClick={() => openDialog('reauth', { accountId: shown.id })}><Icon name="warning" size={14} />{text}</button>
-      : <span className="mw-status-text" role="status">{shown?.status.state === 'offline' && <Icon name="wifi_off" size={14} />}{shown?.status.state === 'error' && <Icon name="warning" size={14} />}{text}</span>}
+    {shown?.status.state === 'auth' ? <button type="button" className="mw-status-alert" onClick={() => openDialog('reauth', { accountId: shown.id })}><Icon name="warning" size={14} /><span title={text}>{text}</span></button>
+      : <span className="mw-status-text" role="status">{shown?.status.state === 'offline' && <Icon name="wifi_off" size={14} />}{shown?.status.state === 'error' && <Icon name="warning" size={14} />}<span title={shown?.status.state === 'error' ? text : undefined}>{text}</span></span>}
     {p && p.total > 0 && <progress value={p.done} max={p.total} aria-label="Progress" />}
     {module === 'mail' && <span className="mw-zoom"><button type="button" aria-label="Zoom out" onClick={() => zoomTo(zoom - 10)}><Icon name="subtract" size={12} /></button>
       <input type="range" min={50} max={200} step={10} value={zoom} aria-label="Zoom message text" aria-valuetext={`${zoom}%`} onChange={e => setZoom(Number(e.target.value))} onPointerUp={() => zoomTo(zoom)} onKeyUp={() => zoomTo(zoom)} />

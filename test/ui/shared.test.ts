@@ -83,6 +83,14 @@ test('a calendar that can only be looked at offers nothing else', async () => {
   const form = page.locator('.event-dialog'); await form.getByText('You can look at the calendar of Enquiries, but not change it.').waitFor(); assert.equal(await form.getByRole('button', { name: /^Save/ }).isDisabled(), true); assert.equal(await form.getByLabel('Title').isDisabled(), true); await shot('event-read'); await page.keyboard.press('Escape'); await instead('accounts.list', null); await page.reload(); await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor();
 });
 
+test('when it can’t be opened any more, its mail is still here and the reason is said in full', async () => {
+  const why = `You no longer have access to ${SHARED}. Ask your IT admin to give you Full Access to it. The mail that is already here stays, and so do your changes. ${'And so on. '.repeat(20)}`;
+  await add(); await instead('accounts.list', (await call<Account[]>('accounts.list')).map(a => a.email === SHARED ? { ...a, status: { ...a.status, state: 'error', message: why } } : a)); await page.reload(); await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor();
+  const said = page.locator('.mw-status-text'); await said.getByText('You no longer have access').waitFor(); assert.equal(await said.locator('span').getAttribute('title'), why); assert.ok(await said.locator('svg').evaluate(el => el.getBoundingClientRect().width === 14), 'the sign is not squeezed'); assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await root('Enquiries').locator('.mw-warn').waitFor(); await page.locator(`[data-key="f:${(await folder('inbox')).id}"]`).click(); await page.locator('.mw-row', { hasText: 'Levels for a new sandpit' }).waitFor(); await shot('lost');
+  await instead('accounts.list', null); await page.reload(); await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor();
+});
+
 test('the permission is explained first, and every step can be left', async () => {
   await close(); await instead('accounts.can', 'ask'); await instead('accounts.allow', 'wait'); await root(WORK).click({ button: 'right' }); await page.getByRole('menuitem', { name: 'Open shared mailbox…' }).click(); await dialog('Open a shared mailbox').getByLabel('Address of the shared mailbox').fill(SHARED); await page.keyboard.press('Enter');
   const d = dialog('One more permission'); await d.getByText('Microsoft asks for your permission once more').waitFor(); await shot('permission'); await d.getByRole('button', { name: 'Sign in with Microsoft' }).click(); await d.getByText('Finish signing in in your browser').waitFor(); await d.getByRole('button', { name: 'Cancel' }).click(); assert.ok((await asked()).includes('accounts.cancelSignIn'));
