@@ -14,7 +14,8 @@ const PICTURE = /^(https?:\/\/|cid:|data:image\/(png|jpe?g|gif|webp|bmp);base64,
 export const BLANK = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 
 const purify = DOMPurify(window);
-const inert = document.implementation.createHTMLDocument('');
+/** A document that never loads pictures or runs anything. */
+export const inert = document.implementation.createHTMLDocument('');
 
 /** Keep only harmless declarations. Values that call anything but a colour function or calc() can load files. */
 function cleanStyle(css: string) {

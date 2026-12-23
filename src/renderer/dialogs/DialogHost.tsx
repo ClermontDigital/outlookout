@@ -1,0 +1,40 @@
+import { lazy, Suspense, useEffect, type ComponentType } from 'react';
+import { call } from '../lib/api.ts';
+import { closeDialog, get, openDialog, useStore } from '../lib/store.ts';
+import { AskHost } from './ask.tsx';
+import { useOutboxToasts } from './outbox.ts';
+import '../styles/dialogs.css';
+import '../styles/brand-font.css';
+
+// Each dialog receives its own props plus onClose.
+type Body = ComponentType<Record<string, unknown>>;
+const load = (get: () => Promise<object>, name: string) => lazy(async () => ({ default: (await get() as Record<string, Body>)[name]! }));
+const DIALOGS: Record<string, Body> = {
+  'add-account': load(() => import('./AddAccount.tsx'), 'AddAccount'), 'reauth': load(() => import('./AddAccount.tsx'), 'SignInAgain'),
+  'options': load(() => import('./Options.tsx'), 'Options'),
+  'rules': load(() => import('./Rules.tsx'), 'Rules'), 'categories': load(() => import('./Categories.tsx'), 'Categories'),
+  'new-folder': load(() => import('./Folders.tsx'), 'NewFolder'), 'rename-folder': load(() => import('./Folders.tsx'), 'RenameFolder'), 'move-to': load(() => import('./Folders.tsx'), 'MoveTo'),
+  'health': load(() => import('./Health.tsx'), 'Health'),
+  'import': load(() => import('./Transfer.tsx'), 'Import'), 'export': load(() => import('./Transfer.tsx'), 'Export'),
+  'shortcuts': load(() => import('./Help.tsx'), 'Shortcuts'), 'about': load(() => import('./Help.tsx'), 'About'),
+  'recipients': load(() => import('./AddressBook.tsx'), 'AddressBook'),
+};
+const isMain = (new URLSearchParams(location.search).get('view') ?? 'main') === 'main';
+
+function MainOnly() {
+  const ready = useStore(s => s.ready);
+  useOutboxToasts();
+  // Nothing to show until there's an account, so start there.
+  useEffect(() => { if (ready && !get().dialog && get().accounts.every(a => a.kind === 'local')) void call('host.info').then(i => { if (!i.demo) openDialog('add-account'); }); }, [ready]);
+  return null;
+}
+
+/** Shows whichever dialog openDialog() asked for. Render once per window. */
+export function DialogHost() {
+  const dialog = useStore(s => s.dialog), Open = dialog && DIALOGS[dialog.name];
+  return <>
+    {Open && <Suspense fallback={null}><Open key={dialog.name} {...dialog.props} onClose={closeDialog} /></Suspense>}
+    <AskHost />
+    {isMain && <MainOnly />}
+  </>;
+}

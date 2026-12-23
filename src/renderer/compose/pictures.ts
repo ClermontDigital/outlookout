@@ -1,6 +1,6 @@
 import type { DraftAttachment } from '../../shared/types.ts';
 import { call } from '../lib/api.ts';
-import { BLANK } from './sanitize.ts';
+import { BLANK, BODY, inert } from './sanitize.ts';
 
 /** Pictures inside a draft: shown from blob: addresses, saved as cid: references to an attachment. */
 export class Pictures {
@@ -34,20 +34,24 @@ export class Pictures {
       if (url) img.src = url; else img.alt ||= 'Picture not available';
     }));
   }
-  dispose() { for (const u of this.urls.values()) URL.revokeObjectURL(u); }
 }
 
-/** The editor's content as it should be stored and sent. */
+/** The editor's content as it should be stored and sent, wrapped so that it carries its default font. */
 export function serialise(root: HTMLElement): string {
-  const copy = root.cloneNode(true) as HTMLElement;
-  for (const img of copy.querySelectorAll('img')) {
-    const { cid, remote } = img.dataset;
+  const wrap = inert.createElement('div');
+  wrap.id = BODY;
+  wrap.style.fontFamily = root.style.fontFamily; wrap.style.fontSize = root.style.fontSize;
+  wrap.append(...inert.importNode(root, true).childNodes);
+  for (const img of wrap.querySelectorAll('img')) {
+    const { cid, remote } = img.dataset, src = img.getAttribute('src');
     if (cid) img.setAttribute('src', `cid:${cid}`);
     else if (remote && /^https?:\/\//i.test(remote)) img.setAttribute('src', remote);
-    else if (!img.getAttribute('src') || img.getAttribute('src') === BLANK || img.src.startsWith('blob:')) { img.remove(); continue; }
+    else if (!src || src === BLANK || src.startsWith('blob:')) { img.remove(); continue; }
     img.removeAttribute('data-cid'); img.removeAttribute('data-remote');
   }
-  return copy.innerHTML;
+  // The hint about following links is only for this window.
+  for (const a of wrap.querySelectorAll('a[title*="+click to follow"]')) a.removeAttribute('title');
+  return wrap.outerHTML;
 }
 
 /** Attachments that belong in the attachment row: everything except pictures shown in the text. */
