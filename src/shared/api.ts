@@ -102,7 +102,10 @@ export interface HostApi {
   'host.openMessage': (id: number) => void;
   /** Opens a new, reply or forward window in one step. */
   'host.compose': (input: { mode: T.ComposeMode; sourceId?: number; accountId?: string; mailto?: string; to?: T.Address[] }) => Promise<void>;
+  /** Closes the window that asked. */
   'host.closeWindow': () => void;
+  /** Clipboard actions for ribbon buttons; pages have no clipboard access of their own. */
+  'host.edit': (action: 'cut' | 'copy' | 'paste' | 'pasteAndMatchStyle') => void;
   'host.openLink': (url: string) => Promise<void>;
   'host.openAttachment': (messageId: number, index: number) => Promise<void>;
   /** Returns the saved path, or null when cancelled. index null saves every attachment to a folder. */
@@ -115,7 +118,6 @@ export interface HostApi {
   'host.setTitleColors': (bg: string, fg: string) => void;
   'host.setDefaultMailApp': () => boolean;
   'host.setBadge': (unread: number) => void;
-  /** Discards the lookout://mail body for a message so it reloads, with or without remote images. */
   'host.confirm': (opts: { message: string; detail?: string; ok: string; cancel?: string; danger?: boolean }) => Promise<boolean>;
 }
 

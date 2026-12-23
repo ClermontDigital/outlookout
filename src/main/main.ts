@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, Notification, powerMonitor, protocol, session, shell, type WebContents } from 'electron';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -152,7 +153,9 @@ async function writeUnique(dir: string, name: string, data: Uint8Array) {
   return file;
 }
 type Part = Awaited<ReturnType<EngineApi['attachments.read']>>;
-const sender = (): BrowserWindow | undefined => BrowserWindow.getFocusedWindow() ?? main ?? undefined;
+/** The page that made the current request, so its dialogs and actions land on the right window. */
+const caller = new AsyncLocalStorage<WebContents>();
+const sender = (): BrowserWindow | undefined => { const c = caller.getStore(); return (c && BrowserWindow.fromWebContents(c)) ?? BrowserWindow.getFocusedWindow() ?? main ?? undefined; };
 const ask = <T>(fn: (w: BrowserWindow | undefined) => Promise<T>) => fn(sender());
 
 const host: Handlers<HostApi> = {
@@ -173,6 +176,7 @@ const host: Handlers<HostApi> = {
   },
   'host.compose': async input => { const d = await engine.call('compose.create', [input]) as { id: number }; await host['host.openCompose'](d.id); },
   'host.closeWindow': () => { sender()?.close(); },
+  'host.edit': action => { const c = caller.getStore(); if (c && ['cut', 'copy', 'paste', 'pasteAndMatchStyle'].includes(action)) c[action](); },
   'host.openLink': url => openLink(url),
   'host.openAttachment': async (messageId, index) => {
     const a = await engine.call('attachments.read', [messageId, index]) as Part;
@@ -257,7 +261,7 @@ function start() {
     if (!e.senderFrame || e.senderFrame.parent || !e.senderFrame.url.startsWith(`${APP_ORIGIN}/`)) throw new Error('Not allowed');
     if (!Array.isArray(args)) throw new Error('Bad request');
     const fn = Object.hasOwn(host, method) ? (host as Record<string, (...a: unknown[]) => unknown>)[method] : undefined;
-    return fn ? fn(...args) : engine.call(method, args);
+    return fn ? caller.run(e.sender, () => fn(...args)) : engine.call(method, args);
   });
 
   engine.on('event', (event: LookoutEvent) => {
@@ -308,7 +312,10 @@ app.on('before-quit', e => {
   e.preventDefault(); quitting = true;
   void (async () => {
     // Give compose windows the chance to save, then let the engine close its files properly.
-    for (const w of BrowserWindow.getAllWindows()) w.close();
+    const open = BrowserWindow.getAllWindows();
+    const closed = Promise.all(open.map(w => new Promise<void>(r => w.once('closed', () => r()))));
+    for (const w of open) w.close();
+    await Promise.race([closed, new Promise(r => setTimeout(r, 4000))]);
     await engine.stop();
     await rm(tempDir, { recursive: true, force: true }).catch(() => {});
     app.quit();
