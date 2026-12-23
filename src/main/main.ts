@@ -104,6 +104,8 @@ function createMain() {
   const w = main;
   w.on('close', () => { try { writeFileSync(boundsFile, JSON.stringify({ ...w.getNormalBounds(), maximized: w.isMaximized() })); } catch { /* cosmetic only */ } });
   w.on('closed', () => { main = null; });
+  // Windows is shutting down and won't wait for an ordinary goodbye.
+  w.on('session-end', () => { void engine.stop(); });
 }
 
 /** Lock every page down: nothing navigates away, nothing opens inside the app, no permissions. */
@@ -319,9 +321,13 @@ function buildMenu() {
 
 app.on('activate', focusMain);
 app.on('window-all-closed', () => { if (!mac) app.quit(); });
+let closedProperly = false;
 app.on('before-quit', e => {
+  if (closedProperly) return;
+  // Also when asked again while this is going on: closing the last window does that by itself on Windows.
+  e.preventDefault();
   if (quitting) return;
-  e.preventDefault(); quitting = true;
+  quitting = true;
   void (async () => {
     // Give compose windows the chance to save, then let the engine close its files properly.
     const open = BrowserWindow.getAllWindows();
@@ -330,6 +336,7 @@ app.on('before-quit', e => {
     await Promise.race([closed, new Promise(r => setTimeout(r, 4000))]);
     await engine.stop();
     await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    closedProperly = true;
     app.quit();
   })();
 });

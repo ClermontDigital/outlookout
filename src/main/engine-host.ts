@@ -6,8 +6,10 @@ type Reply = { id: number; ok: true; value: unknown } | { id: number; ok: false;
 type FromEngine =
   | ({ kind: 'reply' } & Reply)
   | { kind: 'event'; event: unknown }
-  | { kind: 'ready' }
+  | { kind: 'ready' } | { kind: 'pong' } | { kind: 'failed'; message: string }
   | { kind: 'ask'; id: number; what: 'encrypt' | 'decrypt' | 'open-url' | 'free-space'; value: unknown };
+
+const PING = 5000, MISSED = 9;
 
 /**
  * Runs storage and sync in a separate process. If it dies for any reason the windows stay open,
@@ -21,6 +23,11 @@ export class EngineHost extends EventEmitter {
   private ready = false;
   private stopping = false;
   private crashes: number[] = [];
+  /** What the engine said about not being able to start. */
+  private reason: string | null = null;
+  private started = false;
+  private unanswered = 0;
+  private hung = false;
 
   private dataDir: string;
   private flags: string[];
@@ -28,18 +35,21 @@ export class EngineHost extends EventEmitter {
   constructor(dataDir: string, flags: string[]) { super(); this.dataDir = dataDir; this.flags = flags; }
 
   start() {
-    const child = utilityProcess.fork(path.join(__dirname, '../engine/engine.cjs'), ['--data', this.dataDir, ...this.flags], { serviceName: 'Lookout Mail Engine', stdio: 'inherit' });
+    const flags = [...this.flags, ...(this.started ? [] : ['--fresh']), ...(this.hung ? ['--hung'] : [])];
+    if (!this.started) setInterval(() => this.ping(), PING);
+    this.started = true; this.hung = false; this.unanswered = 0;
+    const child = utilityProcess.fork(path.join(__dirname, '../engine/engine.cjs'), ['--data', this.dataDir, ...flags], { serviceName: 'Lookout Mail Engine', stdio: 'inherit' });
     this.child = child;
     child.on('message', (m: FromEngine) => this.receive(m));
     child.on('exit', code => {
       if (this.child !== child) return;
       this.child = null; this.ready = false;
       for (const w of this.waiting.values()) w.reject(new Error('The mail engine restarted. Please try again.'));
-      this.waiting.clear();
+      this.waiting.clear(); this.queue = []; // their callers have just been told
       if (this.stopping) { this.emit('stopped'); return; }
       const now = Date.now();
       this.crashes = [...this.crashes.filter(t => now - t < 60_000), now];
-      this.emit('event', { type: 'engine', state: 'restarting', message: 'Reconnecting to your mail…' });
+      this.emit('event', { type: 'engine', state: 'restarting', message: this.reason ?? 'Reconnecting to your mail…' });
       // Back off if it keeps failing, so a persistent fault can't spin the machine.
       setTimeout(() => this.start(), Math.min(500 * 2 ** (this.crashes.length - 1), 15_000));
       console.error(`engine exited with code ${code}`);
@@ -54,11 +64,22 @@ export class EngineHost extends EventEmitter {
       if (m.ok) w.resolve(m.value); else w.reject(new Error(m.error));
     } else if (m.kind === 'event') this.emit('event', m.event);
     else if (m.kind === 'ready') {
-      this.ready = true;
+      this.ready = true; this.reason = null; this.unanswered = 0;
       for (const q of this.queue.splice(0)) this.child?.postMessage(q);
       this.emit('event', { type: 'engine', state: 'ready' });
-    } else if (m.kind === 'ask') void this.answer(m);
+    } else if (m.kind === 'pong') this.unanswered = 0;
+    else if (m.kind === 'failed') this.reason = m.message;
+    else if (m.kind === 'ask') void this.answer(m);
   }
+
+  /** An engine that is alive but stuck would leave the windows waiting for ever. Counting answers, not time, so a sleeping computer is no reason. */
+  private ping() {
+    if (!this.child || !this.ready || this.stopping) return;
+    if (this.unanswered >= MISSED) { console.error('the mail engine has stopped answering'); this.hung = true; this.ready = false; this.end(); return; }
+    this.unanswered++; this.child.postMessage({ kind: 'ping' });
+  }
+  /** Works on a process that is too busy to listen. */
+  private end() { const pid = this.child?.pid; try { if (pid) process.kill(pid, 'SIGKILL'); else this.child?.kill(); } catch { this.child?.kill(); } }
 
   private async answer(m: Extract<FromEngine, { kind: 'ask' }>) {
     let value: unknown = null, error: string | undefined;
@@ -91,7 +112,7 @@ export class EngineHost extends EventEmitter {
     this.stopping = true;
     if (!this.child) return Promise.resolve();
     return new Promise(resolve => {
-      const timer = setTimeout(() => { this.child?.kill(); resolve(); }, 8000);
+      const timer = setTimeout(() => { this.end(); resolve(); }, 10_000);
       this.once('stopped', () => { clearTimeout(timer); resolve(); });
       this.child!.postMessage({ kind: 'stop' });
     });
