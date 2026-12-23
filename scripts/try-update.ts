@@ -1,10 +1,10 @@
 // Proves on a real computer that one version of Outlookout replaces itself with the next: it builds two, installs the older one, and lets it find
 // the newer one on a server in here. Those copies ask that server and believe its keys, which is fixed when they are built; everything else is as in
 // what people get.
-//   node scripts/try-update.ts [folder for everything it makes]
+//   node scripts/try-update.ts [folder for everything it makes]    OUTLOOKOUT_TRY_ONLY=<part of a step's name> in front does only that one
 // On a Mac it stays inside that folder and shows no window. On Windows it installs Outlookout for whoever runs it, so there it only runs on a build machine.
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -77,8 +77,8 @@ function running(): number[] {
   if (win) return execFileSync('powershell', ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter "Name='Outlookout.exe'" | Where-Object { $_.CommandLine -notmatch '--type=' } | ForEach-Object { $_.ProcessId }`], { encoding: 'utf8' }).split(/\s+/).filter(Boolean).map(Number);
   return execFileSync('ps', ['-axo', 'pid=,comm='], { encoding: 'utf8' }).split('\n').filter(l => l.trim().endsWith(`${app}/Contents/MacOS/Outlookout`)).map(l => parseInt(l, 10));
 }
-/** On Windows the installer has a few things to do after the new program is there, and whoever starts it before that makes way for it. */
-const busy = () => win && execFileSync('tasklist', ['/FI', `IMAGENAME eq ${NAME}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8' }).includes(NAME), replaced = async () => { await until('the new version', () => installed() === NEW && !busy()); };
+/** On Windows nobody may look at the program while the installer is at work: that alone would keep it from being replaced. */
+const busy = () => win && execFileSync('tasklist', ['/FI', `IMAGENAME eq ${NAME}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8' }).includes('Outlookout-Windows'), replaced = async () => { await until('the new version', () => !busy() && installed() === NEW, 180); };
 const kept = () => { try { return JSON.parse(readFileSync(path.join(data, 'Updates', 'state.json'), 'utf8')) as { ran: string; installing: unknown; ready: unknown; failed: { why: string; times: number } | null }; } catch { return null; } };
 const left = () => win ? [] : readdirSync(home).filter(f => f !== 'Outlookout.app');
 /** Something of a person's own, which has to be there afterwards too. */
@@ -130,7 +130,7 @@ if (win) steps.push(
   }],
   ['somebody who opens it while it is being replaced gets the new version a moment later', async () => {
     await publish(path.join(work, NEW)); await install(OLD); const c = await start(); await ready(c); await quit(c);
-    spawn(app, [], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref(); await until('the new version to have started', () => installed() === NEW && !busy() && running().length && kept()?.ran === NEW); await kill();
+    spawn(app, [], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref(); await until('the new version to have started', () => !busy() && installed() === NEW && running().length && kept()?.ran === NEW, 180); await kill();
   }],
 );
 else {
