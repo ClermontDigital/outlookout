@@ -27,6 +27,11 @@
   "devDependencies": {
     "@fluentui/svg-icons": "^1.1.348",
     "@fontsource/poppins": "^5.3.1",
+    "@sigstore/bundle": "^5.0.1",
+    "@sigstore/mock": "^0.13.3",
+    "@sigstore/protobuf-specs": "^0.5.2",
+    "@sigstore/tuf": "^5.0.2",
+    "@sigstore/verify": "^4.1.5",
     "@types/mailparser": "^3.9.0",
     "@types/node": "^24.19.5",
     "@types/nodemailer": "^8.0.2",
@@ -45,6 +50,7 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "smtp-server": "^3.23.1",
+    "tuf-js": "^6.0.3",
     "typescript": "^7.1.2",
     "vite": "^8.4.5"
   },
