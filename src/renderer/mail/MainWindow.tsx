@@ -1,7 +1,8 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { boot, get, openDialog, saveSettings, set, useStore } from '../lib/store.ts';
+import { Toasts } from '../dialogs/Toasts.tsx';
 import { FolderPane } from './FolderPane.tsx';
-import { AppBar, Banner, MainTitle, Splitter, StatusBar, Toasts, useBadge } from './Frame.tsx';
+import { AppBar, Banner, MainTitle, Splitter, StatusBar, useBadge } from './Frame.tsx';
 import { Icon } from '../lib/icons.tsx';
 import { useMainKeys } from './keys.ts';
 import { MailDialogs } from './MailDialogs.tsx';
@@ -39,20 +40,20 @@ function Mail() {
 }
 
 export default function MainWindow() {
-  const ready = useStore(s => s.ready), module = useStore(s => s.module), dialog = useStore(s => s.dialog), skin = useStore(s => s.settings?.skin), backstage = useUi(u => u.backstage);
+  const ready = useStore(s => s.ready), module = useStore(s => s.module), skin = useStore(s => s.settings?.skin), backstage = useUi(u => u.backstage);
   const [error, setError] = useState('');
   useEffect(() => { boot().then(() => {
     const real = get().accounts.filter(a => a.kind !== 'local');
     // One account opens straight to its own inbox, as Outlook does.
     if (real.length === 1) { const i = get().folders.find(f => f.role === 'inbox' && f.accountId === real[0]!.id); if (i) set(s => ({ query: { ...s.query, folder: i.id } })); }
-    if (!get().accounts.length) openDialog('add-account', { firstRun: true });
+    if (!real.length && !get().accounts.length) openDialog('add-account', { firstRun: true });
   }, e => setError((e as Error).message)); }, []);
   useMainKeys();
   if (!ready) return error ? <div className="reading none"><Icon name="warning" size={48} /><p>{error}</p></div> : null;
-  return <Ready module={module} dialog={!!dialog} skin={skin} backstage={backstage} />;
+  return <Ready module={module} skin={skin} backstage={backstage} />;
 }
 
-function Ready({ module, dialog, skin, backstage }: { module: string; dialog: boolean; skin: string; backstage: boolean }) {
+function Ready({ module, skin, backstage }: { module: string; skin: string; backstage: boolean }) {
   useBadge();
   const Other = module === 'calendar' ? Calendar : module === 'people' ? People : module === 'tasks' ? Tasks : null;
   return <div className={`main-window${skin === 'classic' && module !== 'mail' ? ' rail-below' : ''}`}>
@@ -62,6 +63,6 @@ function Ready({ module, dialog, skin, backstage }: { module: string; dialog: bo
     <div className="keep" hidden={!!Other}><Shell ribbon={<MailRibbon />}><Mail /></Shell></div>
     {Other && <Suspense fallback={<Shell ribbon={<Ribbon tabs={[]} onFile={openFile} />}>{null}</Shell>}><Other /></Suspense>}
     <StatusBar /><Toasts /><MailDialogs />
-    <Suspense fallback={null}>{dialog && <DialogHost />}{backstage && <Backstage onClose={() => setUi({ backstage: false })} />}</Suspense>
+    <Suspense fallback={null}><DialogHost />{backstage && <Backstage onClose={() => setUi({ backstage: false })} />}</Suspense>
   </div>;
 }

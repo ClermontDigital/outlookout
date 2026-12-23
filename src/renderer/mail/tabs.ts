@@ -53,9 +53,9 @@ export function useMailTabs(): RibbonTab[] {
     const g = messageGroups(t), f = folderById(query.folder), size = 'large' as const;
     const newItems = (): MenuItem[] => [
       { label: 'Email message', icon: 'mail', shortcut: shortcut('Ctrl+N'), run: () => act.compose('new') }, 'separator',
-      { label: 'Appointment', icon: 'calendar_add', run: () => { set({ module: 'calendar' }); later('new-appointment'); } },
-      { label: 'Contact', icon: 'person_add', run: () => { set({ module: 'people' }); later('new-contact'); } },
-      { label: 'Task', icon: 'task_list_ltr', run: () => { set({ module: 'tasks' }); later('new-task'); } }];
+      { label: 'Appointment', icon: 'calendar_add', run: () => { set({ module: 'calendar' }); later(); } },
+      { label: 'Contact', icon: 'person_add', run: () => { set({ module: 'people' }); later(); } },
+      { label: 'Task', icon: 'task_list_ltr', run: () => { set({ module: 'tasks' }); later(); } }];
     const pane: RibbonItem = { id: 'pane', label: 'Reading Pane', icon: settings.readingPane === 'bottom' ? 'panel_bottom' : 'panel_right', size, tone: 'blue', menu: () => choice('readingPane', [['right', 'Right'], ['bottom', 'Bottom'], ['off', 'Off']]) };
     return [
       { id: 'home', label: 'Home', groups: [
@@ -79,13 +79,13 @@ export function useMailTabs(): RibbonTab[] {
         { label: 'Arrangement', items: [{ id: 'expand', label: 'Expand All Groups', icon: 'chevron_down', disabled: query.sort === 'size', run: () => list.toggleAllGroups(true) }, { id: 'collapse', label: 'Collapse All Groups', icon: 'chevron_right', disabled: query.sort === 'size', run: () => list.toggleAllGroups(false) }] },
         { label: 'Appearance', items: [{ id: 'theme', label: 'Theme', icon: 'color', size, tone: 'purple', menu: themeItems }, { id: 'skin', label: 'Skin', icon: 'paint_brush', size, tone: 'orange', menu: () => choice('skin', SKINS.map(s => [s.id, s.name])) },
           { id: 'ribbon-style', label: 'Ribbon Style', icon: 'layout_row_two', size, menu: () => choice('ribbon', [['classic', 'Classic ribbon'], ['simplified', 'Simplified ribbon']]) }] }] },
-      { id: 'help', label: 'Help', groups: [{ label: 'Help', items: [{ id: 'shortcuts', label: 'Keyboard Shortcuts', icon: 'keyboard', size, tone: 'blue', run: () => setUi({ shortcuts: true }) },
-        { id: 'health', label: 'Mailbox Health', icon: 'heart_pulse', size, tone: 'red', run: () => openDialog('health') }, { id: 'about', label: 'About Lookout', icon: 'info', size, run: () => setUi({ about: true }) }] }] },
+      { id: 'help', label: 'Help', groups: [{ label: 'Help', items: [{ id: 'shortcuts', label: 'Keyboard Shortcuts', icon: 'keyboard', size, tone: 'blue', run: () => openDialog('shortcuts') },
+        { id: 'health', label: 'Mailbox Health', icon: 'heart_pulse', size, tone: 'red', run: () => openDialog('health') }, { id: 'about', label: 'About Lookout', icon: 'info', size, run: () => openDialog('about') }] }] },
     ];
   }, [selection, state, folders, categories, settings, query, accounts]);
 }
 /** The other module loads on demand; give it a moment to start listening. */
-const later = (name: string) => setTimeout(() => command(name), 400);
+const later = () => setTimeout(() => command('new-item'), 400);
 
 // ---- folder commands, shared by the ribbon and the folder pane's right-click menu --------------
 export function newFolder(accountId: string | undefined, parentId: number | null) {

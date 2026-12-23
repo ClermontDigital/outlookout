@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { call, isMac, isWindows, shortcut } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
-import { dismissToast, get, openDialog, saveSettings, set, useStore, type Module } from '../lib/store.ts';
+import { get, openDialog, saveSettings, set, useStore, type Module } from '../lib/store.ts';
 import * as act from './actions.ts';
 import { count } from './format.ts';
 import { useMailList } from './list.ts';
@@ -49,12 +49,6 @@ export function StatusBar() {
 export function Banner() {
   const e = useStore(s => s.engine);
   return e.state === 'ready' ? null : <div className="engine-banner" role="status"><Icon name={e.state === 'repairing' ? 'shield_checkmark' : 'arrow_sync'} size={16} />{e.message ?? (e.state === 'repairing' ? 'Checking your mailbox. Your mail is safe.' : 'Reconnecting to your mail…')}</div>;
-}
-
-export function Toasts() {
-  const toasts = useStore(s => s.toasts);
-  return <div className="toasts" role="status" aria-live="polite">{toasts.map(t => <div key={t.id} className={`toast${t.error ? ' error' : ''}`}><Icon name={t.error ? 'error_circle' : 'checkmark_circle'} size={18} /><span>{t.text}</span>
-    {t.action && <button type="button" className="link" onClick={() => { t.action!.run(); dismissToast(t.id); }}>{t.action.label}</button>}<button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => dismissToast(t.id)}><Icon name="dismiss" size={14} /></button></div>)}</div>;
 }
 
 type Sized = 'folderPaneWidth' | 'listWidth' | 'listHeight';
