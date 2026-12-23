@@ -286,7 +286,8 @@ export class Manager {
   secrets(id: string): SecretHolder {
     const { store, encrypt, decrypt } = this.o, own = this.owner(id);
     return {
-      secret: async () => { let s = this.secretCache.get(own); if (!s) { const read = JSON.parse(await decrypt(store.encryptedSecret(own) ?? '') || '{}') as Secret; this.secretCache.set(own, s = this.secretCache.get(own) ?? read); } return s; },
+      // One that can't be read stays where it is: next time that may be different.
+      secret: async () => { let s = this.secretCache.get(own); if (!s) { const read = JSON.parse(await decrypt(store.encryptedSecret(own) ?? '').catch((e: Error) => { throw new MailError('auth', e.message); }) || '{}') as Secret; this.secretCache.set(own, s = this.secretCache.get(own) ?? read); } return s; },
       saveSecret: async s => { this.secretCache.set(own, s); store.updateAccount(own, { secret: await encrypt(JSON.stringify(s)) }); },
     };
   }

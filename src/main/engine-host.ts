@@ -81,14 +81,22 @@ export class EngineHost extends EventEmitter {
   /** Works on a process that is too busy to listen. */
   private end() { const pid = this.child?.pid; try { if (pid) process.kill(pid, 'SIGKILL'); else this.child?.kill(); } catch { this.child?.kill(); } }
 
+  /**
+   * On a Mac, saved sign-ins belong to the exact program that saved them, so after an update the system may ask whether the new one may
+   * read them. Someone who says no is asked again at the next start, and not for every account every few seconds.
+   */
+  private refused = false;
   private async answer(m: Extract<FromEngine, { kind: 'ask' }>) {
     let value: unknown = null, error: string | undefined;
     try {
       if (m.what === 'encrypt') {
         // Passwords and tokens are only ever stored encrypted by Windows DPAPI or the macOS Keychain.
-        if (!safeStorage.isEncryptionAvailable()) throw new Error('This computer has no secure place to keep passwords.');
+        if (!safeStorage.isEncryptionAvailable()) throw new Error(process.platform === 'darwin' ? 'Your Mac didn\'t let Outlookout keep your password safely. Quit Outlookout, open it again, and choose Always Allow when your Mac asks.' : 'This computer has no secure place to keep passwords.');
         value = safeStorage.encryptString(String(m.value)).toString('base64');
-      } else if (m.what === 'decrypt') value = safeStorage.decryptString(Buffer.from(String(m.value), 'base64'));
+      } else if (m.what === 'decrypt') {
+        if (process.platform === 'darwin' && (this.refused ||= !safeStorage.isEncryptionAvailable())) throw new Error('Your Mac didn\'t let Outlookout read its saved sign-in. Open Outlookout again and choose Always Allow, or sign in again here.');
+        try { value = safeStorage.decryptString(Buffer.from(String(m.value), 'base64')); } catch { throw new Error('The saved sign-in can\'t be read on this computer any more. Please sign in again.'); }
+      }
       else if (m.what === 'open-url') {
         const url = new URL(String(m.value));
         if (url.protocol !== 'https:') throw new Error('Refusing to open that address');

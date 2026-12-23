@@ -149,3 +149,17 @@ test('a shared mailbox uses its owner\'s sign-in, and both see a renewed one', a
   x.store.updateAccount(owner, { secret: '{"refreshToken":"r3"}' }); x.manager.signedIn(owner);
   assert.equal((await b.secret()).refreshToken, 'r3');
 });
+
+test('a saved sign-in that can’t be read asks for a new one, and is still there for the next start', async t => {
+  let asked = 0, readable = false;
+  const x = setup(t), secret = () => x.store.encryptedSecret(x.id), before = secret();
+  const manager = new Manager({ store: x.store, emit: () => {}, encrypt: async s => s, onFatal: e => { throw e; },
+    decrypt: async s => { asked++; if (!readable) throw new Error('Your Mac didn’t let Outlookout read its saved sign-in.'); return s; },
+    makeProvider: async c => { await c.secret(); return { sync: async () => {}, wait: (_ms, signal) => new Promise(r => { signal.addEventListener('abort', () => r()); }), execute: async () => {}, fetchBody: async () => Buffer.from(''), send: async () => ({ savedToSent: false }), close: async () => {} } as Provider; } });
+  t.after(() => manager.stop()); manager.start();
+  await until(() => manager.status(x.id).state === 'auth');
+  assert.equal(manager.status(x.id).message, 'Your Mac didn’t let Outlookout read its saved sign-in.');
+  await new Promise(r => setTimeout(r, 1000)); assert.ok(asked <= 3, `each part of an account asks once, not again and again (${asked})`);
+  assert.equal(secret(), before, 'nothing was thrown away');
+  readable = true; manager.wake('full'); await until(() => manager.status(x.id).state === 'idle');
+});
