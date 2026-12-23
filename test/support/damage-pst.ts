@@ -8,22 +8,24 @@ import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { PstItem } from '../../src/engine/importers/pst-items.ts';
 
 const hash = (...x: (string | Uint8Array)[]) => { const h = createHash('sha256'); for (const v of x) h.update(v).update('\0'); return h.digest('hex').slice(0, 20); };
-type Result = { items: [key: string, marked: boolean, about: string][]; bad: number; error?: string };
+type Item = [key: string, marked: boolean, about: string];
+/** aside: items in folders meant only for Outlook itself. They are not brought in, but once such a folder's own record is gone nothing tells it from any other. */
+type Result = { items: Item[]; bad: number; error?: string; aside?: string[] };
 
-async function ours(file: string): Promise<Result> {
+async function ours(file: string, all: boolean): Promise<Result> {
   const { PstReader } = await import('../../src/engine/importers/pst-items.ts'), out: Result = { items: [], bad: 0 };
   try {
-    const r = new PstReader(file, undefined, Date.UTC(2026, 0, 1));
-    for (const i of r.items()) {
-      if (i.type === 'bad') out.bad++;
+    const r = new PstReader(file, undefined, Date.UTC(2026, 0, 1)), view = (i: PstItem): Item | null => {
       // A message's own words and files. Addresses may differ when what they were looked up in is gone.
-      else if (i.type === 'message') { const text = Buffer.from(i.raw).toString('latin1'); out.items.push([hash(text.replace(/^(from|to|cc|bcc|sender):[^\r\n]*(\r\n[ \t][^\r\n]*)*\r\n/gim, '').replace(/--=_[\w.-]+|boundary="[^"]*"/g, '')), i.damaged, `${i.path.join('/')}: ${i.meta.subject}`.slice(0, 80)]); }
-      else if (i.type === 'events') out.items.push([hash(JSON.stringify(i.events.map(e => ({ ...e, organizer: '', attendees: e.attendees.length })))), i.damaged, i.events[0]?.subject ?? '']);
-      else if (i.type === 'contact') out.items.push([hash(JSON.stringify(i.contact)), i.damaged, i.contact.name]);
-      else if (i.type === 'task') out.items.push([hash(JSON.stringify(i.task)), i.damaged, i.task.subject]);
-    }
+      if (i.type === 'message') { const text = Buffer.from(i.raw).toString('latin1'); return [hash(text.replace(/^(?:(?:from|to|cc|bcc|sender):|attendee[;:])[^\r\n]*(\r\n[ \t][^\r\n]*)*\r\n/gim, '').replace(/--=_[\w.-]+|boundary="[^"]*"/g, '')), i.damaged, `${i.path.join('/')}: ${i.meta.subject}`.slice(0, 80)]; }
+      if (i.type === 'events') return [hash(JSON.stringify(i.events.map(e => ({ ...e, organizer: '', attendees: e.attendees.length })))), i.damaged, i.events[0]?.subject ?? ''];
+      return i.type === 'contact' ? [hash(JSON.stringify(i.contact)), i.damaged, i.contact.name] : i.type === 'task' ? [hash(JSON.stringify(i.task)), i.damaged, i.task.subject] : null;
+    };
+    for (const i of r.items()) { if (i.type === 'bad') out.bad++; const v = view(i); if (v) out.items.push(v); }
+    if (all) { const x = r as any, placed = new Set(x.places.flatMap((p: any) => p.ids)); out.aside = []; for (let n = 0; n < x.file.nodes.n; n++) { const id = x.file.nodes.at(n, 0); if ((id & 31) === 4 && !placed.has(id)) try { x.file.begin(); const v = view(x.item(id, { path: [], deleted: false })); if (v) out.aside.push(v[0]); } catch { /* not readable in the whole file either */ } } }
   } catch (e) { out.error = (e as Error).message; }
   return out;
 }
@@ -41,7 +43,7 @@ function theirs(file: string): Result {
 }
 
 if (process.argv[2] === '--one') {
-  const real = console.log; console.log = console.error = () => {}; const r = process.argv[3] === 'ours' ? await ours(process.argv[4]!) : theirs(process.argv[4]!); real(JSON.stringify(r)); process.exit(0);
+  const real = console.log; console.log = console.error = () => {}; const r = process.argv[3] !== 'lib' ? await ours(process.argv[4]!, process.argv[3] === 'all') : theirs(process.argv[4]!); real(JSON.stringify(r)); process.exit(0);
 }
 const [dir, work, only = ''] = process.argv.slice(2); if (!dir || !work) { console.error('Usage: node test/support/damage-pst.ts <folder of samples> <empty folder> [part of a file name]'); process.exit(2); }
 const run = (who: string, file: string): Result & { ms: number } => { const t = performance.now(), r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--one', who, file], { encoding: 'utf8', timeout: 180_000, maxBuffer: 1e9 }), ms = Math.round(performance.now() - t); try { return { ...JSON.parse(r.stdout), ms }; } catch { return { items: [], bad: 0, error: r.error ? 'no answer in three minutes' : `the process died (${r.signal ?? r.status})`, ms }; } };
@@ -55,9 +57,9 @@ const DAMAGE: [string, (b: Buffer) => Buffer][] = [
 ];
 let unmarked = 0; const cell = (n: number, of: number) => `${n}/${of}`.padStart(9);
 for (const name of readdirSync(dir).filter(f => /\.(pst|ost)$/i.test(f) && f.includes(only)).sort()) {
-  const file = path.join(dir, name), good = run('ours', file), base = run('lib', file); if (good.items.length < 10) continue;
+  seed = 1; const file = path.join(dir, name), good = run('all', file), aside = new Set(good.aside), base = run('lib', file); if (good.items.length < 10) continue;
   const known = (r: Result) => { const m = new Map<string, number>(); for (const [k] of r.items) m.set(k, (m.get(k) ?? 0) + 1); return m; };
-  const score = (r: Result, all: Map<string, number>) => { const left = new Map(all); let whole = 0, marked = 0; const odd: string[] = []; for (const [k, m, about] of r.items) { const n = left.get(k) ?? 0; if (n) { left.set(k, n - 1); whole++; } else if (m) marked++; else odd.push(about); } return { whole, marked, odd }; };
+  const score = (r: Result, all: Map<string, number>) => { const left = new Map(all); let whole = 0, marked = 0; const odd: string[] = []; for (const [k, m, about] of r.items) { const n = left.get(k) ?? 0; if (n) { left.set(k, n - 1); whole++; } else if (m) marked++; else if (!aside.has(k)) odd.push(about); } return { whole, marked, odd }; };
   console.log(`\n${name}, ${good.items.length} items (library ${base.items.length})\n${' '.repeat(32)}     whole   marked  unmarked  reported lost     time |   library`);
   for (const [what, harm] of DAMAGE) {
     const copy = path.join(work, `broken${path.extname(name)}`); writeFileSync(copy, harm(readFileSync(file)));

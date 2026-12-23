@@ -39,7 +39,7 @@ class Names {
   constructor(file: PstFile) {
     const node = file.node(0x61), before = file.faults; if (!node) return;
     try { this.read(file, node); } catch (e) { onlyDamage(e); file.faults++; }
-    this.sound = file.faults === before && this.ids.size > 0;
+    this.sound = file.faults === before && this.ids.size > 0 && !file.doubt(0x61);
   }
   private read(file: PstFile, node: NodeRef) {
     const p = file.props(node), guids = p.bytes(2), entries = p.bytes(3), strings = p.bytes(4); if (!entries) return;
@@ -117,7 +117,7 @@ export class PstReader {
   }
   private item(id: number, place: Place): PstItem extends infer P ? P extends { at: number } ? Omit<P, 'at'> : never : never {
     const before = this.file.faults, node = this.file.node(id); if (!node) throw new PstError('This item is missing from the file.');
-    const p = this.file.props(node), kind = p.text(0x1a), hurt = () => this.file.faults > before;
+    const p = this.file.props(node), kind = p.text(0x1a), hurt = () => this.file.faults > before; if (this.file.doubt(id)) this.file.faults++;
     if (!this.names.sound && /^IPM\.(Appointment|Contact|DistList|Task|Schedule)/i.test(kind)) this.file.faults++;
     if (!place.deleted) {
       if (/^IPM\.Appointment/i.test(kind)) { const events = this.events(p); return { type: 'events', events, damaged: hurt() }; }

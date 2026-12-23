@@ -48,8 +48,9 @@ export class Index {
     this.n++;
   }
   at(i: number, col: number): number { return this.cols[col]![i >> CHUNK]![i & (2 ** CHUNK - 1)]!; }
-  find(key: number): number {
-    for (let a = 0, b = this.n - 1; a <= b;) { const m = (a + b) >>> 1, k = this.at(m, 0); if (k === key) return m; if (k < key) a = m + 1; else b = m - 1; }
+  /** Looks among the first n rows, which have to be sorted. */
+  find(key: number, n = this.n): number {
+    for (let a = 0, b = n - 1; a <= b;) { const m = (a + b) >>> 1, k = this.at(m, 0); if (k === key) return m; if (k < key) a = m + 1; else b = m - 1; }
     return -1;
   }
   /** Of two rows with the same key, the one added first is kept. */
@@ -71,13 +72,16 @@ const LAYOUTS: Record<'ansi' | 'unicode' | 'big', Layout> = {
 };
 const NODES = 0x81, BLOCKS = 0x80;
 type Range = [from: number, to: number];
+/** A part of an index that could not be read. gone: the page with the entries themselves was lost, so any other copy of it is out of date. */
+type Lost = [from: number, to: number, gone: boolean];
 type Weak = [range: Range, page: Buffer];
+const within = (list: Range[], key: number) => { let a = 0, b = list.length; while (a < b) { const m = (a + b) >> 1; if (list[m]![0] <= key) a = m + 1; else b = m; } return a > 0 && key < list[a - 1]![1]; };
 /** Index pages found by looking through the whole file, some of them long out of date. */
 class Leaves {
   private id: number[] = []; private at: number[] = []; private first: number[] = []; private last: number[] = [];
   add(id: number, at: number, first: number, last: number) { if (last >= first) { this.id.push(id); this.at.push(at); this.first.push(first); this.last.push(last); } }
   /** Which page to believe for which stretch of ids: always the newest that covers it. */
-  *newest(): Generator<[at: number, from: number, to: number]> {
+  *newest(): Generator<[at: number, from: number, to: number, id: number]> {
     const { id, at, first, last } = this, order = Uint32Array.from(id, (_, i) => i).sort((a, b) => first[a]! - first[b]!), heap: number[] = [];
     const above = (a: number, b: number) => id[heap[a]!]! > id[heap[b]!]!, swap = (a: number, b: number) => { const x = heap[a]!; heap[a] = heap[b]!; heap[b] = x; };
     const push = (i: number) => { let c = heap.push(i) - 1; for (let p = (c - 1) >> 1; c && above(c, p); c = p, p = (c - 1) >> 1) swap(c, p); };
@@ -89,7 +93,7 @@ class Leaves {
       if (!heap.length) continue;
       const top = heap[0]!; let to = last[top]!;
       for (; n < order.length && first[order[n]!]! <= to; push(order[n++]!)) if (id[order[n]!]! > id[top]!) { to = first[order[n]!]! - 1; break; }
-      yield [at[top]!, from, to]; from = to + 1;
+      yield [at[top]!, from, to, id[top]!]; from = to + 1;
     }
   }
 }
@@ -112,6 +116,9 @@ export class PstFile {
   private nodes = new Index('uffu'); // id, data block, sub-node block, parent
   private blocks = new Index('fuu'); // id, place in file / 64, stored size + full size * 65536
   private spare: Map<number, [at: number, sizes: number]> | null = null; // other intact copies of blocks
+  private freed = new Index('fuu'); // blocks found lying about that the index has no use for any more
+  /** Ids of nodes known only from an old index page, from one of unknown age, and from a damaged one. Then those of blocks for which the index was lost, and for which only old pages of it are left. */
+  private outdated: Range[] = []; private undated: Range[] = []; private doubtful: Range[] = []; private unlisted: Range[] = []; private stale: Range[] = [];
   private byParent: Uint32Array | null = null;
   private left = { ...BUDGET };
   private progress: Progress;
@@ -131,9 +138,9 @@ export class PstFile {
       const { wide, big } = this.layout;
       this.crypt = version === null ? 0 : h[wide ? 513 : 461]!;
       if (this.crypt > 2) throw new PstError('This file is locked to a work account on the computer that made it, so its contents can\'t be read here. Open it in Outlook on that computer and export it to a new .pst file.');
-      const lost: Record<number, Range[]> = { [NODES]: [], [BLOCKS]: [] }, weak: Record<number, Weak[]> = { [NODES]: [], [BLOCKS]: [] };
-      for (const [kind, at] of [[NODES, wide ? 224 : 188], [BLOCKS, wide ? 240 : 196]] as const)
-        if (version === null) lost[kind]!.push([0, Infinity]); else this.walk(kind, wide ? u64(h, at) : u32(h, at), [0, Infinity], 99, lost[kind]!, weak[kind]!, new Set());
+      const lost: Record<number, Lost[]> = { [NODES]: [], [BLOCKS]: [] }, weak: Record<number, Weak[]> = { [NODES]: [], [BLOCKS]: [] };
+      for (const [kind, at] of [[NODES, wide ? 216 : 184], [BLOCKS, wide ? 232 : 192]] as const)
+        if (version === null) lost[kind]!.push([0, Infinity, false]); else this.walk(kind, h, at, [0, Infinity], 99, lost[kind]!, weak[kind]!, new Set());
       if (lost[NODES]!.length || lost[BLOCKS]!.length) { this.damaged = true; this.search(lost, weak); }
       this.nodes.sort(); this.blocks.sort(); if (version === null) this.crypt = this.scrambling();
       if (!this.nodes.n) throw new PstError(version === null ? 'This is not an Outlook data file.' : 'This file is too badly damaged. Nothing that could be read is left of its index.');
@@ -141,7 +148,7 @@ export class PstFile {
   }
   close() { closeSync(this.fd); }
   /** Bytes used to hold the file's indexes. */
-  get memory() { return this.nodes.bytes + this.blocks.bytes + (this.byParent?.byteLength ?? 0); }
+  get memory() { return this.nodes.bytes + this.blocks.bytes + this.freed.bytes + (this.byParent?.byteLength ?? 0); }
   /** Call before each item, so that a file built to waste time or memory can't. */
   begin() { this.left = { ...BUDGET }; }
 
@@ -179,27 +186,31 @@ export class PstFile {
       if (at % 64 || at >= this.size) this.faults++; else add(id - id % 2, at / 64, cb + (big ? u16(p, o + 18) : cb) * 65536);
     }
   }
-  private walk(kind: number, at: number, range: Range, above: number, lost: Range[], weak: Weak[], seen: Set<number>) {
-    const { page, trailer, counts, wide, big } = this.layout, p = this.read(at, page), t = page - trailer, level = p[counts + (big ? 5 : 3)] ?? 99;
-    if (p.length < page || p[t] !== kind || p[t + 1] !== kind || level >= above || level > 12 || seen.has(at)) { lost.push(range); return; }
+  /** Reads the page that b points to, at o, with its id and its place. */
+  private walk(kind: number, b: Buffer, o: number, range: Range, above: number, lost: Lost[], weak: Weak[], seen: Set<number>) {
+    const { page, trailer, counts, wide, big } = this.layout, id = wide ? u64(b, o) : u32(b, o), at = wide ? u64(b, o + 8) : u32(b, o + 4), p = this.read(at, page), t = page - trailer, level = p[counts + (big ? 5 : 3)] ?? 99;
+    if (p.length < page || p[t] !== kind || p[t + 1] !== kind || level >= above || level > 12 || seen.has(at)) { lost.push([...range, above === 1]); return; }
     seen.add(at);
     // Some tools leave the checksum empty. A wrong one means better copies are used first, and this page last.
     const sum = u32(p, wide ? t + 4 : t + 8);
-    if (sum && sum !== checksum(p.subarray(0, t))) { lost.push(range); if (!level) weak.push([range, p]); return; }
+    if (sum && sum !== checksum(p.subarray(0, t)) || id !== (wide ? u64(p, t + 8) : u32(p, t + 4))) { lost.push([...range, !level || above === 1]); if (!level && sum && sum !== checksum(p.subarray(0, t))) weak.push([range, p]); return; }
     if (!level) { const index = kind === NODES ? this.nodes : this.blocks; this.leaf(kind, p, null, (...v) => index.add(...v)); return; }
     const size = wide ? 24 : 12, n = this.count(p, size), key = (i: number) => wide ? u64(p, i * size) : u32(p, i * size);
-    for (let i = 0; i < n; i++) this.walk(kind, wide ? u64(p, i * size + 16) : u32(p, i * size + 8), [i ? key(i) : range[0], i + 1 < n ? key(i + 1) : range[1]], level, lost, weak, seen);
+    for (let i = 0; i < n; i++) this.walk(kind, p, i * size + (wide ? 8 : 4), [i ? key(i) : range[0], i + 1 < n ? key(i + 1) : range[1]], level, lost, weak, seen);
   }
   /** Read the whole file once for index pages and blocks that the index should have led to, and for second copies of blocks. */
-  private search(lost: Record<number, Range[]>, weak: Record<number, Weak[]>) {
+  private search(lost: Record<number, Lost[]>, weak: Record<number, Weak[]>) {
     const { page, trailer, counts, align, tail, max, wide, big } = this.layout, t = page - trailer, step = 2 ** 24;
     // Old copies of index pages survive in unused space. Newer pages have higher ids, and each is the whole truth about the ids between its first and last.
     const pages: Record<number, Leaves> = { [NODES]: new Leaves(), [BLOCKS]: new Leaves() }, loose = new Index('fuu'), key = (kind: number, b: Buffer, o: number) => kind === NODES || !wide ? u32(b, o) : u64(b, o);
+    // What pages one level up say about how new the pages with the entries should be.
+    const due = new Leaves(), pageId = (b: Buffer, o: number) => wide ? u64(b, o) : u32(b, o);
     this.spare = new Map(); this.blocks.sort();
     for (let base = 0; base < this.size; base += step) {
       const lead = Math.min(base, 65536 + align), b = this.read(base - lead, step + lead);
       for (let o = lead; o + page <= b.length; o += page) {
-        const kind = b[o + t]!; if (b[o + counts + (big ? 5 : 3)] !== 0 || !lost[kind]?.length || !valid(b, o, this.layout)) continue;
+        const kind = b[o + t]!, level = b[o + counts + (big ? 5 : 3)]!; if (level > 1 || (level && kind !== NODES) || !lost[kind]?.length || !valid(b, o, this.layout)) continue;
+        if (level) { const w = wide ? 24 : 12, n = this.count(b.subarray(o, o + page), w); for (let i = 0; i < n; i++) due.add(pageId(b, o + i * w + w / 3), 0, u32(b, o + i * w), i + 1 < n ? u32(b, o + (i + 1) * w) - 1 : 2 ** 32); continue; }
         const size = kind === NODES ? wide ? 32 : 16 : wide ? 24 : 12, n = this.count(b.subarray(o, o + page), size); if (n) pages[kind]!.add(wide ? u64(b, o + t + 8) : u32(b, o + t + 4), base - lead + o, key(kind, b, o), key(kind, b, o + (n - 1) * size));
       }
       for (let end = lead + align; end <= b.length; end += align) {
@@ -212,13 +223,20 @@ export class PstFile {
       this.progress(Math.min(this.size, base + step), this.size);
     }
     for (const [kind, index] of [[NODES, this.nodes], [BLOCKS, this.blocks]] as const) {
-      const gaps = lost[kind]!.sort((a, b) => a[0] - b[0]); let g = 0; // both lists go upwards, so one pass is enough
-      for (const [at, from, to] of pages[kind]!.newest()) {
+      const gaps = lost[kind]!.sort((a, b) => a[0] - b[0]), old = gaps.filter(g => g[2]).map(([a, b]): Range => [a, b]), newer = kind === NODES ? [...due.newest()] : [], covered: Range[] = []; let g = 0, d = 0; // all go upwards, so one pass is enough
+      for (const [at, from, to, id] of pages[kind]!.newest()) {
         while (g < gaps.length && gaps[g]![1] <= from) g++;
         const keep: Range[] = []; for (let k = g; k < gaps.length && gaps[k]![0] <= to; k++) keep.push([Math.max(gaps[k]![0], from), Math.min(gaps[k]![1], to + 1)]);
-        if (keep.length) this.leaf(kind, this.read(at, page), keep, (...v) => index.add(...v));
+        if (keep.length) { this.leaf(kind, this.read(at, page), keep, (...v) => index.add(...v)); if (kind === BLOCKS) covered.push([from, to + 1]); }
+        while (d < newer.length && newer[d]![2] < from) d++;
+        for (let k = d; k < newer.length && newer[k]![1] <= to; k++) if (newer[k]![3] > id) old.push([Math.max(from, newer[k]![1]), Math.min(to, newer[k]![2]) + 1]);
       }
-      if (kind === BLOCKS) for (let i = 0; i < loose.n; i++) index.add(loose.at(i, 0), loose.at(i, 1), loose.at(i, 2));
+      const all = gaps.map(([a, b]): Range => [a, b]), damaged = weak[kind]!.map(w => w[0]).sort((a, b) => a[0] - b[0]);
+      if (gaps.length) if (kind === BLOCKS) { this.unlisted = all; this.stale = old; } else { this.outdated = old.sort((a, b) => a[0] - b[0]); this.undated = all; this.doubtful = damaged; }
+      if (kind === BLOCKS && loose.n) {
+        index.sort(); const listed = index.n, use: number[] = []; loose.sort();
+        for (let i = 0; i < loose.n; i++) { const id = loose.at(i, 0); if (index.find(id, listed) < 0) if (within(all, id) && !within(covered, id)) index.add(id, loose.at(i, 1), loose.at(i, 2)); else this.freed.add(id, loose.at(i, 1), loose.at(i, 2)); }
+      }
       for (const [range, p] of weak[kind]!) this.leaf(kind, p, [range], (...v) => index.add(...v));
     }
   }
@@ -231,9 +249,10 @@ export class PstFile {
     return { data, sound: !sum || sum === checksum(data) };
   }
   private block(id: number): Buffer {
-    const key = id - id % 2, i = this.blocks.find(key);
+    const key = id - id % 2; let from = this.blocks, i = from.find(key);
+    if (i < 0) { from = this.freed; i = from.find(key); this.faults++; } // left over from before a change, or from something deleted
     if (i < 0) throw new PstError('Part of this item is missing from the file.');
-    let sizes = this.blocks.at(i, 2), got = this.fetch(key, this.blocks.at(i, 1) * 64, sizes % 65536);
+    let sizes = from.at(i, 2), got = this.fetch(key, from.at(i, 1) * 64, sizes % 65536);
     if (!got?.sound) {
       if (!this.spare) this.search({ [NODES]: [], [BLOCKS]: [] }, { [NODES]: [], [BLOCKS]: [] });
       const other = this.spare!.get(key), copy = other && this.fetch(key, other[0], other[1] % 65536);
@@ -262,7 +281,7 @@ export class PstFile {
   /** How big a node's data says it is, without reading it all. */
   length(id: number): number {
     if (!id) return 0; if (internal(id)) { const b = this.block(id); return b[0] === 1 && b.length >= 8 ? u32(b, 4) : b.length; }
-    const i = this.blocks.find(id - id % 2); return i < 0 ? 0 : Math.floor(this.blocks.at(i, 2) / 65536) || this.blocks.at(i, 2) % 65536;
+    const key = id - id % 2, from = this.blocks.find(key) < 0 ? this.freed : this.blocks, i = from.find(key); return i < 0 ? 0 : Math.floor(from.at(i, 2) / 65536) || from.at(i, 2) % 65536;
   }
   /** All of a node's data. Unreadable blocks become zeros, so the rest of a big attachment still lines up. */
   bytes(id: number): Buffer { const p = this.pieces(id), gap = Buffer.alloc(this.layout.max); return p.length === 1 ? p[0]! : Buffer.concat(p.map(x => x ?? gap)); }
@@ -277,6 +296,11 @@ export class PstFile {
     };
     if (id) visit(id, 0);
     return out;
+  }
+  /** True when what is known about a node comes from a damaged index page, or from an old one and nothing shows that it is still so. Data that the file still lists is not old: changing anything stores it under a new id. */
+  doubt(id: number): boolean {
+    const n = this.node(id), lost = (ranges: Range[]) => !n || [n.data, n.sub].some(b => b && within(ranges, b - b % 2));
+    return within(this.doubtful, id) || within(this.outdated, id) && lost(this.unlisted) || within(this.undated, id) && lost(this.stale);
   }
   node(id: number): (NodeRef & { parent: number }) | null { const i = this.nodes.find(id); return i < 0 ? null : { data: this.nodes.at(i, 1), sub: this.nodes.at(i, 2), parent: this.nodes.at(i, 3) }; }
   private family(): Uint32Array {

@@ -8,7 +8,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { simpleParser } from 'mailparser';
 import { Jobs } from '../../src/engine/importers/index.ts';
-import { PstFile } from '../../src/engine/importers/pst-file.ts';
+import { checksum, PstFile, signature } from '../../src/engine/importers/pst-file.ts';
 import { DAMAGED, PstReader, RECOVERED, type PstItem } from '../../src/engine/importers/pst-items.ts';
 import { streamPst } from '../../src/engine/importers/worker-client.ts';
 import { MailStore } from '../../src/engine/store/mailstore.ts';
@@ -112,6 +112,19 @@ test('damaged files: nothing altered is ever passed off as whole', () => {
   }
   function check(b: Buffer) { let r; try { r = read(b); } catch (e) { assert.match((e as Error).message, /damaged|not an Outlook/); return; } for (const m of mails(r.items)) { if (whole.has(Buffer.from(m.raw).toString('base64'))) kept++; else { assert.ok(m.damaged, `${m.meta.subject} is altered but not marked`); assert.ok(m.meta.categories!.includes(DAMAGED)); marked++; } } }
   assert.ok(kept > 1500, `${kept} kept`); assert.ok(marked > 10, `${marked} marked`);
+});
+test('damaged files: an earlier version of something is marked, however sound it looks', () => {
+  const good = writePst(many()), count = (b: Buffer, unmarked: boolean) => { const n = new Map<string, number>(); for (const m of mails(read(b).items)) if (!unmarked || !m.damaged) { const k = Buffer.from(m.raw).toString('base64'); n.set(k, (n.get(k) ?? 0) + 1); } return n; }, whole = count(Buffer.from(good), false);
+  const leaves = (page: number): number[] => good[page + 491] ? Array.from({ length: good[page + 488]! }, (_, i) => leaves(u64(good, page + i * 24 + 16))).flat() : [page], nodes = leaves(u64(good, 224)), blocks = leaves(u64(good, 240));
+  // The first item on this page once had what is now the content of the second. Both that page and that content were given up long ago, but are still in the file.
+  const page = nodes.find(p => [0, 32].every(o => (good.readUInt32LE(p + o) & 31) === 4 && good.readUInt32LE(p + o + 24) === good.readUInt32LE(nodes[2]! + 24)))!, row = blocks.flatMap(p => Array.from({ length: good[p + 488]! }, (_, i) => p + i * 24)).find(r => u64(good, r) === u64(good, page + 40))!;
+  const length = Math.ceil((good.readUInt16LE(row + 16) + 16) / 64) * 64, id = 40_000_000, block = Buffer.from(good.subarray(u64(good, row + 8), u64(good, row + 8) + length)); block.writeUInt16LE(signature(good.length, id), length - 14); block.writeBigUInt64LE(BigInt(id), length - 8);
+  const old = Buffer.from(good.subarray(page, page + 512)); old.writeBigUInt64LE(BigInt(id), 8); old.writeBigUInt64LE(1n, 504); old.writeUInt32LE(checksum(old.subarray(0, 496)), 500);
+  let marked = 0; for (const lost of [[page], [page, blocks[0]!], [page, blocks.at(-1)!], [page, u64(good, 224), blocks[0]!], [page, u64(good, 224), blocks.at(-1)!], [page, u64(good, 224), u64(good, 240)]]) {
+    const b = Buffer.concat([good, block, Buffer.alloc((512 - length % 512) % 512), old]); for (const p of lost) zero(b, p);
+    for (const [k, n] of count(b, true)) assert.ok(n <= (whole.get(k) ?? 0), `${lost.length} pages lost: ${Buffer.from(k, 'base64').toString().slice(0, 200)}`); marked += mails(read(b).items).filter(m => m.damaged).length;
+  }
+  assert.ok(marked > 2, `${marked} marked`);
 });
 test('damaged files: a broken compressed part costs one item, not the file', () => {
   const b = writePst({ ...many('big'), crypt: 0 }), whole = mails(read(Buffer.from(b)).items).length; let broken = 0; // 789c starts compressed data; its trailer is left alone, but its checksum is emptied so that it is believed
