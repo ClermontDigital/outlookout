@@ -6,6 +6,7 @@ import { unturned } from '../../shared/unsafe.ts';
 import { Careful } from './careful.ts';
 import { ContentAway, ContentDamaged, ContentMissing, ContentStore, type Origin, type Stored } from './content.ts';
 import { Db, isDamage, isStorage, keptIn, trouble, type Param, type Row } from './db.ts';
+import { Diary } from './diary.ts';
 import { writeAtomic } from './files.ts';
 import { parseSearch, SearchIndex } from './search.ts';
 import { Vault, type Verify } from './vault.ts';
@@ -73,6 +74,8 @@ export class MailStore {
   onOp: (accountId: string) => void = () => {};
   private undoStack: { label: string; run: () => void }[] = [];
   private profileFile: string;
+  /** The copy of what is in the calendar, contacts and tasks only here. */
+  diary!: Diary;
   private settingsCache: T.Settings | null = null;
 
   /** hung: the engine was stopped last time because it had stopped answering. */
@@ -93,6 +96,8 @@ export class MailStore {
       if (this.vault.replaced) this.restoreProfile();
       this.ensureLocal();
       this.carryOver();
+      this.diary = new Diary(this.db, path.join(dir, 'calendar.json'));
+      this.restoreDiary();
     } catch (e) { if (isDamage(e)) this.vault.suspect(); this.db.close(); throw e; }
   }
 
@@ -150,6 +155,18 @@ export class MailStore {
         if (!this.db.get('SELECT 1 FROM rules')) for (const r of p.rules) this.db.run('INSERT INTO rules(id,name,enabled,position,stop,conditions,actions) VALUES(?,?,?,?,?,?,?)', r.id, r.name, this.db.get('SELECT 1 WHERE ? IS NULL OR ? IN (SELECT id FROM folders)', target(r), target(r)) ? r.enabled : 0, r.position, r.stop, r.conditions, r.actions);
       });
     } catch (e) { this.vault.note('problem', `Account settings could not be read back (${(e as Error).message}).`); }
+  }
+
+  /** Once for every time the index was replaced, however often it takes to get there. */
+  private restoreDiary() {
+    if (this.vault.replaced) this.setKv('calendar-back', null);
+    if (!this.vault.restored || this.kv('calendar-back')) return;
+    try { this.diary.restore(); }
+    catch (e) {
+      if (isDamage(e) || isStorage(e) || (e as { code?: string }).code) throw e;
+      this.vault.note('problem', `The copy of your calendar, contacts and tasks could not be read back (${(e as Error).message}).`); this.diary.setAside();
+    }
+    this.setKv('calendar-back', '1');
   }
 
   // ---- accounts ----------------------------------------------------------------------------------
@@ -883,13 +900,14 @@ export class MailStore {
   }
 
   // ---- upkeep --------------------------------------------------------------------------------------
-  async backup(verify: Verify) { return this.vault.backup(this.db, verify); }
+  async backup(verify: Verify) { this.diary.save(); return this.vault.backup(this.db, verify); }
   stats() {
     const g = this.db.get<Row>('SELECT COUNT(*) n, SUM(body_state=1) b, SUM(index_state>0) i FROM messages')!, size = (f: string) => { try { return statSync(f).size; } catch { return 0; } };
     return { messages: g.n as number, bodies: (g.b ?? 0) as number, indexed: (g.i ?? 0) as number, indexBytes: this.db.bytes(), searchBytes: size(this.search.file) };
   }
   close() {
     this.shut = true; for (const t of this.repairAgain.values()) clearTimeout(t);
+    this.diary.save();
     if (this.relabelling) this.relabelArrived();
     this.dropContent(this.undeleted.splice(0)); clearTimeout(this.deleting);
     this.careful.close();

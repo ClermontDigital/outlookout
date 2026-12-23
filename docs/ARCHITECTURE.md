@@ -23,8 +23,9 @@ Three kinds of file, each with a different job (`src/engine/store`):
 | `mail.db` | Folders, message headers, flags, drafts, calendar, contacts, and changes waiting to be sent | Restored from the newest good backup, then topped up from the content files |
 | `content/0001.db`, `0002.db`… | The messages themselves, compressed, each with a SHA-256 checksum. A new file starts at about 1 GB | Everything still readable is copied out; the rest is downloaded again |
 | `search.db` | Full-text index | Deleted and rebuilt |
+| `profile.json`, `calendar.json` | Second copies of accounts, folders, rules and settings, and of the calendar, contacts and tasks kept only on this computer | Written again from the index |
 
-All are SQLite databases in write-ahead-log mode. The first two use `synchronous=FULL` and, on macOS, `fullfsync`, because an ordinary sync there leaves data in the drive's own cache.
+The first three are SQLite databases in write-ahead-log mode. The first two use `synchronous=FULL` and, on macOS, `fullfsync`, because an ordinary sync there leaves data in the drive's own cache.
 
 Rules the code keeps to:
 
@@ -36,7 +37,7 @@ Rules the code keeps to:
 6. **Nothing is given up before its replacement is safe.** The old file is set aside only once the restored one is recorded on disk, so a crash during a repair just means repairing again. Repairs run while the app is in use.
 7. **Backups are proved.** Every backup gets a full integrity check before it's kept. Because it's a page-for-page copy, that checks the live index too.
 8. **Damaged files are kept.** They're moved to `quarantine/`. Damaged content files stay there; of damaged indexes, the newest few are kept.
-9. **The content files can rebuild the index.** Each item records its account, folder and state, and accounts, folders, rules, contact groups and settings are also kept in `profile.json`. Unsent mail comes back as a draft, never as something that might be sent twice. A content file that wasn't there during a rebuild is gone through when it turns up.
+9. **The content files can rebuild the index.** Each item records its account, folder and state, and accounts, folders, rules, contact groups and settings are also kept in `profile.json`; what is in the calendar, contacts and tasks only here is in `calendar.json`. Unsent mail comes back as a draft, never as something that might be sent twice. A content file that wasn't there during a rebuild is gone through when it turns up.
 10. **No message can stop the app twice.** Messages being read are noted on disk (`careful.ts`). One that crashes or hangs the engine is left alone from then on, and shown as unreadable.
 11. **A removed account is really removed**, from the index, the content files, the search index and the backups. The exception is a damaged file already in `quarantine/`, which can still hold its mail.
 

@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import { Composer } from '../../src/engine/compose.ts';
 import { createEngine } from '../../src/engine/engine.ts';
 import { Manager } from '../../src/engine/manager.ts';
+import { Pim } from '../../src/engine/store/pim.ts';
 import { summarize } from '../../src/engine/mime.ts';
 import type { Provider } from '../../src/engine/provider.ts';
 import { imapKey, MailStore, type RemoteMessage } from '../../src/engine/store/mailstore.ts';
@@ -331,4 +332,17 @@ test('a message put back unread is completed once it can be read', async t => {
 test('an index lost before there was any mail still brings back the accounts, rules and settings', async t => {
   const dir = temp(t); let s = new MailStore(dir); const a = account(s); s.setSettings({ undoSendSeconds: 20 }); s.close(); loseIndex(dir);
   s = new MailStore(dir); await s.reconcile(summarize); assert.deepEqual(s.accounts().filter(x => x.kind !== 'local').map(x => x.id), [a.id]); assert.equal(s.settings().undoSendSeconds, 20); assert.equal(s.vault.restored, false); s.close();
+});
+
+test('the calendar, contacts and tasks kept only here come back too, with everything gone but the mail files', async t => {
+  const dir = temp(t); let s = new MailStore(dir); const a = account(s), local = s.localId(), server = account(s, 'graph'), start = new Date(2027, 2, 2, 9).getTime(); let pim = new Pim(s); keep(s, 3);
+  const event = (accountId: string, subject: string, more = {}) => pim.saveEvent({ accountId, subject, location: '', notes: 'Bring boots', start, end: start + 3_600_000, allDay: false, showAs: 'busy', category: '', reminderMinutes: 15, attendees: [], ...more });
+  event(a.id, 'Dentist'); event(server.id, 'On the server'); event(local, 'Crew', { repeat: { every: 'week', interval: 1, days: [2], nth: null, date: 2, month: 3, until: null, count: null } });
+  const dates = () => pim.events(start - 1, start + 28 * 86_400_000).map(e => `${e.subject} ${new Date(e.start).toISOString()}`).sort(), third = pim.events(start - 1, start + 28 * 86_400_000).filter(e => e.subject === 'Crew')[2]!; pim.saveEvent({ ...third, subject: 'Crew, later', start: third.start + 7_200_000, end: third.end + 7_200_000 });
+  pim.saveContact({ accountId: local, name: 'Bea', company: '', title: '', emails: ['bea@example.com'], phones: [], address: '', notes: '' }); pim.saveTask({ accountId: local, subject: 'Order timber', notes: '', due: start, done: false, importance: 1 });
+  const all = () => ({ dates: dates().filter(d => !d.startsWith('On the')), people: pim.contacts().map(c => c.name), tasks: pim.tasks().map(x => x.subject) }), before = all(); assert.equal(before.dates.length, 5); assert.equal(dates().length, 6); s.diary.save(); crash(s); loseIndex(dir);
+  for (const _ of ['at once', 'and nothing twice when it happens again']) { s = new MailStore(dir); pim = new Pim(s); assert.deepEqual(all(), before); assert.equal(dates().length, 5, 'what a server has comes from there'); await s.reconcile(summarize); s.close(); loseIndex(dir); }
+  s = new MailStore(dir); pim = new Pim(s); assert.equal(await s.backup(verify), 'ok'); pim.deleteTask(pim.tasks()[0]!.id); event(a.id, 'Since the backup'); s.diary.save(); crash(s); wreckIndex(dir);
+  s = new MailStore(dir); pim = new Pim(s); assert.deepEqual(pim.tasks(), [], 'newer than the backup'); assert.ok(dates().some(d => d.startsWith('Since the backup'))); s.close(); loseIndex(dir); writeFileSync(path.join(dir, 'calendar.json'), '{"events": [');
+  s = new MailStore(dir); assert.ok(s.vault.events.some(e => /calendar, contacts and tasks could not be read back/.test(e.text))); assert.ok(existsSync(path.join(dir, 'calendar.json.damaged'))); s.close();
 });
