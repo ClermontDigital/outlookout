@@ -19,6 +19,12 @@ const u16 = (b: Buffer, o: number) => b.readUInt16LE(o), u32 = (b: Buffer, o: nu
 /** The checksum used throughout: CRC-32 without the usual inversion at each end. */
 export const checksum = (b: Buffer) => (crc32(b, 0xffffffff) ^ 0xffffffff) >>> 0;
 export const signature = (at: number, id: number) => { const x = ((at % 2 ** 32) ^ (id % 2 ** 32)) >>> 0; return ((x >>> 16) ^ x) & 0xffff; };
+/** Outlook's two ways of scrambling text, neither of which needs a password. The second undoes itself. */
+export function unscramble(b: Buffer, id: number, how: number) {
+  if (how === 1) { for (let i = 0; i < b.length; i++) b[i] = DECODE[b[i]!]!; return; }
+  const low = id % 2 ** 32; let w = ((low >>> 16) ^ low) & 0xffff;
+  for (let i = 0; i < b.length; i++, w = (w + 1) & 0xffff) { const lo = w & 255, hi = w >> 8; b[i] = (DECODE[(SECOND[(FIRST[(b[i]! + lo) & 255]! + hi) & 255]! - hi) & 255]! - lo) & 255; }
+}
 const internal = (id: number) => id % 4 >= 2;
 
 const CHUNK = 16;
@@ -64,6 +70,27 @@ const LAYOUTS: Record<'ansi' | 'unicode' | 'big', Layout> = {
 const NODES = 0x81, BLOCKS = 0x80;
 type Range = [from: number, to: number];
 type Weak = [range: Range, page: Buffer];
+/** Index pages found by looking through the whole file, some of them long out of date. */
+class Leaves {
+  private id: number[] = []; private at: number[] = []; private first: number[] = []; private last: number[] = [];
+  add(id: number, at: number, first: number, last: number) { if (last >= first) { this.id.push(id); this.at.push(at); this.first.push(first); this.last.push(last); } }
+  /** Which page to believe for which stretch of ids: always the newest that covers it. */
+  *newest(): Generator<[at: number, from: number, to: number]> {
+    const { id, at, first, last } = this, order = Uint32Array.from(id, (_, i) => i).sort((a, b) => first[a]! - first[b]!), heap: number[] = [];
+    const above = (a: number, b: number) => id[heap[a]!]! > id[heap[b]!]!, swap = (a: number, b: number) => { const x = heap[a]!; heap[a] = heap[b]!; heap[b] = x; };
+    const push = (i: number) => { let c = heap.push(i) - 1; for (let p = (c - 1) >> 1; c && above(c, p); c = p, p = (c - 1) >> 1) swap(c, p); };
+    const pop = () => { const x = heap.pop()!; if (!heap.length) return; heap[0] = x; for (let p = 0; ;) { const l = p * 2 + 1, m = l + 1 < heap.length && above(l + 1, l) ? l + 1 : l; if (m >= heap.length || !above(m, p)) break; swap(m, p); p = m; } };
+    for (let n = 0, from = 0; n < order.length || heap.length;) {
+      if (!heap.length) from = Math.max(from, first[order[n]!]!);
+      while (n < order.length && first[order[n]!]! <= from) push(order[n++]!);
+      while (heap.length && last[heap[0]!]! < from) pop();
+      if (!heap.length) continue;
+      const top = heap[0]!; let to = last[top]!;
+      for (; n < order.length && first[order[n]!]! <= to; push(order[n++]!)) if (id[order[n]!]! > id[top]!) { to = first[order[n]!]! - 1; break; }
+      yield [at[top]!, from, to]; from = to + 1;
+    }
+  }
+}
 export interface NodeRef { data: number; sub: number }
 export type Progress = (done: number, total: number) => void;
 /** What one message may read: enough for the largest attachment that can be stored, and no more. */
@@ -100,13 +127,13 @@ export class PstFile {
       const h = this.read(0, 1024), version = h.length >= 516 && h.toString('latin1', 0, 4) === '!BDN' ? u16(h, 10) : null;
       this.layout = version === null ? this.guess() : version >= 36 ? LAYOUTS.big : version >= 20 ? LAYOUTS.unicode : LAYOUTS.ansi;
       const { wide, big } = this.layout;
-      this.crypt = version === null ? Number(!big) : h[wide ? 513 : 461]!;
+      this.crypt = version === null ? 0 : h[wide ? 513 : 461]!;
       if (this.crypt > 2) throw new PstError('This file is locked to a work account on the computer that made it, so its contents can\'t be read here. Open it in Outlook on that computer and export it to a new .pst file.');
       const lost: Record<number, Range[]> = { [NODES]: [], [BLOCKS]: [] }, weak: Record<number, Weak[]> = { [NODES]: [], [BLOCKS]: [] };
       for (const [kind, at] of [[NODES, wide ? 224 : 188], [BLOCKS, wide ? 240 : 196]] as const)
         if (version === null) lost[kind]!.push([0, Infinity]); else this.walk(kind, wide ? u64(h, at) : u32(h, at), [0, Infinity], 99, lost[kind]!, weak[kind]!, new Set());
       if (lost[NODES]!.length || lost[BLOCKS]!.length) { this.damaged = true; this.search(lost, weak); }
-      this.nodes.sort(); this.blocks.sort();
+      this.nodes.sort(); this.blocks.sort(); if (version === null) this.crypt = this.scrambling();
       if (!this.nodes.n) throw new PstError(version === null ? 'This is not an Outlook data file.' : 'This file is too badly damaged. Nothing that could be read is left of its index.');
     } catch (e) { closeSync(this.fd); throw e; }
   }
@@ -128,6 +155,16 @@ export class PstFile {
       for (const l of [LAYOUTS.unicode, LAYOUTS.big, LAYOUTS.ansi]) for (let o = 0; o + l.page <= b.length; o += l.page) if (valid(b, o, l)) return l;
     }
     throw new PstError('This is not an Outlook data file.');
+  }
+  /** The same for how its contents are scrambled: only one way makes sense of the start of each node. */
+  private scrambling(): number {
+    const votes = [0, 0, 0];
+    for (let i = 0, tried = 0; i < this.nodes.n && tried < 100; i++) {
+      const id = this.nodes.at(i, 1); if (!id || internal(id)) continue;
+      let b: Buffer; try { b = this.block(id); } catch { continue; } tried++;
+      for (const how of [0, 1, 2]) { const t = Buffer.from(b); if (how) unscramble(t, id - id % 2, how); if (t[2] === 0xec) votes[how]!++; }
+    }
+    return votes.indexOf(Math.max(...votes));
   }
   private count(p: Buffer, size: number) { const { counts, big } = this.layout; return Math.min(big ? u16(p, counts) : p[counts]!, Math.floor(counts / size)); }
   private leaf(kind: number, p: Buffer, keep: Range[] | null, add: (...v: number[]) => void) {
@@ -154,23 +191,31 @@ export class PstFile {
   /** Read the whole file once for index pages and blocks that the index should have led to, and for second copies of blocks. */
   private search(lost: Record<number, Range[]>, weak: Record<number, Weak[]>) {
     const { page, trailer, counts, align, tail, max, wide, big } = this.layout, t = page - trailer, step = 2 ** 24;
-    // Old copies of index pages survive in unused space. Newer pages have higher ids, so those are believed first.
-    const pages: Record<number, { id: number; at: number }[]> = { [NODES]: [], [BLOCKS]: [] }, loose = new Index('fuu');
+    // Old copies of index pages survive in unused space. Newer pages have higher ids, and each is the whole truth about the ids between its first and last.
+    const pages: Record<number, Leaves> = { [NODES]: new Leaves(), [BLOCKS]: new Leaves() }, loose = new Index('fuu'), key = (kind: number, b: Buffer, o: number) => kind === NODES || !wide ? u32(b, o) : u64(b, o);
     this.spare = new Map(); this.blocks.sort();
     for (let base = 0; base < this.size; base += step) {
       const lead = Math.min(base, 65536 + align), b = this.read(base - lead, step + lead);
-      for (let o = lead; o + page <= b.length; o += page) if (b[o + counts + (big ? 5 : 3)] === 0 && lost[b[o + t]!]?.length && valid(b, o, this.layout)) pages[b[o + t]!]!.push({ id: wide ? u64(b, o + t + 8) : u32(b, o + t + 4), at: base - lead + o });
+      for (let o = lead; o + page <= b.length; o += page) {
+        const kind = b[o + t]!; if (b[o + counts + (big ? 5 : 3)] !== 0 || !lost[kind]?.length || !valid(b, o, this.layout)) continue;
+        const size = kind === NODES ? wide ? 32 : 16 : wide ? 24 : 12, n = this.count(b.subarray(o, o + page), size); if (n) pages[kind]!.add(wide ? u64(b, o + t + 8) : u32(b, o + t + 4), base - lead + o, key(kind, b, o), key(kind, b, o + (n - 1) * size));
+      }
       for (let end = lead + align; end <= b.length; end += align) {
         const o = end - tail, cb = b[o]! | b[o + 1]! << 8; if (!cb || cb > max) continue;
         const start = end - Math.ceil((cb + tail) / align) * align, id = wide ? u64(b, o + 8) : u32(b, o + 4), at = base - lead + start;
         if (start < 0 || !id || (b[o + 2]! | b[o + 3]! << 8) !== signature(at, id) || u32(b, wide ? o + 4 : o + 8) !== checksum(b.subarray(start, start + cb))) continue;
-        const key = id - id % 2, i = this.blocks.find(key), sizes = cb + (big ? 0 : cb) * 65536; // 0: full size not known
-        if (i < 0) { if (lost[BLOCKS]!.length) loose.add(key, at / 64, sizes); } else if (this.blocks.at(i, 1) * 64 !== at && this.spare.size < 1e6) this.spare.set(key, [at, sizes]);
+        const even = id - id % 2, i = this.blocks.find(even), sizes = cb + (big ? 0 : cb) * 65536; // 0: full size not known
+        if (i < 0) { if (lost[BLOCKS]!.length) loose.add(even, at / 64, sizes); } else if (this.blocks.at(i, 1) * 64 !== at && this.spare.size < 1e6) this.spare.set(even, [at, sizes]);
       }
       this.progress(Math.min(this.size, base + step), this.size);
     }
     for (const [kind, index] of [[NODES, this.nodes], [BLOCKS, this.blocks]] as const) {
-      for (const f of pages[kind]!.sort((a, b) => b.id - a.id)) this.leaf(kind, this.read(f.at, page), lost[kind]!, (...v) => index.add(...v));
+      const gaps = lost[kind]!.sort((a, b) => a[0] - b[0]); let g = 0; // both lists go upwards, so one pass is enough
+      for (const [at, from, to] of pages[kind]!.newest()) {
+        while (g < gaps.length && gaps[g]![1] <= from) g++;
+        const keep: Range[] = []; for (let k = g; k < gaps.length && gaps[k]![0] <= to; k++) keep.push([Math.max(gaps[k]![0], from), Math.min(gaps[k]![1], to + 1)]);
+        if (keep.length) this.leaf(kind, this.read(at, page), keep, (...v) => index.add(...v));
+      }
       if (kind === BLOCKS) for (let i = 0; i < loose.n; i++) index.add(loose.at(i, 0), loose.at(i, 1), loose.at(i, 2));
       for (const [range, p] of weak[kind]!) this.leaf(kind, p, [range], (...v) => index.add(...v));
     }
@@ -196,19 +241,14 @@ export class PstFile {
     let data = got.data; const full = Math.floor(sizes / 65536);
     if (this.layout.big && full !== data.length && (full || data.readUInt16BE(0) === 0x789c)) data = inflateSync(data, { maxOutputLength: 2 ** 20 });
     if (--this.left.blocks < 0 || (this.left.bytes -= data.length) < 0) throw new PstError('This item is too large to bring in.');
-    if (this.crypt && !internal(key)) this.decode(data, key);
+    if (this.crypt && !internal(key)) unscramble(data, key, this.crypt);
     return data;
-  }
-  private decode(b: Buffer, id: number) {
-    if (this.crypt === 1) { for (let i = 0; i < b.length; i++) b[i] = DECODE[b[i]!]!; return; }
-    const low = id % 2 ** 32; let w = ((low >>> 16) ^ low) & 0xffff;
-    for (let i = 0; i < b.length; i++, w = (w + 1) & 0xffff) { const lo = w & 255, hi = w >> 8; b[i] = (DECODE[(SECOND[(FIRST[(b[i]! + lo) & 255]! + hi) & 255]! - hi) & 255]! - lo) & 255; }
   }
   /** A node's data as the blocks it is stored in. A block that can't be read is null; losing them all is an error. */
   pieces(id: number): (Buffer | null)[] {
     const out: (Buffer | null)[] = [], { wide } = this.layout, w = wide ? 8 : 4;
     const visit = (id: number, depth: number) => {
-      let b: Buffer; try { b = this.block(id); } catch (e) { if (!depth || !(e instanceof PstError) || this.left.bytes < 0 || this.left.blocks < 0) throw e; out.push(null); return; }
+      let b: Buffer; try { b = this.block(id); } catch (e) { if (!depth || !(e instanceof PstError) || this.left.bytes < 0 || this.left.blocks < 0) throw e; this.faults++; out.push(null); return; }
       if (!internal(id) || b[0] !== 1) { out.push(b); return; }
       if (depth > 1) throw new PstError('This item is damaged.');
       for (let i = 0, n = Math.min(u16(b, 2), Math.floor((b.length - 8) / w)); i < n; i++) visit(wide ? u64(b, 8 + i * 8) : u32(b, 8 + i * 4), depth + 1);

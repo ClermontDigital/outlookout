@@ -86,9 +86,9 @@ test('plain words when it goes wrong, and one bad file does not stop the others'
 });
 
 test('stopping keeps what is in, and the next run carries on', async () => {
-  const s = open(), p = file('big.mbox', Array.from({ length: 1500 }, (_, i) => `${MARK}${mail(`m${i}`, `Number ${i}\n`)}\n`).join('')); let id = '';
-  const jobs = new Jobs(s.store, j => { s.events.push(j); if (j.state === 'running' && j.done > 300) jobs.cancel(id); });
-  id = jobs.startImport('mbox', [p]); await jobs.idle(); const end = s.events.filter(e => e.id === id).at(-1)!, some = s.tree().big!;
+  const s = open(), p = file('big.mbox', Array.from({ length: 1500 }, (_, i) => `${MARK}${mail(`m${i}`, `Number ${i}\n`)}\n`).join('')); let saves = 0;
+  s.store.onChange = c => { if (c.messages && ++saves === 1) s.jobs.cancel(id); };
+  const id = s.jobs.startImport('mbox', [p]); await s.jobs.idle(); const end = s.events.filter(e => e.id === id).at(-1)!, some = s.tree().big!;
   assert.equal(end.state, 'cancelled'); assert.ok(some >= 100 && some < 1500, `${some}`); assert.match(end.message!, /carries on from there/);
   assert.equal((await s.finish(s.jobs.startImport('mbox', [p]))).state, 'done'); assert.equal(s.tree().big, 1500);
   const runs = s.events.filter(e => e.state === 'running'); assert.ok(runs.length < 100, 'progress is held back to a few a second'); assert.ok(runs.some(e => e.total! > 1000 && e.total! < 2000), 'the total is guessed well');

@@ -32,8 +32,14 @@ const INTERNAL_NAME = /^(Sync Issues|Conversation Action Settings|Quick Step Set
 /** Numbers of the properties that each file gives its own numbers to. */
 class Names {
   private ids = new Map<string, number>();
+  /** False when this list is damaged. What depends on it is then incomplete, and has to say so. */
+  readonly sound: boolean = false;
   constructor(file: PstFile) {
-    const node = file.node(0x61); if (!node) return;
+    const node = file.node(0x61), before = file.faults; if (!node) return;
+    try { this.read(file, node); } catch (e) { if (!(e instanceof PstError)) throw e; file.faults++; }
+    this.sound = file.faults === before && this.ids.size > 0;
+  }
+  private read(file: PstFile, node: NodeRef) {
     const p = file.props(node), guids = p.bytes(2), entries = p.bytes(3), strings = p.bytes(4); if (!entries) return;
     for (let o = 0; o + 8 <= entries.length; o += 8) {
       const id = entries.readUInt32LE(o), g = entries.readUInt16LE(o + 4), prop = 0x8000 + entries.readUInt16LE(o + 6), n = g >> 1, set = n === 2 ? STRINGS : n > 2 ? guids?.toString('hex', (n - 3) * 16, (n - 3) * 16 + 16) ?? '' : '';
@@ -45,6 +51,7 @@ class Names {
 }
 
 interface Place { path: string[]; ids: number[]; missing: number; deleted: boolean; make: boolean }
+const line = (s: string) => s.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim(), title = (p: Props) => line(p.text(0x37).replace(/^\x01./s, ''));
 const tidy = (s: string) => s.replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, 190);
 
 /** Every folder worth bringing over, with the ids of what is in it. */
@@ -85,7 +92,7 @@ export class PstReader {
 
   constructor(name: string, progress?: Progress, now = Date.now()) {
     this.now = now; this.file = new PstFile(name, progress);
-    try { this.names = new Names(this.file); } catch (e) { if (!(e instanceof PstError)) throw e; this.file.faults++; this.names = Object.create(Names.prototype, { ids: { value: new Map() } }) as Names; }
+    this.names = new Names(this.file);
     this.places = survey(this.file);
     this.plan = { total: this.places.reduce((n, p) => n + p.ids.length + p.missing, 0), damaged: this.file.damaged, memory: this.file.memory };
   }
@@ -99,9 +106,8 @@ export class PstReader {
       for (let i = 0; i < place.missing; i++) if (at++ >= from) yield { at: at - 1, type: 'bad', path: place.path, reason: 'Listed in the folder, but no longer in the file.' };
       for (const id of place.ids) {
         const here = at++; if (here < from) continue;
-        started(here);
         if (skip.has(here)) { yield { at: here, type: 'bad', path: place.path, reason: 'Reading this item stopped the reader.' }; continue; }
-        this.file.begin();
+        started(here); this.file.begin();
         try { yield { at: here, ...this.item(id, place) }; }
         catch (e) { yield { at: here, type: 'bad', path: place.path, reason: (e as Error).message }; }
       }
@@ -110,6 +116,7 @@ export class PstReader {
   private item(id: number, place: Place): PstItem extends infer P ? P extends { at: number } ? Omit<P, 'at'> : never : never {
     const before = this.file.faults, node = this.file.node(id); if (!node) throw new PstError('This item is missing from the file.');
     const p = this.file.props(node), kind = p.text(0x1a), hurt = () => this.file.faults > before;
+    if (!this.names.sound && /^IPM\.(Appointment|Contact|DistList|Task|Schedule)/i.test(kind)) this.file.faults++;
     if (!place.deleted) {
       if (/^IPM\.Appointment/i.test(kind)) { const events = this.events(p); return { type: 'events', events, damaged: hurt() }; }
       if (/^IPM\.(Contact|AbchPerson|DistList)/i.test(kind)) { const contact = this.contact(p); return contact ? { type: 'contact', contact, damaged: hurt() } : { type: 'skipped' }; }
@@ -123,7 +130,7 @@ export class PstReader {
 
   // ---- people ------------------------------------------------------------------------------------------
   private address(name: string, kind: string, value: string, smtp: string, from: Address[]): Address {
-    name = name.replace(/^'(.*)'$/, '$1').trim();
+    name = line(name).replace(/^'(.*)'$/, '$1').trim();
     const good = (s: string) => /^[^\s<>@]+@[^\s<>@]+$/.test(s), key = value.toLowerCase();
     if (good(smtp)) { if (key.startsWith('/o=') && this.known.size < 200_000) this.known.set(key, smtp); return { name: name || smtp, address: smtp }; }
     if (good(value)) return { name: name || value, address: value };
@@ -157,7 +164,7 @@ export class PstReader {
       } catch (e) { if (!(e instanceof PstError)) throw e; this.file.faults++; lost.push(`${name || 'An attachment'}: ${e.message}`); }
     }
     if (lost.length) files.push({ name: 'Attachments that could not be read.txt', type: 'text/plain', data: Buffer.from(`Some attachments could not be read from the original Outlook file.\r\n\r\n${lost.join('\r\n')}\r\n`) });
-    const subject = p.text(0x37).replace(/^\x01./s, ''), submitted = p.date(0x39), sent = Date.parse(head('date')), created = p.date(0x3007), changed = p.date(0x3008), flags = p.num(0xe07) ?? 1, delivered = p.date(0xe06);
+    const subject = title(p), submitted = p.date(0x39), sent = Date.parse(head('date')), created = p.date(0x3007), changed = p.date(0x3008), flags = p.num(0xe07) ?? 1, delivered = p.date(0xe06);
     const received = delivered ?? submitted ?? (sent || null) ?? changed ?? created ?? 0, date = submitted ?? (sent || null) ?? received;
     const clip = (s: string) => /<[^<>\s]+>/.exec(s)?.[0] ?? (s.trim() && !/\s/.test(s.trim()) ? `<${s.trim().replace(/[<>]/g, '')}>` : ''), refs = [...(p.text(0x1039) || head('references')).matchAll(/<[^<>\s]+>/g)].map(m => m[0]).slice(-100);
     const messageId = clip(p.text(0x1035) || head('message-id')), inReplyTo = clip(p.text(0x1042) || head('in-reply-to')), importance = (p.num(0x17) ?? 1) as Importance;
@@ -215,7 +222,7 @@ export class PstReader {
     const boss = this.address(p.text(0x42) || p.text(0xc1a), '', p.text(0x65) || p.text(0xc1f), p.text(0x5d02) || p.text(0x5d01), []);
     if (table && meeting) try { for (const r of this.file.heap(table).rows()) { r.codepage = p.codepage; const a = this.address(r.text(0x3001), r.text(0x3002), r.text(0x3003), r.text(0x39fe), []); attendees.push({ ...a, response: (r.num(0x5ffd) ?? 0) & 2 ? 'organizer' : (['none', 'organizer', 'tentative', 'accepted', 'declined'] as const)[r.num(0x5fff) ?? 0] ?? 'none' }); if (attendees.length > 2000) break; } } catch (e) { if (!(e instanceof PstError)) throw e; this.file.faults++; }
     const base: PstEvent = {
-      uid: this.uid(p) ?? '', series: false, subject: p.text(0x37).replace(/^\x01./s, ''), location: p.text(appt(0x8208)), notes: this.notes(p), start, end: Math.max(start, end), allDay, showAs: (['free', 'tentative', 'busy', 'oof', 'elsewhere'] as const)[p.num(appt(0x8205)) ?? 2] ?? 'busy',
+      uid: this.uid(p) ?? '', series: false, subject: title(p), location: p.text(appt(0x8208)), notes: this.notes(p), start, end: Math.max(start, end), allDay, showAs: (['free', 'tentative', 'busy', 'oof', 'elsewhere'] as const)[p.num(appt(0x8205)) ?? 2] ?? 'busy',
       category: p.texts(this.names.id(STRINGS, 'Keywords'))[0] ?? '', reminderMinutes: p.flag(common(0x8503)) ? Math.max(0, Math.min(40_320, p.num(common(0x8501)) ?? 15)) : null, attendees, organizer: meeting ? boss.address || boss.name : '', isMeeting: meeting,
     };
     // All-day entries mean a date, not a moment, so they stay on that date wherever the file came from.
@@ -251,13 +258,14 @@ export class PstReader {
     const own = (n: number) => p.text(this.names.id(PEOPLE, n)), emails: string[] = [], add = (s: string) => { const e = s.trim(); if (/^[^\s<>]+@[^\s<>]+$/.test(e) && !emails.some(x => x.toLowerCase() === e.toLowerCase())) emails.push(e); };
     if (/DistList/i.test(p.text(0x1a))) for (const m of p.list(this.names.id(PEOPLE, 0x8054)).slice(0, 5000)) { const wide = m.length > 24 && m.readUInt16LE(22) & 0x8000, parts = m.subarray(24).toString(wide ? 'utf16le' : 'latin1').split('\0'); add(parts[2] ?? ''); }
     for (const [mail, shown] of [[0x8083, 0x8084], [0x8093, 0x8094], [0x80a3, 0x80a4]] as const) { add(own(mail)); if (own(mail).startsWith('/')) add(own(shown)); } add(p.text(0x39fe)); add(p.text(0x3003));
+    if (!this.names.sound) for (const [id, c] of p.cells) if (id >= 0x8000 && (c.type === 0x1f || c.type === 0x1e)) add(p.text(id)); // unnamed, but an address looks like nothing else
     const phones = ([['Work', 0x3a08], ['Work 2', 0x3a1b], ['Mobile', 0x3a1c], ['Home', 0x3a09], ['Home 2', 0x3a2f], ['Main', 0x3a1a], ['Company', 0x3a57], ['Fax', 0x3a24], ['Other', 0x3a1f]] as const).map(([label, id]) => ({ label, number: p.text(id).trim() })).filter(x => x.number);
     const name = (p.text(0x3001) || [p.text(0x3a06), p.text(0x3a11)].filter(Boolean).join(' ') || p.text(0x37)).trim(), company = p.text(0x3a16).trim(); if (!name && !company && !emails.length) return null;
     return { name: name || company || emails[0]!, company, title: p.text(0x3a17).trim(), emails, phones, address: (own(0x801b) || own(0x801a) || p.text(0x3a15) || own(0x801c)).replace(/\r\n/g, '\n').trim(), notes: this.notes(p) };
   }
   private task(p: Props): Omit<TaskInput, 'id' | 'accountId'> {
     const due = p.date(this.names.id(TASKS, 0x8105)); // midnight on the date meant, written as if in UTC
-    return { subject: p.text(0x37).replace(/^\x01./s, ''), notes: this.notes(p), due: due === null ? null : LOCAL(Math.round(due / DAY) * DAY), done: p.flag(this.names.id(TASKS, 0x811c)) || p.num(this.names.id(TASKS, 0x8101)) === 2, importance: (p.num(0x17) ?? 1) as Importance };
+    return { subject: title(p), notes: this.notes(p), due: due === null ? null : LOCAL(Math.round(due / DAY) * DAY), done: p.flag(this.names.id(TASKS, 0x811c)) || p.num(this.names.id(TASKS, 0x8101)) === 2, importance: (p.num(0x17) ?? 1) as Importance };
   }
 }
 
