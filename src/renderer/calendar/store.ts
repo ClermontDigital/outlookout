@@ -39,7 +39,10 @@ export const cal = createStore<CalendarState>({
 
 // ---- events -------------------------------------------------------------------------------------
 let range: [number, number] = [0, 0], open = false, stale = false;
-export const events = createRows<CalendarEvent>(() => call('events.range', ...range));
+export const events = createRows<CalendarEvent>(() => call('events.range', ...range),
+  (from, to) => { const { selected, peek } = cal.get(); cal.set({ selected: selected === from ? to : selected, peek: peek?.id === from ? { ...peek, id: to } : peek }); });
+/** Tells the events on screen apart. It stays the same when a new one is saved. */
+export const keyOf = (e: CalendarEvent) => `${events.keyOf(e.id)}:${e.start}`;
 /** What a search found, which can be from any time. */
 export const found = createRows<CalendarEvent>(async () => { const { text } = search.get(); return text.trim() ? call('events.search', text) : []; });
 /** Load from one time to another. Does nothing when that is already loaded and still right. */
@@ -94,8 +97,11 @@ export async function edit(event: CalendarEvent) {
   if (part) await openEditor(event, part);
 }
 export async function openEditor(event: CalendarEvent, part: Part) {
-  const e = part === 'one' ? await events.known(event) : await attempt(call('events.series', event.id, part === 'following'));
-  if (e) cal.set({ editor: { event: e, draft: toInput(e, part !== 'one'), part }, peek: null, selected: part === 'one' ? e.id : event.id });
+  cal.set({ peek: null, selected: event.id });
+  const before = cal.get().editor, e = part === 'one' ? await events.known(event) : await attempt(call('events.series', event.id, part === 'following'));
+  // Never in the place of something that was opened or chosen while this was on its way.
+  const { editor, selected } = cal.get(); if (!e || editor !== before || (selected !== event.id && selected !== e.id)) return;
+  cal.set({ editor: { event: e, draft: toInput(e, part !== 'one'), part } });
 }
 /** Show an event that was asked for somewhere else, such as in the reminders window. */
 export async function openEvent(id: number) {
@@ -108,8 +114,8 @@ export async function openEvent(id: number) {
 export function showDay(start: number, id: number | null) { go({ module: 'calendar' }); goTo(start); cal.set({ selected: id }); }
 /** Add an event straight from the grid with just a subject. */
 export function quickAdd(subject: string, slot: L.Span) {
-  const draft = draftFrom(slot, { subject });
-  if (draft) void events.save({ ...draft, id: 0, organizer: '', recurring: false, isMeeting: false, seriesId: null, repeat: null, response: null, cancelled: false }, () => call('events.save', draft)).then(e => { if (e) cal.set({ selected: e.id }); });
+  const draft = draftFrom(slot, { subject }), was = cal.get().selected;
+  if (draft) void events.save({ ...draft, id: 0, organizer: '', recurring: false, isMeeting: false, seriesId: null, repeat: null, response: null, cancelled: false }, () => call('events.save', draft)).then(e => { if (e && cal.get().selected === was) cal.set({ selected: e.id }); });
 }
 /** What can be saved of an event. How it repeats is the business of the whole series, not of one of its dates. */
 export function toInput(e: CalendarEvent, series = !e.recurring): EventInput {

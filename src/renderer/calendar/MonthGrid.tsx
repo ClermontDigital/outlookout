@@ -4,7 +4,7 @@ import { focusAfter, openMenu } from '../lib/ui.tsx';
 import { EventChip, QuickAdd, track } from './EventChip.tsx';
 import * as L from './layout.ts';
 import { Popup } from './pickers.tsx';
-import { cal, change, fmt, goTo, longDay, newEvent, quickAdd, setView, useEventColor } from './store.ts';
+import { cal, change, fmt, goTo, keyOf, longDay, newEvent, quickAdd, setView, useEventColor } from './store.ts';
 
 const BAR = 24, TOP = 28;
 const wholeDay = (d: number, to = d): L.Span => ({ start: Math.min(d, to), end: L.addDays(Math.max(d, to), 1), allDay: true });
@@ -14,7 +14,7 @@ export function MorePopup({ day, anchor, events, onClose }: { day: number; ancho
   const color = useEventColor(), list = events.filter(e => L.overlaps(e, day, L.addDays(day, 1))).sort((a, b) => Number(L.isBar(b)) - Number(L.isBar(a)) || a.start - b.start);
   return <Popup anchor={anchor} onClose={onClose} label={longDay(day)} className="more-popup">
     <button className="more-day" onClick={() => { goTo(day); setView('day'); }}>{fmt({ weekday: 'long', day: 'numeric', month: 'long' }).format(day)}</button>
-    <div className="cal-view month more-list">{list.map(e => <EventChip key={`${e.id}:${e.start}`} event={e} kind="bar" color={color(e)} before={e.start < day} after={e.end > L.addDays(day, 1)} />)}</div>
+    <div className="cal-view month more-list">{list.map(e => <EventChip key={keyOf(e)} event={e} kind="bar" color={color(e)} before={e.start < day} after={e.end > L.addDays(day, 1)} />)}</div>
   </Popup>;
 }
 
@@ -93,7 +93,7 @@ export function MonthGrid({ days, events, now, month }: { days: number[]; events
                 { label: 'New appointment', icon: 'calendar_add', run: () => { const start = L.at(d, 540); newEvent({}, { start, end: start + 30 * L.MINUTE, allDay: false }); } },
                 { label: 'New all-day event', icon: 'calendar_day', run: () => newEvent({}, wholeDay(d)) }, 'separator', { label: 'Show this day', icon: 'calendar_day', run: () => { goTo(d); setView('day'); } }]); }}>
               <span className="mg-date"><b>{date.getDate()}</b>{firstOne && ` ${fmt({ month: 'short' }).format(d)}`}</span>
-              {shown.filter(b => b.col === i).map(b => <EventChip key={`${b.event.id}:${b.event.start}`} event={b.event} kind="bar" color={color(b.event)} before={b.before} after={b.after} dimmed={ghost?.id === b.event.id} onGrab={grab} style={{ top: TOP + b.lane * BAR, width: `calc(${b.span * 100}% - 6px)` }} />)}
+              {shown.filter(b => b.col === i).map(b => <EventChip key={keyOf(b.event)} event={b.event} kind="bar" color={color(b.event)} before={b.before} after={b.after} dimmed={ghost?.id === b.event.id} onGrab={grab} style={{ top: TOP + b.lane * BAR, width: `calc(${b.span * 100}% - 6px)` }} />)}
               {ghosts[w]?.col === i && <EventChip event={ghosts[w]!.event} kind="bar" color={color(ghosts[w]!.event)} before={ghosts[w]!.before} after={ghosts[w]!.after} ghost style={{ top: TOP, width: `calc(${ghosts[w]!.span * 100}% - 6px)` }} />}
               {rest[i]! > 0 && <button className="more" style={{ top: TOP + (lines - 1) * BAR }} aria-label={`+${rest[i]} more on ${longDay(d)}`} onPointerDown={e => e.stopPropagation()} onClick={e => setMore({ day: d, anchor: e.currentTarget })}>+{rest[i]} more</button>}
               {typing !== null && slot && L.sameDay(slot.start, d) && <QuickAdd initial={typing} onDone={(subject, byKey) => { const done = () => { setTyping(null); if (subject) quickAdd(subject, slot.allDay ? slot : wholeDay(d)); }; if (byKey) focusAfter(done, () => box.current?.querySelector<HTMLElement>('[data-cell][tabindex="0"]')); else done(); }} />}

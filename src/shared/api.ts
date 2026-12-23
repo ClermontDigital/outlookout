@@ -28,8 +28,10 @@ export interface EngineApi {
 
   'messages.layout': (q: T.MessageQuery) => T.ListLayout;
   'messages.page': (q: T.MessageQuery, offset: number, limit: number) => T.MessageRow[];
-  /** Goes up whenever messages come, go or change. The same before and after means that what was read in between belongs together. */
-  'messages.version': () => number;
+  /** Goes up whenever messages in this list come, go or change. The same before and after means that what was read in between belongs together. */
+  'messages.version': (q: T.MessageQuery) => number;
+  /** The folders these messages are in, each once. */
+  'messages.folders': (ids: number[]) => number[];
   /** Position of a message inside a query's result, or -1. */
   'messages.locate': (q: T.MessageQuery, id: number) => number;
   /** Ids for a contiguous range (shift-click, select all). */
@@ -47,8 +49,8 @@ export interface EngineApi {
   'messages.copy': (ids: number[], folderId: number) => number | null;
   'messages.archive': (ids: number[]) => number | null;
   'messages.junk': (ids: number[], junk: boolean) => number | null;
-  /** To Deleted Items, or for good when permanent or already there. */
-  'messages.delete': (ids: number[], permanent?: boolean) => number | null;
+  /** To Deleted Items. true: for good. 'needed': for good only what is in Deleted Items or the Outbox already. Without it that stays where it is. */
+  'messages.delete': (ids: number[], forGood?: boolean | 'needed') => number | null;
   /** What undo would take back, as in "Delete 2 messages". */
   'messages.undoable': () => string | null;
   /** Takes back the last move, delete, read, flag or category change, or the one with this number. Returns what was undone. */

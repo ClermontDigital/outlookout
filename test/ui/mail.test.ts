@@ -80,6 +80,28 @@ test('on a slow computer, a message clicked while its list is still being read i
   } finally { await slowly(app); }
 });
 
+test('while the next folder is on its way, Delete does not reach what can no longer be seen', async () => {
+  const id = await idAt(2), bin = (await folder('Deleted Items')).id; await row(2).click(); await page.keyboard.press('Delete'); await until('the message to go', async () => (await message(id))!.folderId === (bin) || !(await page.locator(`#m-${id}`).count()));
+  const at = (await message(id))!.folderId; await page.locator(`.mw-line[data-key="f:${at}"]`).click(); await page.locator(`#m-${id}`).click(); await pause(300);
+  await app.evaluate(({ dialog }) => { const g = globalThis as { asked?: string[]; realBox?: unknown }; g.asked = []; g.realBox = dialog.showMessageBox; Object.assign(dialog, { showMessageBox: async (...a: unknown[]) => { g.asked!.push((a.at(-1) as { message: string }).message); return { response: 1, checkboxChecked: false }; } }); });
+  await slowly(app, 400);
+  try {
+    await line('All Inboxes').click(); await page.locator('.mw-skeleton').first().waitFor(); await page.keyboard.press('Delete'); await page.keyboard.press(`${MOD}+d`);
+    assert.equal(await page.locator('.mw-skeleton').count() > 0, true, 'still on its way');
+  } finally { await slowly(app); }
+  await until('the inbox', async () => (await row(0).count()) && !(await page.locator('.mw-skeleton').count())); await pause(500);
+  assert.equal((await message(id))?.folderId, at, 'still in Deleted Items'); assert.deepEqual(await app.evaluate(({ dialog }) => { const g = globalThis as { asked?: string[]; realBox?: unknown }; Object.assign(dialog, { showMessageBox: g.realBox }); return g.asked; }), []);
+  await call('messages.undo'); await until('the message to return', () => page.locator(`#m-${id}`).count());
+});
+
+test('a list arrives however much is changing at the time', async () => {
+  await slowly(app, 250); await line('Sent Items').click(); await page.locator('.mw-skeleton').first().waitFor();
+  const stop = await app.evaluateHandle(({ BrowserWindow }) => { const t = setInterval(() => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('event', { type: 'messages', folderIds: Array.from({ length: 60 }, (_, i) => i) }); }, 110); return () => clearInterval(t); });
+  try { await until('Sent Items', async () => (await row(0).count()) && !(await page.locator('.mw-skeleton').count()), 4000); }
+  finally { await stop.evaluate(f => f()); await slowly(app); }
+  await pause(600);
+});
+
 test('messages are picked the way every list does it', async () => {
   await row(2).click(); await row(5).click({ modifiers: ['Shift'] }); assert.deepEqual(await picked(), [2, 3, 4, 5]);
   await row(3).click({ modifiers: [MOD] }); await row(7).click({ modifiers: [MOD] }); assert.deepEqual(await picked(), [2, 4, 5, 7]);

@@ -40,7 +40,7 @@ class MailList {
   /** Kept while searching, so that leaving the search leads back to it. */
   private place: Place | null = null;
   private held: number | null = null; private stale = false;
-  private refreshing = false; private again = false; private retries = 0; private timer = 0;
+  private opening = false; private refreshing = false; private again = false; private retries = 0; private timer = 0;
   private version = 0; private listeners = new Set<() => void>();
 
   subscribe = (l: () => void) => { this.listeners.add(l); return () => { this.listeners.delete(l); }; };
@@ -71,17 +71,18 @@ class MailList {
   /** Show a different folder, search, filter or order. */
   async open(q: MessageQuery) {
     const my = ++this.epoch, picks = this.picks;
-    let done = false;
+    let done = false, clicked: number | null = null;
+    this.opening = true;
+    // A message clicked in the old list while waiting is the one they mean, if it is in this list too. Never put another in its place.
+    const chosen = () => this.wanted ?? clicked ?? (this.picks !== picks && !this.auto ? get().focused : null);
     if (q.search && !this.q.search) this.place = this.here() ?? this.place;
     const back = !q.search && this.wanted === null && this.place?.of === same(q) ? this.place : null;
     // Asked for once more, as by choosing the filter that is on already: what is on screen stays until the answer is in.
     const again = !!this.layout && exact(q) === exact(this.q);
-    // Keep the old list for a moment: most answers arrive before anyone could see a blank.
-    const slow = setTimeout(() => { if (my === this.epoch && !done && !again) this.show(q, null, new Map()); }, 160);
+    // Keep the old list for a moment: most answers arrive before anyone could see a blank. What can't be seen any more is not selected either, so no key can touch it.
+    const slow = setTimeout(() => { if (my !== this.epoch || done || again) return; clicked = chosen(); this.show(q, null, new Map()); set({ selection: [], focused: null }); }, 160);
     try {
       const [layout, first] = await Promise.all([call('messages.layout', q), call('messages.page', q, 0, PAGE)]);
-      // A message clicked in the old list while waiting is the one they mean, if it is in this list too. Never put another in its place.
-      const chosen = () => this.wanted ?? (this.picks !== picks && !this.auto ? get().focused : null);
       let wanted = chosen(), at = -1;
       for (let last: number | null = null; wanted !== last && my === this.epoch; wanted = chosen()) { last = wanted; at = wanted === null ? -1 : await call('messages.locate', q, wanted); }
       if (back && this.wanted === null && at < 0 && layout.total) { const go = await this.back(q, layout, first, back); if (my !== this.epoch) return; done = true; this.place = null; this.entering = false; go(); return; }
@@ -94,8 +95,11 @@ class MailList {
       else { this.cursor = null; this.anchor = null; set({ selection: [], focused: null }); if (enter) await this.go('home'); }
     } catch (e) {
       if (my !== this.epoch) return;
-      done = true; this.entering = false; this.show(q, EMPTY, new Map()); this.error = (e as Error).message; this.emit();
-    } finally { clearTimeout(slow); }
+      done = true; this.entering = false; this.show(q, EMPTY, new Map()); set({ selection: [], focused: null }); this.error = (e as Error).message; this.emit();
+    } finally {
+      clearTimeout(slow);
+      if (my === this.epoch) { this.opening = false; if (this.again && !this.refreshing) { this.again = false; this.changed(); } }
+    }
   }
   private show(q: MessageQuery, layout: ListLayout | null, pages: Map<number, MessageRow[]>, top = 0) {
     this.gen++; this.q = q; this.layout = layout; this.error = ''; this.held = null; this.stale = false;
@@ -159,7 +163,8 @@ class MailList {
   release() { this.held = null; if (this.stale) { this.stale = false; void this.refresh(); } }
 
   async refresh() {
-    if (this.refreshing) { this.again = true; return; }
+    // A list on its way is not asked for again, or during a big sync it would never arrive.
+    if (this.refreshing || this.opening) { this.again = true; return; }
     if (!this.layout) return void this.open(this.q);
     this.refreshing = true;
     const epoch = this.epoch, q = this.q, before = this.geo;
@@ -173,7 +178,7 @@ class MailList {
         const shift = edge >= 0 && at && 'row' in at ? geo.yOf(edge) - before.yOf(at.row) : 0;
         const need = [...this.visiblePages(geo, Math.max(0, Math.min(this.top + shift, geo.height - this.viewH)))];
         const rows = need.map(async p => [p, await call('messages.page', q, p * PAGE, PAGE)] as const);
-        const [version, pages] = await Promise.all([call('messages.version'), Promise.all(rows)]); // Asked last, so it is answered last.
+        const [version, pages] = await Promise.all([call('messages.version', q), Promise.all(rows)]); // Asked last, so it is answered last.
         return { layout, shift, places, pages: new Map(pages), whole: version === layout.version };
       };
       let now = await read();
@@ -183,6 +188,9 @@ class MailList {
       // Another message was picked meanwhile: the arrow keys go on from where that one is now.
       for (let i = 0; i < 5 && get().focused !== focused; i++) { focused = get().focused; anchor = this.anchor; [cur, anc] = await picked(); }
       if (get().focused !== focused) this.again = true;
+      // The rows just read know best: a place that was looked up later can be from after another change.
+      const seen = (id: number | null | undefined, found: number) => { for (const [p, rows] of pages) { const i = rows.findIndex(r => r.id === id); if (i >= 0) return p * PAGE + i; } return found; };
+      cur = seen(focused, cur); anc = seen(anchor?.id, anc);
       if (epoch !== this.epoch) return;
       // Another list took its place meanwhile, and may have been read before this change.
       if (q !== this.q) { this.again = true; return; }
@@ -196,7 +204,7 @@ class MailList {
         else if (!layout.total && q.filter === 'all') { this.cursor = null; set({ selection: [], focused: null }); }
         else this.cursor = layout.total ? { row: Math.min(old, layout.total - 1) } : null;
       } else if (focused === null && !get().selection.length && layout.total && !q.search && !this.cursor) void this.pick({ row: 0 }, 'only', undefined, true);
-      if (anchor && this.anchor === anchor) { const i = anchor.id === focused ? cur : anc; this.anchor = i >= 0 ? { id: anchor.id, index: i } : null; }
+      if (anchor && this.anchor?.id === anchor.id) { const i = anchor.id === focused ? cur : anc; this.anchor = i >= 0 ? { id: anchor.id, index: i } : null; }
       this.retries = 0; this.ensure(); this.emit();
     } catch { if (this.retries++ < 5) setTimeout(() => this.changed(), 1000 * this.retries); /* Keep showing the last good list meanwhile. */ }
     finally { this.refreshing = false; if (this.again) { this.again = false; this.changed(); } }

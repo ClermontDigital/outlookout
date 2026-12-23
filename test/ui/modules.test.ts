@@ -210,8 +210,35 @@ test('what is changed before the engine has saved it is changed all the same', a
     await page.getByLabel('Type a new task').fill('Return the ladder'); await page.keyboard.press('Enter');
     const other = page.locator('.task', { hasText: 'Return the ladder' }); await other.focus(); await page.keyboard.press('Delete'); await other.waitFor({ state: 'detached' });
     await page.locator('.toast', { hasText: 'Return the ladder' }).waitFor(); assert.ok(!(await call<Task[]>('tasks.list')).some(t => t.subject === 'Return the ladder')); assert.equal(await other.count(), 0);
+    // Its details stay open, with the focus and the typing where they are, when it is saved halfway.
+    await slowly(app, 700); await page.getByLabel('Type a new task').fill('Clean the ladder'); await page.keyboard.press('Enter'); await page.locator('.task', { hasText: 'Clean the ladder' }).click();
+    await page.locator('.detail-notes textarea').click(); await page.keyboard.type('With warm water and a brush, not with the hose', { delay: 40 });
+    assert.equal(await page.locator('.detail-notes textarea').inputValue(), 'With warm water and a brush, not with the hose'); await slowly(app, 50);
+    await until('the notes', async () => (await call<Task[]>('tasks.list')).find(t => t.subject === 'Clean the ladder')?.notes === 'With warm water and a brush, not with the hose'); assert.equal(await page.locator('.task[aria-selected="true"]', { hasText: 'Clean the ladder' }).count(), 1);
+    await call('tasks.delete', (await call<Task[]>('tasks.list')).find(t => t.subject === 'Clean the ladder')!.id);
     await call('tasks.delete', (await mine())[0]!.id); await row.waitFor({ state: 'detached' });
   } finally { await slowly(app); }
+});
+
+test('an event that is still being saved does not push aside what was opened or chosen since', async () => {
+  await module('Calendar'); await view('Work Week'); await tenWeeksOn(); await cell(0, 600).click(); await slowly(app, 900);
+  try {
+    await page.keyboard.type('Lunch with Bea'); await page.keyboard.press('Enter'); await chip('Lunch with Bea').dblclick();
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+n' : 'Control+n'); const form = page.locator('.event-dialog'); await form.waitFor(); await form.getByLabel('Title', { exact: true }).fill('Budget');
+    await until('it to be saved', () => found('Lunch with Bea')); await page.waitForTimeout(300); assert.equal(await form.getByLabel('Title', { exact: true }).inputValue(), 'Budget');
+  } finally { await slowly(app); }
+  await page.keyboard.press('Escape'); await page.locator('.event-dialog').waitFor({ state: 'detached' });
+  // Opened while it is being saved, it opens as soon as it is.
+  await call('events.delete', (await found('Lunch with Bea'))!.id); await chip('Lunch with Bea').waitFor({ state: 'detached' });
+});
+
+test('a group brought back twice in a row keeps its own number', async () => {
+  const mine = async () => (await call<ContactGroup[]>('groups.list')).filter(g => g.name === 'Ladder people'); await module('People');
+  await call('groups.save', { name: 'Ladder people', members: [{ name: '', address: 'ana@example.com' }] }); const [{ id }] = await mine() as [ContactGroup];
+  const row = page.locator('.contact-row', { hasText: 'Ladder people' }), undo = page.locator('.toast', { hasText: 'Ladder people' }).getByRole('button', { name: 'Undo' }); await page.getByLabel('Search people').fill('ladder'); await row.click(); await slowly(app, 200);
+  try { for (let i = 0; i < 2; i++) { await page.locator('.contacts').focus(); await page.keyboard.press('Delete'); await undo.last().click(); await row.click(); } await until('it to be back', async () => (await mine()).length); await page.waitForTimeout(1200); }
+  finally { await slowly(app); }
+  assert.deepEqual((await mine()).map(g => g.id), [id]); await call('groups.delete', id); await row.waitFor({ state: 'detached' }); await page.getByLabel('Search people').fill('');
 });
 
 test('tasks: add, put off, complete, and follow a flagged message', async () => {
