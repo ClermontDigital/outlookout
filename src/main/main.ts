@@ -239,12 +239,12 @@ const host: Handlers<HostApi> = {
     await markFromInternet(r.filePath);
     return r.filePath;
   },
-  'host.pickFiles': async kind => {
+  'host.pickFiles': async (kind, folder) => {
     const filters: Record<string, Electron.FileFilter[]> = {
       image: [{ name: 'Pictures', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp'] }], pst: [{ name: 'Outlook data files', extensions: ['pst', 'ost'] }],
       mbox: [{ name: 'Mailbox files', extensions: ['mbox', 'mbx', '*'] }], eml: [{ name: 'Email messages', extensions: ['eml'] }], theme: [{ name: 'Themes', extensions: ['json'] }],
     };
-    const opts: Electron.OpenDialogOptions = { properties: ['openFile', 'multiSelections'], filters: filters[kind] };
+    const opts: Electron.OpenDialogOptions = folder && (kind === 'mbox' || kind === 'eml') ? { properties: ['openDirectory'] } : { properties: ['openFile', 'multiSelections'], filters: filters[kind] };
     const r = await ask(w => w ? dialog.showOpenDialog(w, opts) : dialog.showOpenDialog(opts));
     if (r.canceled) return [];
     for (const p of r.filePaths) chosen.set(placeOf(p), p);

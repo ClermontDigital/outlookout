@@ -113,7 +113,8 @@ export interface HostApi {
   'host.openAttachment': (messageId: number, index: number) => Promise<void>;
   /** Returns the saved path, or null when cancelled. index null saves every attachment to a folder. */
   'host.saveAttachment': (messageId: number, index: number | null) => Promise<string | null>;
-  'host.pickFiles': (kind: 'attach' | 'image' | 'pst' | 'mbox' | 'eml' | 'theme') => Promise<{ path: string; name: string; mime: string; data?: Uint8Array }[]>;
+  /** folder: a folder of them instead. */
+  'host.pickFiles': (kind: 'attach' | 'image' | 'pst' | 'mbox' | 'eml' | 'theme', folder?: boolean) => Promise<{ path: string; name: string; mime: string; data?: Uint8Array }[]>;
   'host.pickSave': (suggested: string, kind: 'mbox' | 'folder' | 'theme') => Promise<string | null>;
   'host.saveText': (suggested: string, text: string) => Promise<string | null>;
   'host.print': (messageId: number) => Promise<void>;
