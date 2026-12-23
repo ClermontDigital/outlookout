@@ -69,18 +69,20 @@ function mainKey(p: Press): boolean {
   return mail && messageKey(p, act.selected());
 }
 
-let turning = false;
-/** Move the message on screen by so many pages. A key held down waits for the page before it. */
-export async function turnPage(id: number, pages: number) {
-  if (turning) return null;
-  turning = true;
-  try { return await call('host.turnPage', id, pages); } catch { return null; } finally { turning = false; }
+let turning: Promise<unknown> | null = null, waiting = false;
+/** One page at a time. Of the keys pressed meanwhile one is kept, so a quick press isn't lost, and a key held down doesn't run on after it's let go. */
+async function inTurn(work: () => Promise<unknown>) {
+  if (waiting) return;
+  if (turning) { waiting = true; await turning; waiting = false; }
+  const now = turning = work().catch(() => {}); await now; if (turning === now) turning = null;
 }
+/** Move the message on screen by so many pages. */
+export const turnPage = (id: number, pages: number) => inTurn(() => call('host.turnPage', id, pages));
 /** The space bar: down the open message a page at a time, and from its end on to the next message. With Shift, back up. */
-async function readOn(d: 1 | -1) {
+const readOn = (d: 1 | -1) => inTurn(async () => {
   const { selection } = get(), nothing = !document.querySelector('.mw-reading') || document.querySelector('.mw-body-note');
-  if (selection.length === 1 && (nothing || await turnPage(selection[0]!, d) === 'end')) await list.go(d > 0 ? 'down' : 'up');
-}
+  if (selection.length === 1 && (nothing || await call('host.turnPage', selection[0]!, d) === 'end')) await list.go(d > 0 ? 'down' : 'up');
+});
 const MOVES: Record<string, number> = { PageDown: 1, PageUp: -1, ArrowDown: .1, ArrowUp: -.1, End: 1e6, Home: -1e6 };
 /** The keys that scroll, while the reading pane itself has the keyboard. In the message's text they work by themselves. */
 export function readingKey(e: React.KeyboardEvent, id: number) {
