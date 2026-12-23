@@ -25,7 +25,8 @@ export class Composer {
     catch (e) { if (e instanceof ContentDamaged || e instanceof ContentMissing) throw new Error(`The attached file ${f.name ?? ''} can't be read at the moment. Try again shortly, or attach it again.`); throw e; }
   }
 
-  private mine() { return new Set(this.store.accounts().map(a => a.email.toLowerCase()).filter(Boolean)); }
+  /** "Me" is whoever the mailbox belongs to: another account in the app can be another person. Mail kept only on this computer doesn't say whose it is. */
+  private mine(accountId: string) { const all = this.store.accounts(), own = all.find(a => a.id === accountId)?.email; return new Set((own ? [own] : all.map(a => a.email)).map(e => e.toLowerCase()).filter(Boolean)); }
   private async source(id: number) {
     const m = this.store.message(id), raw = m && this.store.raw(id);
     if (!m || !raw) throw new Error('This message is still downloading. Try again in a moment.');
@@ -42,7 +43,7 @@ export class Composer {
     const sigId = src ? s.signatureReply : s.signatureNew, sig = s.signatures.find(x => x.id === sigId)?.html;
     d.html = `${d.html || '<p><br></p>'}${sig ? `<div id="lookout-signature">${sig}</div>` : ''}`;
     if (src) {
-      const p = tidy(src.p), mine = this.mine(), not = (a: Address) => !mine.has(a.address.toLowerCase());
+      const p = tidy(src.p), mine = this.mine(src.m.accountId), not = (a: Address) => !mine.has(a.address.toLowerCase());
       if (input.mode === 'forward') d.subject = `FW: ${strip(p.subject)}`;
       else {
         d.subject = `RE: ${strip(p.subject)}`;
