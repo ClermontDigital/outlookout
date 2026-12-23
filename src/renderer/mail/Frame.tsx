@@ -6,6 +6,7 @@ import * as act from './actions.ts';
 import { isMailbox, isOwnInbox } from './folders.ts';
 import { count } from './format.ts';
 import { useMailList } from './list.ts';
+import { ONE_BY_ONE } from './tabs.ts';
 import { CalendarSearch } from '../calendar/SearchBox.tsx';
 import { RepliesBar } from './RepliesBar.tsx';
 import { SearchBox } from './SearchBox.tsx';
@@ -31,7 +32,7 @@ export function AppBar() {
 }
 
 export function StatusBar() {
-  const l = useMailList(), module = useStore(s => s.module), q = useStore(s => s.query), folders = useStore(s => s.folders), accounts = useStore(s => s.accounts), link = useStore(s => s.linkHover), saved = useStore(s => s.settings.zoom);
+  const l = useMailList(), module = useStore(s => s.module), q = useStore(s => s.query), folders = useStore(s => s.folders), accounts = useStore(s => s.accounts), link = useStore(s => s.linkHover), saved = useStore(s => s.settings.zoom), share = useStore(s => s.grouping.share), grouping = l.q.conversations && l.layout && l.layout.conversations === undefined;
   const [zoom, setZoom] = useState(saved); useEffect(() => setZoom(saved), [saved]);
   const mine = q.folder === 'inboxes' ? folders.filter(isOwnInbox) : folders.filter(f => f.id === q.folder), unread = mine.reduce((n, f) => n + f.unread, 0);
   const bad = accounts.find(a => a.status.state === 'auth') ?? accounts.find(a => a.status.state === 'error') ?? accounts.find(a => a.status.state === 'offline'), busy = accounts.find(a => a.status.state === 'syncing');
@@ -39,7 +40,7 @@ export function StatusBar() {
   const text = !accounts.some(isMailbox) ? '' : !shown ? 'All folders are up to date.' : shown.status.message ?? { auth: `${shown.email} needs you to sign in.`, offline: 'Working offline', error: `${shown.email} couldn't be updated.`, syncing: 'Updating folders…', idle: '' }[shown.status.state];
   const zoomTo = (n: number) => { const z = Math.max(50, Math.min(200, n)); setZoom(z); void saveSettings({ zoom: z }); };
   return <footer className="mw-status-bar" data-pane="status">
-    {module === 'mail' && <span className="mw-num">{l.q.search ? `Results: ${count(l.total)}` : <>{l.layout?.conversations === undefined ? `Items: ${count(l.total)}` : `Conversations: ${count(l.layout.conversations)}`}<i />Unread: {count(unread)}</>}</span>}
+    {module === 'mail' && <span className="mw-num">{l.q.search ? `Results: ${count(l.total)}` : <>{l.layout?.conversations === undefined ? `Items: ${count(l.total)}` : `Conversations: ${count(l.layout.conversations)}`}<i />Unread: {count(unread)}{grouping && <><i /><span title={`${ONE_BY_ONE} You can carry on meanwhile.`}>Putting conversations together: {Math.floor(share * 100)}%</span></>}</>}</span>}
     <span className="mw-status-link">{link}</span>
     {shown?.status.state === 'auth' ? <button type="button" className="mw-status-alert" onClick={() => openDialog('reauth', { accountId: shown.id })}><Icon name="warning" size={14} /><span title={text}>{text}</span></button>
       : <span className="mw-status-text" role="status">{shown?.status.state === 'offline' && <Icon name="wifi_off" size={14} />}{shown?.status.state === 'error' && <Icon name="warning" size={14} />}<span title={shown?.status.state === 'error' ? text : undefined}>{text}</span></span>}

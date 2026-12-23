@@ -5,6 +5,7 @@ import path from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
 import type { ElectronApplication, Page } from 'playwright-core';
 import type { Folder, MessageDetail, MessageRow } from '../../src/shared/types.ts';
+import { MailStore } from '../../src/engine/store/mailstore.ts';
 import { launch, slowly } from './app.ts';
 
 let app: ElectronApplication, page: Page, here: number, files: string;
@@ -180,3 +181,21 @@ test('with a slow mail engine, what was clicked is what is opened, shown and del
 });
 
 test('nothing went wrong behind the scenes', () => assert.deepEqual(problems, []));
+
+// Last, as it is another mailbox and another start.
+test('in a big mailbox it says how far it is, and the message that was selected stays the only one when all are together', async t => {
+  await app.close(); const data = mkdtempSync(path.join(tmpdir(), 'outlookout-big-')), s = new MailStore(path.join(data, 'Mail')), inbox = s.role(s.localId(), 'inbox').id, N = 12_000, now = Date.now();
+  const about = (i: number) => i - i % 3;
+  s.db.tx(() => { for (let i = 0; i < N; i++) s.insert(s.localId(), inbox, { messageId: `<n${i}@talk.example>`, inReplyTo: i % 3 ? `<n${i - 1}@talk.example>` : null, references: i % 3 ? [`<n${about(i)}@talk.example>`] : [], subject: `${i % 3 ? 'RE: ' : ''}Topic ${about(i)}`, from: { name: `Writer ${i}`, address: 'writer@example.com' }, to: [], received: now - i * 60_000, size: 900, isRead: true, flag: 0, hasAttachments: false }); }); s.close();
+  ({ app, page } = await launch({ demo: false, data })); page.on('pageerror', e => problems.push(e.message)); t.after(async () => { await app.close(); rmSync(data, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }); });
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await line('Inbox').click(); await until('the list', async () => /Items: 12,000/.test((await status())!)); const row = (n: number) => page.locator('.mw-row', { hasText: new RegExp(`Writer ${n}(?!\\d)`) });
+  await row(4).click(); await page.getByRole('tab', { name: 'View' }).click();
+  // It can take less than a second, so everything the status bar says is written down.
+  await page.evaluate(() => { const said: string[] = [], bar = document.querySelector('.mw-status-bar')!; Object.assign(window, { said }); new MutationObserver(() => { said.push(bar.textContent!); }).observe(bar, { subtree: true, childList: true, characterData: true }); });
+  await page.getByRole('button', { name: 'Show as Conversations' }).click(); await until('all of them', async () => /Conversations: 4,000Unread: 0(?!Putting)/.test((await status())!), 120_000);
+  const said = await page.evaluate(() => (window as unknown as { said: string[] }).said); assert.ok(said.some(x => /^Items: 12,000Unread: 0Putting conversations together: \d+%/.test(x)), JSON.stringify(said.slice(0, 20)));
+  // Nobody has chosen the rest of its conversation.
+  await until('its conversation', () => page.locator('.mw-row', { hasText: 'Writer 3; Writer 4; Writer 5' }).count());
+  await page.locator('.mw-list-scroll').focus(); await page.keyboard.press('Delete'); await toast('1 message moved to Deleted Items').waitFor(); await until('the count', async () => await page.locator('.mw-row', { hasText: 'Writer 3; Writer 5' }).count()); assert.deepEqual(problems, []);
+});
