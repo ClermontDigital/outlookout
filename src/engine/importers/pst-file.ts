@@ -117,8 +117,10 @@ export class PstFile {
   private blocks = new Index('fuu'); // id, place in file / 64, stored size + full size * 65536
   private spare: Map<number, [at: number, sizes: number]> | null = null; // other intact copies of blocks
   private freed = new Index('fuu'); // blocks found lying about that the index has no use for any more
-  /** Ids of nodes known only from an old index page, from one of unknown age, and from a damaged one. Then those of blocks for which the index was lost, and for which only old pages of it are left. */
-  private outdated: Range[] = []; private undated: Range[] = []; private doubtful: Range[] = []; private unlisted: Range[] = []; private stale: Range[] = [];
+  /** Ids of nodes for which the index was lost; of those, the ones where only old pages can be left, where a page is older than others say it should be, and where a damaged page was used. */
+  private undated: Range[] = []; private outdated: Range[] = []; private overtaken: Range[] = []; private doubtful: Range[] = [];
+  /** The same for blocks: where the index was lost, and where only old pages of it can be left. */
+  private unlisted: Range[] = []; private stale: Range[] = [];
   private byParent: Uint32Array | null = null;
   private left = { ...BUDGET };
   private progress: Progress;
@@ -223,16 +225,16 @@ export class PstFile {
       this.progress(Math.min(this.size, base + step), this.size);
     }
     for (const [kind, index] of [[NODES, this.nodes], [BLOCKS, this.blocks]] as const) {
-      const gaps = lost[kind]!.sort((a, b) => a[0] - b[0]), old = gaps.filter(g => g[2]).map(([a, b]): Range => [a, b]), newer = kind === NODES ? [...due.newest()] : [], covered: Range[] = []; let g = 0, d = 0; // all go upwards, so one pass is enough
+      const gaps = lost[kind]!.sort((a, b) => a[0] - b[0]), old = gaps.filter(g => g[2]).map(([a, b]): Range => [a, b]), newer = kind === NODES ? [...due.newest()] : [], covered: Range[] = [], overtaken: Range[] = []; let g = 0, d = 0; // all go upwards, so one pass is enough
       for (const [at, from, to, id] of pages[kind]!.newest()) {
         while (g < gaps.length && gaps[g]![1] <= from) g++;
         const keep: Range[] = []; for (let k = g; k < gaps.length && gaps[k]![0] <= to; k++) keep.push([Math.max(gaps[k]![0], from), Math.min(gaps[k]![1], to + 1)]);
         if (keep.length) { this.leaf(kind, this.read(at, page), keep, (...v) => index.add(...v)); if (kind === BLOCKS) covered.push([from, to + 1]); }
         while (d < newer.length && newer[d]![2] < from) d++;
-        for (let k = d; k < newer.length && newer[k]![1] <= to; k++) if (newer[k]![3] > id) old.push([Math.max(from, newer[k]![1]), Math.min(to, newer[k]![2]) + 1]);
+        for (let k = d; k < newer.length && newer[k]![1] <= to; k++) if (newer[k]![3] > id) overtaken.push([Math.max(from, newer[k]![1]), Math.min(to, newer[k]![2]) + 1]);
       }
       const all = gaps.map(([a, b]): Range => [a, b]), damaged = weak[kind]!.map(w => w[0]).sort((a, b) => a[0] - b[0]);
-      if (gaps.length) if (kind === BLOCKS) { this.unlisted = all; this.stale = old; } else { this.outdated = old.sort((a, b) => a[0] - b[0]); this.undated = all; this.doubtful = damaged; }
+      if (gaps.length) if (kind === BLOCKS) { this.unlisted = all; this.stale = old; } else { this.undated = all; this.outdated = old; this.overtaken = overtaken; this.doubtful = damaged; }
       if (kind === BLOCKS && loose.n) {
         index.sort(); const listed = index.n, use: number[] = []; loose.sort();
         for (let i = 0; i < loose.n; i++) { const id = loose.at(i, 0); if (index.find(id, listed) < 0) if (within(all, id) && !within(covered, id)) index.add(id, loose.at(i, 1), loose.at(i, 2)); else this.freed.add(id, loose.at(i, 1), loose.at(i, 2)); }
@@ -299,8 +301,9 @@ export class PstFile {
   }
   /** True when what is known about a node comes from a damaged index page, or from an old one and nothing shows that it is still so. Data that the file still lists is not old: changing anything stores it under a new id. */
   doubt(id: number): boolean {
+    if (!within(this.undated, id)) return false;
     const n = this.node(id), lost = (ranges: Range[]) => !n || [n.data, n.sub].some(b => b && within(ranges, b - b % 2));
-    return within(this.doubtful, id) || within(this.outdated, id) && lost(this.unlisted) || within(this.undated, id) && lost(this.stale);
+    return within(this.doubtful, id) || lost(within(this.outdated, id) || within(this.overtaken, id) ? this.unlisted : this.stale);
   }
   node(id: number): (NodeRef & { parent: number }) | null { const i = this.nodes.find(id); return i < 0 ? null : { data: this.nodes.at(i, 1), sub: this.nodes.at(i, 2), parent: this.nodes.at(i, 3) }; }
   private family(): Uint32Array {
