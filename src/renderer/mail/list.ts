@@ -8,6 +8,9 @@ export const PAGE = 100;
 const OVERSCAN = 8;
 const EMPTY: ListLayout = { total: 0, groups: [] };
 type Pick = 'only' | 'toggle' | 'range' | 'add' | 'focus';
+/** Where someone was in a list: the first message in view, how far it was scrolled past, and what was selected. */
+interface Place { of: string; top: number; edge?: number; into: number; row: number; selection: number[]; focused: number | null; auto: boolean; keepUnread: number | null }
+const same = (q: MessageQuery) => JSON.stringify([q.folder, q.filter, q.sort, q.desc]);
 
 /**
  * The message list's data: which rows exist, which are loaded, where the view is scrolled to and what is selected.
@@ -32,6 +35,8 @@ class MailList {
   private anchor: { index: number; id: number } | null = null;
   private epoch = 0; private gen = 0; private picks = 0;
   private wanted: number | null = null;
+  /** Kept while searching, so that leaving the search leads back to it. */
+  private place: Place | null = null;
   private held: number | null = null; private stale = false;
   private refreshing = false; private again = false; private retries = 0; private timer = 0;
   private version = 0; private listeners = new Set<() => void>();
@@ -44,11 +49,11 @@ class MailList {
   byId(id: number) { return this.rows.get(id); }
   get total() { return this.layout?.total ?? 0; }
   isClosed(key: string) { return this.closed.has(this.q.sort + key); }
+  /** The words to mark in the message being read, as the address of its body wants them. */
+  get marks() { return this.q.search ? this.layout?.found?.words.filter(w => !w.field || w.field === 'body').map(w => `find=${encodeURIComponent(w.exact ? `"${w.text}"` : w.text)}`).join('&') ?? '' : ''; }
 
-  private measure() {
-    const prefix = this.q.sort, closed = { has: (k: string) => this.closed.has(prefix + k) } as ReadonlySet<string>;
-    this.geo = new Geometry(this.layout ?? EMPTY, closed, this.rowH, this.headH);
-  }
+  private measured(layout: ListLayout, sort = this.q.sort) { return new Geometry(layout, { has: (k: string) => this.closed.has(sort + k) } as ReadonlySet<string>, this.rowH, this.headH); }
+  private measure() { this.geo = this.measured(this.layout ?? EMPTY); }
   private clamp() { this.top = Math.max(0, Math.min(this.top, this.geo.height - this.viewH)); }
   resize(viewH: number, rowH: number, headH: number) {
     if (viewH === this.viewH && rowH === this.rowH && headH === this.headH) return;
@@ -65,13 +70,16 @@ class MailList {
   async open(q: MessageQuery) {
     const my = ++this.epoch;
     let done = false;
+    if (q.search && !this.q.search) this.place = this.here() ?? this.place;
+    const back = !q.search && this.wanted === null && this.place?.of === same(q) ? this.place : null;
     // Keep the old list for a moment: most answers arrive before anyone could see a blank.
     const slow = setTimeout(() => { if (my === this.epoch && !done) this.show(q, null, new Map()); }, 160);
     try {
       const [layout, first] = await Promise.all([call('messages.layout', q), call('messages.page', q, 0, PAGE)]);
       const wanted = this.wanted, at = wanted !== null ? await call('messages.locate', q, wanted) : -1;
+      if (back && this.wanted === null && layout.total) { const go = await this.back(q, layout, first, back); if (my !== this.epoch) return; done = true; this.place = null; go(); return; }
       if (my !== this.epoch) return;
-      done = true; this.wanted = null;
+      done = true; this.wanted = null; if (!q.search) this.place = null;
       this.show(q, layout, new Map([[0, first]]));
       if (at >= 0) { await this.pick({ row: at }, 'only', wanted!); this.reveal('middle'); }
       else if (layout.total && !q.search) { const s = this.geo.edge(-1); if (s) await this.pick(s, 'only', undefined, true); }
@@ -81,10 +89,29 @@ class MailList {
       done = true; this.show(q, EMPTY, new Map()); this.error = (e as Error).message; this.emit();
     } finally { clearTimeout(slow); }
   }
-  private show(q: MessageQuery, layout: ListLayout | null, pages: Map<number, MessageRow[]>) {
+  private show(q: MessageQuery, layout: ListLayout | null, pages: Map<number, MessageRow[]>, top = 0) {
     this.gen++; this.q = q; this.layout = layout; this.error = ''; this.held = null; this.stale = false;
-    this.put(pages); this.measure(); this.top = 0; this.jump++; this.cursor = null;
+    this.put(pages); this.measure(); this.top = top; this.clamp(); this.jump++; this.cursor = null;
     this.emit();
+  }
+  private here(): Place | null {
+    if (!this.layout) return null;
+    const at = this.geo.at(this.top), row = !at ? 0 : 'row' in at ? at.row : this.geo.blocks[at.head]!.start;
+    return { of: same(this.q), top: this.top, edge: this.top > 0 ? this.row(row)?.id : undefined, into: this.top - this.geo.yOf(row), row: this.cursor && 'row' in this.cursor ? this.cursor.row : 0,
+      selection: get().selection, focused: get().focused, auto: this.auto, keepUnread: this.keepUnread };
+  }
+  /** Get the list ready the way it was, with what has changed since. Mail that has gone leaves the selection. */
+  private async back(q: MessageQuery, layout: ListLayout, first: MessageRow[], p: Place): Promise<() => void> {
+    const find = (id: number) => call('messages.locate', q, id), picked = p.selection.length <= 100 ? p.selection : p.selection.filter(id => id === p.focused);
+    const [edge, focus, ...found] = await Promise.all([p.edge === undefined ? -1 : find(p.edge), p.focused === null ? -1 : find(p.focused), ...picked.map(find)]);
+    const geo = this.measured(layout, q.sort), top = Math.max(0, Math.min(edge! >= 0 ? geo.yOf(edge!) + p.into : p.top, geo.height - this.viewH));
+    const pages = new Map(await Promise.all([...this.visiblePages(geo, top)].map(async n => [n, n ? await call('messages.page', q, n * PAGE, PAGE) : first] as const)));
+    return () => {
+      this.show(q, layout, pages, top);
+      if (focus! < 0) { void this.pick({ row: Math.min(p.row, layout.total - 1) }, 'only', undefined, true); return; }
+      this.picks++; this.cursor = { row: focus! }; this.anchor = { index: focus!, id: p.focused! }; this.auto = p.auto; this.keepUnread = p.keepUnread;
+      set({ selection: picked.filter((_, i) => found[i]! >= 0), focused: p.focused }); this.ensure(); this.emit();
+    };
   }
   private put(pages: Map<number, MessageRow[]>) {
     this.pages = pages; this.loading.clear(); this.rows = new Map();
@@ -133,11 +160,13 @@ class MailList {
       const focused = get().focused, anchor = this.anchor;
       const find = (id?: number | null) => id === null || id === undefined ? Promise.resolve(-1) : call('messages.locate', q, id);
       const [layout, edge, cur, anc] = await Promise.all([call('messages.layout', q), find(edgeRow?.id), find(focused), anchor && anchor.id !== focused ? find(anchor.id) : -1]);
-      const prefix = q.sort, geo = new Geometry(layout, { has: (k: string) => this.closed.has(prefix + k) } as ReadonlySet<string>, this.rowH, this.headH);
+      const geo = this.measured(layout, q.sort);
       const shift = edge >= 0 && at && 'row' in at ? geo.yOf(edge) - before.yOf(at.row) : 0;
       const need = [...this.visiblePages(geo, Math.max(0, Math.min(this.top + shift, geo.height - this.viewH)))];
       const pages = new Map(await Promise.all(need.map(async p => [p, await call('messages.page', q, p * PAGE, PAGE)] as const)));
       if (epoch !== this.epoch) return;
+      // Another list took its place meanwhile, and may have been read before this change.
+      if (q !== this.q) { this.again = true; return; }
       this.gen++; this.layout = layout; this.error = ''; this.put(pages); this.measure();
       if (shift) { this.top += shift; this.jump++; }
       this.clamp();
@@ -272,4 +301,6 @@ on('new-mail', () => list.release());
 on('engine', e => { if (e.state === 'ready') list.changed(); });
 on('show-message', e => { void list.showMessage(e.id); });
 export const setQuery = (patch: Partial<MessageQuery>) => set(s => ({ query: { ...s.query, ...patch } }));
-export const openFolder = (folder: MessageQuery['folder']) => set(s => ({ module: 'mail', query: { ...s.query, folder, filter: 'all', search: undefined, scope: undefined } }));
+export const openFolder = (folder: MessageQuery['folder']) => set(s => ({ module: 'mail', query: { ...s.query, folder, filter: 'all', search: undefined, scope: undefined, everywhere: undefined } }));
+/** Back to the list, where it was before the search. */
+export const leaveSearch = () => setQuery({ search: undefined, scope: undefined, everywhere: undefined });

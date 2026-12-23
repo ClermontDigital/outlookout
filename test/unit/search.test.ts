@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { seedBulk } from '../../src/engine/demo.ts';
+import { bodyDocument, type Parsed } from '../../src/engine/mime.ts';
 import { MailStore } from '../../src/engine/store/mailstore.ts';
 import { dateRange, parseSearch, sizeRange } from '../../src/engine/store/query.ts';
 import { finder } from '../../src/shared/found.ts';
@@ -128,6 +129,15 @@ test('the words to mark are the ones that were looked for, whatever their capita
   assert.equal(mark('cafe bud', 'The CAFÉ’s budget, rebudgeted'), 'The [CAFÉ]’s [bud]get, rebudgeted'); assert.equal(mark('"site plan"', 'Site  plan, site planning, SITE-PLAN'), '[Site  plan], site planning, [SITE-PLAN]');
   assert.equal(mark('anna@example.com', 'Anna <anna@example.com>'), 'Anna <[anna@example.com]>'); assert.equal(mark('a+b (c', 'a+b c.d'), '[a+b] [c].d'); assert.equal(mark('strasse', 'İstanbul Straße strasse 👍 Strasse'), 'İstanbul Straße [strasse] 👍 [Strasse]');
   assert.equal(finder(words('is:unread')), null);
+});
+
+test('words are marked in the message itself without touching anything but its text', () => {
+  const show = (html: string | null, find: string[], text = '', print = false) => bodyDocument({ html, text } as Parsed, 1, { find, print }), m = (w: string) => `<mark class="lk-found">${w}</mark>`;
+  assert.ok(show('<p title="plan">The <b>plan</b>, planned &amp; caf&eacute; Café</p><a href="https://plan.example/plan">x</a>', ['plan', 'cafe', 'amp']).includes(`<p title="plan">The <b>${m('plan')}</b>, ${m('plan')}ned &amp; caf&eacute; ${m('Café')}</p><a href="https://plan.example/plan">x</a>`));
+  assert.ok(show(null, ['"site plan"'], 'The site plan <b> and site planning').includes(`The ${m('site plan')} &#60;b&#62; and site planning`));
+  assert.ok(show('<svg><text>plan</text></svg><style>.plan{}</style>plan < plan', ['plan']).includes(`<svg><text>plan</text></svg>${m('plan')} &lt; ${m('plan')}`));
+  for (const odd of [['<'], ['"'], ['*('], [''], []]) assert.ok(!show('<p>a < b "c" *(</p>', odd).includes('<mark'), odd.join());
+  assert.ok(!show('<p>plan</p>', ['plan'], '', true).includes('<mark'), 'not on paper');
 });
 
 test('searching a large mailbox stays quick', async t => {

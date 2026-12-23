@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { Address, AttachmentInfo, MessageDetail, MessageRow } from '../../shared/types.ts';
 import { call, on } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
@@ -128,14 +128,14 @@ export function Message({ id, row, onGone }: { id: number; row?: MessageRow; onG
   const { detail: d, missing, error, body } = useDetail(id);
   const settings = useStore(s => s.settings), cats = useStore(s => s.categories);
   const [, redraw] = useState(0);
-  const page = useRef<HTMLElement>(null);
+  const page = useRef<HTMLElement>(null), marks = useSyncExternalStore(list.subscribe, () => list.marks);
   useArrive(page, id, el => el.children, { from: .25, ms: 160, still: true });
   const m = d ? { ...d, ...(row ? { isRead: row.isRead, flag: row.flag, categories: row.categories } : {}) } : row;
   if (missing) return <div className="mw-reading mw-none"><Icon name="mail_dismiss" size={56} /><p>This message has been moved or deleted.</p></div>;
   if (!m) return <div className="mw-reading mw-none">{error ? <><Icon name="warning" size={48} /><p>{error}</p></> : null}</div>;
   const t: act.Target = { ...act.only(m), gone: onGone }, junk = folderById(m.folderId)?.role === 'junk';
   const pictures = withPictures.has(id) || (settings.remoteImages === 'always' && !junk), dark = findTheme(settings).base === 'dark';
-  const query = [pictures && 'images=1', dark && 'dark=1', body && `v=${body}`].filter(Boolean).join('&'), zoom = settings.zoom > 0 ? settings.zoom : 100;
+  const query = [pictures && 'images=1', dark && 'dark=1', body && `v=${body}`, marks].filter(Boolean).join('&'), zoom = settings.zoom > 0 ? settings.zoom : 100;
   const showPictures = () => { withPictures.add(id); redraw(n => n + 1); };
   const respond = [['Reply', 'arrow_reply', 'reply'], ['Reply All', 'arrow_reply_all', 'replyAll'], ['Forward', 'arrow_forward', 'forward']] as const;
   return <article ref={page} className="mw-reading" data-pane="reading" tabIndex={0} aria-label={`${subjectOf(m)}, from ${senderOf(m)}`}>

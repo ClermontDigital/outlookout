@@ -62,7 +62,7 @@ export interface EngineApi {
   'compose.discard': (id: number) => void;
 
   'attachments.read': (messageId: number, index: number) => Promise<{ name: string; mime: string; data: Uint8Array }>;
-  'body.html': (messageId: number, opts: { images?: boolean; dark?: boolean; print?: boolean }) => Promise<string>;
+  'body.html': (messageId: number, opts: { images?: boolean; dark?: boolean; print?: boolean; find?: string[] }) => Promise<string>;
   'body.part': (messageId: number, cid: string) => Promise<{ mime: string; data: Uint8Array } | null>;
 
   'contacts.list': (search?: string) => T.Contact[];

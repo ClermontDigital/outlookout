@@ -63,7 +63,7 @@ async function serve(request: Request): Promise<Response> {
     } catch { return new Response('', { status: 404 }); }
   }
   if (url.host === 'mail') {
-    // lookout://mail/<id> is the message body (?images=1 allows remote pictures, dark=1, print=1 adds a header); lookout://mail/<id>/<cid> is a picture inside it.
+    // lookout://mail/<id> is the message body (?images=1 allows remote pictures, dark=1, find=word marks a word, print=1 adds a header); lookout://mail/<id>/<cid> is a picture inside it.
     const [, id, cid] = url.pathname.split('/');
     const messageId = Number(id);
     if (!Number.isSafeInteger(messageId)) return new Response('', { status: 400 });
@@ -74,7 +74,7 @@ async function serve(request: Request): Promise<Response> {
     }
     const remote = url.searchParams.get('images') === '1';
     const flag = (n: string) => url.searchParams.get(n) === '1';
-    const html = await engine.call('body.html', [messageId, { images: remote, dark: flag('dark'), print: flag('print') }]).catch((e: Error) => `<p>${e.message.replace(/[<&]/g, '')}</p>`) as string;
+    const html = await engine.call('body.html', [messageId, { images: remote, dark: flag('dark'), print: flag('print'), find: url.searchParams.getAll('find') }]).catch((e: Error) => `<p>${e.message.replace(/[<&]/g, '')}</p>`) as string;
     return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': mailCsp(remote), 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' } });
   }
   return new Response('', { status: 404 });

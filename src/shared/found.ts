@@ -4,10 +4,9 @@ export interface SearchWord { text: string; field: '' | 'from' | 'to' | 'subject
 const PART = '[\\p{L}\\p{N}_]', parts = new RegExp(`${PART}+`, 'gu');
 /** Capitals and accents don't count, as in the search index. `at` says where each letter came from. */
 function fold(text: string): { s: string; at: number[] | null } {
-  // eslint-disable-next-line no-control-regex
   if (/^[\x00-\x7f]*$/.test(text)) return { s: text.toLowerCase(), at: null };
   let s = '', i = 0; const at: number[] = [];
-  for (const c of text) { const f = c.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase(); for (let k = 0; k < f.length; k++) at.push(i); s += f; i += c.length; }
+  for (const c of text) { const f = c < '\x80' ? c.toLowerCase() : c.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase(); for (let k = 0; k < f.length; k++) at.push(i); s += f; i += c.length; }
   at.push(i);
   return { s, at };
 }

@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import { finder, type SearchWord } from '../../shared/found.ts';
 import type { Category, MessageRow, MessageSort } from '../../shared/types.ts';
 import { mod } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
@@ -7,11 +8,11 @@ import { useArrive, useGlide } from '../lib/motion.ts';
 import { get, useStore } from '../lib/store.ts';
 import { Avatar, openMenu, type MenuItem } from '../lib/ui.tsx';
 import * as act from './actions.ts';
-import { badge } from './folders.ts';
-import { bytes, count, fullTime, listTime, senderOf, subjectOf, wideTime } from './format.ts';
+import { badge, folderById } from './folders.ts';
+import { bytes, count, fullTime, listTime, plural, senderOf, subjectOf, wideTime } from './format.ts';
 import { ScrollMap } from './geometry.ts';
 import { listKey } from './keys.ts';
-import { list, setQuery, useMailList } from './list.ts';
+import { leaveSearch, list, setQuery, useMailList } from './list.ts';
 import { filterItems } from './tabs.ts';
 
 const ROW = { compact: 50, normal: 62, roomy: 76 }, LINE = { compact: 26, normal: 32, roomy: 40 };
@@ -30,7 +31,19 @@ function sortItems(): MenuItem[] {
 const quick = (label: string, icon: string, run: () => void, filled = false, cls = '') =>
   <button type="button" tabIndex={-1} className={`icon-btn ${cls}`} aria-label={label} title={label} onMouseDown={e => { e.preventDefault(); e.stopPropagation(); }} onClick={e => { e.stopPropagation(); run(); }} onDoubleClick={e => e.stopPropagation()}><Icon name={icon} filled={filled} size={16} /></button>;
 
-const Row = memo(function Row({ m, index, total, y, h, wide, selected, cursor, avatar, toMe, cats }: { m: MessageRow; index: number; total: number; y: number; h: number; wide: boolean; selected: boolean; cursor: boolean; avatar: boolean; toMe: boolean; cats: Category[] }) {
+/** Marks the words that were searched for, in the parts of a message they were looked for in. */
+type Marks = Record<'who' | 'subject' | 'preview', ReturnType<typeof finder>>;
+const marksFor = (words: SearchWord[], toMe: boolean): Marks => {
+  const of = (...fields: SearchWord['field'][]) => finder(words.filter(w => fields.includes(w.field)));
+  return { who: of('', toMe ? 'to' : 'from'), subject: of('', 'subject'), preview: of('', 'body') };
+};
+function marked(text: string, find?: Marks['who']) {
+  const spots = find?.(text); if (!spots?.length) return text;
+  return [...spots.flatMap(([a, b], i) => [text.slice(i ? spots[i - 1]![1] : 0, a), <mark key={a}>{text.slice(a, b)}</mark>]), text.slice(spots.at(-1)![1])];
+}
+const pathOf = (id: number) => { const names: string[] = []; for (let f = folderById(id); f && names.length < 50; f = folderById(f.parentId)) names.unshift(f.name); return names.join(' / '); };
+
+const Row = memo(function Row({ m, index, total, y, h, wide, selected, cursor, avatar, toMe, cats, marks: k, place }: { m: MessageRow; index: number; total: number; y: number; h: number; wide: boolean; selected: boolean; cursor: boolean; avatar: boolean; toMe: boolean; cats: Category[]; marks?: Marks; /** The folder it's in, when that isn't clear from the list. */ place?: string }) {
   const t = act.only(m), who = toMe ? m.to || '(No recipient)' : senderOf(m);
   const marks = <>
     {m.importance === 2 && <Icon name="important" filled size={14} className="mw-is-high" />}{m.importance === 0 && <Icon name="arrow_down" size={14} className="mw-is-low" />}
@@ -39,18 +52,19 @@ const Row = memo(function Row({ m, index, total, y, h, wide, selected, cursor, a
   </>;
   const flag = m.flag === 1 ? <Icon name="flag" filled size={14} className="mw-is-flag" /> : m.flag === 2 ? <Icon name="checkmark" size={14} className="mw-is-done" /> : null;
   const chips = m.categories.slice(0, wide ? 2 : 3).map(n => wide ? <Chip key={n} name={n} c={cats.find(c => c.name === n)} /> : <i key={n} className="mw-dot" title={n} style={{ background: cats.find(c => c.name === n)?.color ?? 'var(--text3)' }} />);
-  const label = [m.isRead ? '' : 'Unread', m.flag === 1 ? 'Flagged' : m.flag === 2 ? 'Follow-up complete' : '', m.importance === 2 ? 'High importance' : '', who, subjectOf(m), m.hasAttachments ? 'Has attachments' : '', m.isAnswered ? 'Replied' : m.isForwarded ? 'Forwarded' : '', fullTime(m.received), ...m.categories].filter(Boolean).join(', ');
+  const label = [m.isRead ? '' : 'Unread', m.flag === 1 ? 'Flagged' : m.flag === 2 ? 'Follow-up complete' : '', m.importance === 2 ? 'High importance' : '', who, subjectOf(m), m.hasAttachments ? 'Has attachments' : '', m.isAnswered ? 'Replied' : m.isForwarded ? 'Forwarded' : '', fullTime(m.received), place && `in ${place}`, ...m.categories].filter(Boolean).join(', ');
+  const where = place && <span className="mw-in" title={pathOf(m.folderId)}>{place}</span>;
   return <div id={`m-${m.id}`} data-index={index} role="option" aria-selected={selected} aria-posinset={index + 1} aria-setsize={total} aria-label={label}
     className={`mw-row${wide ? ' mw-wide' : ''}${m.isRead ? '' : ' mw-unread'}${selected ? ' mw-sel' : ''}${cursor ? ' mw-cursor' : ''}`} style={{ top: y, height: h }} draggable>
     {wide ? <>
-      <span className="mw-c-marks">{marks}</span><span className="mw-c-from">{who}</span><span className="mw-c-subject"><span><b>{subjectOf(m)}</b> <span className="mw-preview">{m.preview}</span></span><span className="mw-c-cats">{chips}</span></span>
+      <span className="mw-c-marks">{marks}</span><span className="mw-c-from">{marked(who, k?.who)}</span><span className="mw-c-subject"><span><b>{marked(subjectOf(m), k?.subject)}</b> <span className="mw-preview">{marked(m.preview, k?.preview)}</span></span><span className="mw-c-cats">{chips}</span>{where}</span>
       <span className="mw-c-date mw-num">{wideTime(m.received)}</span><span className="mw-c-size mw-num">{bytes(m.size)}</span><span className="mw-c-flag">{flag}</span>
     </> : <>
       {avatar && <Avatar name={who} address={toMe ? m.to : m.fromAddr} size={34} />}
       <span className="mw-lines">
-        <span className="mw-l1"><span className="mw-from">{who}</span><span className="mw-marks">{marks}{flag}</span></span>
-        <span className="mw-l2"><span className="mw-subject">{m.isDraft && <em>[Draft] </em>}{subjectOf(m)}</span>{chips.length > 0 && <span className="mw-dots">{chips}</span>}<time className="mw-num" title={fullTime(m.received)}>{listTime(m.received)}</time></span>
-        <span className="mw-l3 mw-preview">{m.preview || <>&nbsp;</>}</span>
+        <span className="mw-l1"><span className="mw-from">{marked(who, k?.who)}</span><span className="mw-marks">{marks}{flag}</span></span>
+        <span className="mw-l2"><span className="mw-subject">{m.isDraft && <em>[Draft] </em>}{marked(subjectOf(m), k?.subject)}</span>{chips.length > 0 && <span className="mw-dots">{chips}</span>}<time className="mw-num" title={fullTime(m.received)}>{listTime(m.received)}</time></span>
+        {where ? <span className="mw-l3 mw-l3-in"><span className="mw-preview">{marked(m.preview, k?.preview)}</span>{where}</span> : <span className="mw-l3 mw-preview">{m.preview ? marked(m.preview, k?.preview) : <>&nbsp;</>}</span>}
       </span></>}
     <span className="mw-quick">{quick(m.isRead ? 'Mark as unread' : 'Mark as read', m.isRead ? 'mail_unread' : 'mail_read', () => act.setRead(t, !m.isRead))}
       {quick(m.flag === 1 ? 'Mark complete' : 'Flag this message', 'flag', () => act.cycleFlag(t), m.flag === 1, m.flag === 1 ? 'mw-is-flag' : '')}{quick('Delete', 'delete', () => void act.remove(t))}</span>
@@ -108,6 +122,9 @@ export function MessageList() {
 
   const picked = useMemo(() => new Set(selection), [selection]);
   const folder = folders.find(f => f.id === query.folder), role = folder?.role, toMe = role === 'sent' || role === 'drafts' || role === 'outbox';
+  const found = l.q.search ? l.layout?.found : undefined, words = found?.words.length ? JSON.stringify(found.words) : '';
+  const marks = useMemo(() => words ? marksFor(JSON.parse(words) as SearchWord[], toMe) : undefined, [words, toMe]);
+  const placeOf = (m: MessageRow) => l.q.search && ((l.q.scope ?? 'folder') !== 'folder' || (l.q.folder !== 'inboxes' && m.folderId !== l.q.folder)) ? folders.find(f => f.id === m.folderId)?.name : undefined;
   const spots = l.geo.spots(l.top - 240, l.top + l.viewH + 240), shift = at.current.shift;
   useArrive(box, `${query.folder} ${query.filter} ${query.sort} ${query.desc}`, el => [el.firstElementChild!]);
   useGlide(spots.flatMap(s => { const m = s.kind === 'head' ? undefined : l.row(s.index); return m ? [{ id: `m-${m.id}`, y: s.y + shift }] : []; }), `${l.top} ${l.viewH} ${rowH} ${JSON.stringify(query)}`);
@@ -152,27 +169,30 @@ export function MessageList() {
       <button type="button" className="mw-list-sort" aria-haspopup="menu" onClick={e => openMenu(e.currentTarget, sortItems())}><span>By {sort.label}</span> <Icon name={query.desc ? 'arrow_down' : 'arrow_up'} size={14} /></button>
     </div>
     {wide && <div className="mw-cols" aria-hidden={!l.total}><span className="mw-c-marks" />{col('from', 'mw-c-from')}{col('subject', 'mw-c-subject')}{col('date', 'mw-c-date', 'Received')}{col('size', 'mw-c-size')}<span className="mw-c-flag"><Icon name="flag" size={12} /></span></div>}
+    {found && l.total > 0 && (found.notes.length > 0 || found.aside > 0) && <div className="mw-list-note">{found.notes.map(n => <p key={n}><Icon name="info" size={14} /><span>{n}</span></p>)}
+      {found.aside > 0 && <p><span>{plural(found.aside, 'more result')} in Junk Email and Deleted Items.</span> <button type="button" className="mw-link" onClick={() => setQuery({ everywhere: true })}>Show</button></p>}</div>}
     <div className="mw-list-scroll" ref={box} data-pane="list" role="listbox" aria-multiselectable tabIndex={0} aria-label={query.search ? 'Search results' : `Messages in ${folder?.name ?? 'All Inboxes'}`} aria-activedescendant={curId !== undefined ? `m-${curId}` : cur && 'head' in cur ? `g-${cur.head}` : undefined} aria-busy={!l.layout}
-      onKeyDown={e => { if (listKey(e)) e.stopPropagation(); }} onPointerDown={down} onClick={click} onDoubleClick={e => { const m = l.row(hit(e)); if (m) act.openInWindow(m); }} onContextMenu={menu} onDragStart={drag}>
+      onKeyDown={e => { if (e.key === 'Escape' && query.search) { e.preventDefault(); e.stopPropagation(); leaveSearch(); } else if (listKey(e)) e.stopPropagation(); }} onPointerDown={down} onClick={click} onDoubleClick={e => { const m = l.row(hit(e)); if (m) act.openInWindow(m); }} onContextMenu={menu} onDragStart={drag}>
       <div className="mw-list-inner" style={{ height: map.height }}>
         {spots.map(s => {
           if (s.kind === 'head') { const b = l.geo.blocks[s.group]!; return <div key={`g${b.key}`} id={`g-${s.group}`} role="option" aria-selected={!!cur && 'head' in cur && cur.head === s.group} aria-expanded={b.open} aria-label={`${b.label}, ${count(b.count)}`} className={`mw-group${cur && 'head' in cur && cur.head === s.group ? ' mw-cursor' : ''}`} style={{ top: s.y + shift, height: headH }} onClick={() => l.toggleGroup(s.group)}>
             <Icon name="chevron_right" size={12} /><span>{b.label}</span>{!b.open && <span className="mw-num"> ({count(b.count)})</span>}</div>; }
           const m = l.row(s.index), y = s.y + shift;
-          return m ? <Row key={m.id} m={m} index={s.index} total={l.total} y={y} h={rowH} wide={wide} selected={picked.has(m.id)} cursor={m.id === curId} avatar={density === 'roomy' && !wide} toMe={toMe} cats={cats} />
+          return m ? <Row key={m.id} m={m} index={s.index} total={l.total} y={y} h={rowH} wide={wide} selected={picked.has(m.id)} cursor={m.id === curId} avatar={density === 'roomy' && !wide} toMe={toMe} cats={cats} marks={marks} place={placeOf(m)} />
             : <div key={`s${s.index}`} className="mw-row mw-skeleton" style={{ top: y, height: rowH }} aria-hidden="true"><i /><i /><i /></div>;
         })}
         {!l.layout && Array.from({ length: Math.ceil(l.viewH / rowH) }, (_, i) => <div key={i} className="mw-row mw-skeleton" style={{ top: headH + i * rowH, height: rowH }} aria-hidden="true"><i /><i /><i /></div>)}
       </div>
       {l.layout && !l.total && <Empty error={l.error} syncing={accounts.some(a => a.status.state === 'syncing') && !!folder && !badge(folder) && !folder.total} role={role ?? (query.folder === 'inboxes' ? 'inbox' : null)} />}
     </div>
-    <span className="sr" role="status">{l.layout && l.q.search ? `${count(l.total)} results` : ''}</span>
+    <span className="sr" role="status">{l.layout && l.q.search ? [plural(l.total, 'result'), ...found?.notes ?? []].join('. ') : ''}</span>
   </section>;
 }
 
 function Empty({ error, syncing, role }: { error: string; syncing: boolean; role: string | null }) {
-  const q = useStore(s => s.query);
+  const q = useStore(s => s.query), found = q.search ? list.layout?.found : undefined, aside = found?.aside ?? 0;
   const [icon, title, text] = error ? ['warning', "The list couldn't be loaded", error]
+    : found?.notes.length || aside ? ['search', 'No results', [...found!.notes, ...(aside ? [`${plural(aside, 'message')} in Junk Email and Deleted Items ${aside === 1 ? 'matches' : 'match'}.`] : [])].join(' ')]
     : q.search ? ['search', 'No results', q.scope === 'all' ? 'Try fewer words, or check the spelling.' : 'Try fewer words, or search all mailboxes.']
     : syncing ? ['arrow_sync', 'Getting your mail…', 'Messages will appear here as they arrive.']
     : q.filter === 'unread' ? ['mail_read', 'Nothing unread', "You're up to date here."]
@@ -180,5 +200,5 @@ function Empty({ error, syncing, role }: { error: string; syncing: boolean; role
     : role === 'inbox' ? ['checkmark_circle', 'All done for the day', 'Your inbox is empty.']
     : ['folder_open', "There's nothing here", 'This folder is empty.'];
   return <div className="mw-empty"><Icon name={icon!} size={48} /><strong>{title}</strong><p>{text}</p>
-    {error ? <button type="button" className="btn" onClick={() => void list.open(get().query)}>Try again</button> : q.filter !== 'all' && !q.search ? <button type="button" className="btn" onClick={() => setQuery({ filter: 'all' })}>Show all messages</button> : q.search && q.scope !== 'all' ? <button type="button" className="btn" onClick={() => setQuery({ scope: 'all' })}>Search all mailboxes</button> : null}</div>;
+    {error ? <button type="button" className="btn" onClick={() => void list.open(get().query)}>Try again</button> : q.filter !== 'all' && !q.search ? <button type="button" className="btn" onClick={() => setQuery({ filter: 'all' })}>Show all messages</button> : aside ? <button type="button" className="btn" onClick={() => setQuery({ everywhere: true })}>Show {aside === 1 ? 'it' : 'them'}</button> : q.search && q.scope !== 'all' ? <button type="button" className="btn" onClick={() => setQuery({ scope: 'all' })}>Search all mailboxes</button> : null}</div>;
 }
