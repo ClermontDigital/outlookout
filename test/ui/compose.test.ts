@@ -4,7 +4,7 @@ import type { ElectronApplication, Page } from 'playwright-core';
 import type { Draft, Folder, MessageRow } from '../../src/shared/types.ts';
 import { launch } from './app.ts';
 
-let app: ElectronApplication, main: Page;
+let app: ElectronApplication, main: Page, data: string;
 const problems: string[] = [];
 const MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
 const call = <T,>(p: Page, method: string, ...args: unknown[]) => p.evaluate(([m, a]) => window.lookout.call(m as string, a as unknown[]), [method, args] as const) as Promise<T>;
@@ -37,7 +37,7 @@ const paste = (w: Page, data: Record<string, string>, files: { name: string; typ
 }, [data, files] as const);
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAFUlEQVR42mNk+M9Qz0AEYBxVSF+FABJADveWkH6oAAAAAElFTkSuQmCC';
 
-before(async () => { ({ app, page: main } = await launch()); watch(main); await main.locator('.ribbon').waitFor(); });
+before(async () => { ({ app, page: main, data } = await launch()); watch(main); await main.locator('.ribbon').waitFor(); });
 after(async () => { await app?.close(); });
 
 test('closing right after typing keeps the last keystrokes', async () => {
@@ -202,6 +202,21 @@ test('files dropped on the window are attached; a promised attachment is asked a
   await call(main, 'compose.discard', id); await w.close({ runBeforeUnload: false });
 });
 
+test('a file dropped the instant before sending still goes with the message', async () => {
+  const { w, id } = await open({ mode: 'new', to: [{ name: '', address: 'ana@example.com' }] });
+  await w.getByRole('textbox', { name: 'Subject' }).fill('Big plan');
+  await w.locator('.cw-head').evaluate((el, mac) => {
+    const d = new DataTransfer(); d.items.add(new File([new Uint8Array(12_000_000)], 'big.bin')); el.dispatchEvent(new DragEvent('drop', { dataTransfer: d, bubbles: true, cancelable: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: !mac, metaKey: mac, bubbles: true, cancelable: true }));
+  }, process.platform === 'darwin');
+  await gone(w);
+  assert.deepEqual((await call<{ attachments: { name: string; size: number }[] }>(main, 'messages.get', id)).attachments.map(a => [a.name, a.size]), [['big.bin', 12_000_000]]);
+  await main.getByText(/Message will be sent in \d+ s/).waitFor();
+  await call(main, 'compose.recall', id);
+  await main.getByText(/Message will be sent in \d+ s/).waitFor({ state: 'detached' });
+  await call(main, 'compose.discard', id);
+});
+
 test('sending can be undone from the main window', async () => {
   await call(main, 'settings.set', { undoSendSeconds: 30 });
   const { w, id } = await open({ mode: 'new', to: [{ name: 'Ana', address: 'ana@example.com' }] });
@@ -210,7 +225,7 @@ test('sending can be undone from the main window', async () => {
   await w.getByRole('heading', { name: 'Send without a subject?' }).waitFor();
   await w.getByRole('button', { name: 'Send anyway' }).click(); await gone(w);
   await main.getByText(/Message will be sent in \d+ s/).waitFor();
-  const [back] = await Promise.all([app.waitForEvent('window'), main.getByRole('button', { name: 'Undo' }).last().click()]);
+  const [back] = await Promise.all([app.waitForEvent('window'), main.locator('.toast').getByRole('button', { name: 'Undo' }).click()]);
   watch(back); await text(back).waitFor();
   assert.equal((await text(back).innerText()).trim(), 'Lunch?');
   assert.deepEqual(await back.locator('.cw-token > span').allInnerTexts(), ['Ana']);
@@ -332,6 +347,16 @@ test('a theme made from one colour is saved, worn and readable', async () => {
   await main.getByRole('button', { name: 'Delete Beach' }).click(); await main.locator('dialog[open]').last().getByRole('button', { name: 'Delete', exact: true }).click();
   await until('it to go', async () => (await call<{ customThemes: unknown[] }>(main, 'settings.get')).customThemes.length === 0);
   await main.keyboard.press('Escape'); await call(main, 'settings.set', { theme: 'colorful' });
+});
+
+test('quitting the program straight after typing loses nothing', async () => {
+  const { w, id } = await open({ mode: 'new' });
+  await w.getByRole('textbox', { name: 'Subject' }).fill('Quit'); await text(w).click(); await text(w).pressSequentially('Written a moment before quitting');
+  const closed = new Promise<void>(r => app.once('close', () => r()));
+  await app.evaluate(({ app }) => { setTimeout(() => app.quit(), 0); }); await closed;
+  ({ app, page: main } = await launch({ data })); watch(main); await main.locator('.ribbon').waitFor();
+  assert.match((await call<Draft>(main, 'compose.load', id)).html, /Written a moment before quitting/);
+  await call(main, 'compose.discard', id);
 });
 
 test('no script errors along the way', () => assert.deepEqual(problems, []));

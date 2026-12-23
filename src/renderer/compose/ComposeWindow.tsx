@@ -76,6 +76,10 @@ function Compose({ draft }: { draft: Draft }) {
     }
   };
   const flush = () => queue(save);
+  // Files still being read from the disk aren't in the queue yet; sending and closing wait for them.
+  const arriving = useRef(new Set<Promise<unknown>>());
+  const track = (job: Promise<unknown>) => { arriving.current.add(job); void job.finally(() => arriving.current.delete(job)).catch(() => {}); };
+  const arrived = async () => { while (arriving.current.size) await Promise.allSettled([...arriving.current]); };
   const touch = () => {
     dirty.current = touched.current = true;
     clearTimeout(timer.current); timer.current = setTimeout(() => void flush().catch(() => {}), 1500);
@@ -86,9 +90,10 @@ function Compose({ draft }: { draft: Draft }) {
   const mine = () => !!(text.current.ownText() || text.current.hasOwnPictures() || listed(filesNow.current, pictures).length > (draft.mode === 'forward' ? listed(draft.attachments, pictures).length : 0) || (draft.mode === 'new' && (now.current.subject || now.current.to.length || now.current.cc.length || now.current.bcc.length)));
   // Chromium ignores a close that comes straight after one was held back, so ask until it happens.
   const leave = () => { done.current = true; clearTimeout(timer.current); window.close(); setInterval(() => window.close(), 120); };
-  const settled = () => !dirty.current && !waiting.current && (touched.current || !!draft.savedAt) && !Object.values(fields).some(r => r.current?.pending());
+  const settled = () => !dirty.current && !waiting.current && !arriving.current.size && (touched.current || !!draft.savedAt) && !Object.values(fields).some(r => r.current?.pending());
   const finish = async () => {
     await Promise.all(Object.values(fields).map(r => r.current?.commit()));
+    await arrived();
     // A new message nobody touched leaves nothing behind, as in Outlook.
     if (!touched.current && !draft.savedAt) { await call('compose.discard', id).catch(() => {}); leave(); return; }
     try { await flush(); leave(); }
@@ -109,24 +114,24 @@ function Compose({ draft }: { draft: Draft }) {
       if (file.size > MOST) { toast(`${file.name} is ${bytes(file.size)}, which is too big to email. Share a link to it instead.`, { error: true }); continue; }
       setAdding(n => n + 1); touched.current = true;
       try {
-        const data = new Uint8Array(await file.arrayBuffer());
-        setFiles(await queue(() => call('compose.attach', id, [{ name: file.name, mime: file.type || 'application/octet-stream', data }])));
-      } catch (e) { toast(file.size % 32 === 0 && !file.type ? `${file.name} couldn’t be read. If it’s a folder, compress it into a zip file first.` : `${file.name} couldn’t be attached. ${(e as Error).message}`, { error: true }); }
+        const data = await file.arrayBuffer().catch(() => { throw new Error('If it’s a folder, compress it into a zip file first.'); });
+        setFiles(await queue(() => call('compose.attach', id, [{ name: file.name, mime: file.type || 'application/octet-stream', data: new Uint8Array(data) }])));
+      } catch (e) { toast(`${file.name} couldn’t be attached. ${(e as Error).message}`, { error: true }); }
       finally { setAdding(n => n - 1); }
     }
   };
   const embed = (cid: string, file: File) => {
-    void file.arrayBuffer().then(b => queue(() => call('compose.attach', id, [{ name: file.name, mime: file.type, data: new Uint8Array(b), cid }]))).then(setFiles, e => {
+    track(file.arrayBuffer().then(b => queue(() => call('compose.attach', id, [{ name: file.name, mime: file.type, data: new Uint8Array(b), cid }]))).then(setFiles, e => {
       page.current?.querySelector(`img[data-cid="${cid}"]`)?.remove();
       toast(`The picture couldn’t be added. ${(e as Error).message}`, { error: true });
-    });
+    }));
     touch();
   };
   const placePictures = async (list: File[]) => {
     for (const file of list) {
       const cid = newCid(), url = pictures.add(cid, new Uint8Array(await file.arrayBuffer()), file.type), img = new Image();
       img.src = url;
-      try { await img.decode(); } catch { void attachFiles([file]); continue; }
+      try { await img.decode(); } catch { track(attachFiles([file])); continue; }
       const name = /^image\.\w+$/.test(file.name) ? `image${String(pictures.seen.size).padStart(3, '0')}.${file.name.split('.').pop()}` : file.name;
       text.current.insertPicture(url, cid, Math.min(img.naturalWidth, 640), '');
       embed(cid, new File([file], name, { type: file.type }));
@@ -134,7 +139,7 @@ function Compose({ draft }: { draft: Draft }) {
   };
   const takeFiles = (list: File[], inText: boolean) => {
     const show = (x: File) => inText && /^image\/(png|jpeg|gif|webp|bmp)$/.test(x.type);
-    void placePictures(list.filter(show)); void attachFiles(list.filter(x => !show(x)));
+    track(placePictures(list.filter(show))); track(attachFiles(list.filter(x => !show(x))));
   };
   const pick = async (kind: 'attach' | 'image') => {
     const got = await attempt(call('host.pickFiles', kind));
@@ -160,8 +165,13 @@ function Compose({ draft }: { draft: Draft }) {
   };
 
   // ---- sending ----
+  const busy = useRef(false);
   const send = async () => {
-    if (sending) return;
+    if (busy.current) return;
+    busy.current = true; try { await trySend(); } finally { busy.current = false; }
+  };
+  const trySend = async () => {
+    await arrived();
     await Promise.all(Object.values(fields).map(r => r.current?.commit()));
     const v = now.current, people = [...v.to, ...v.cc, ...v.bcc], bad = people.filter(p => !isValid(p.address));
     if (bad.length) {
@@ -171,7 +181,7 @@ function Compose({ draft }: { draft: Draft }) {
     if (!people.length) { setNotice('Add at least one person to To, Cc or Bcc, then send again.'); fields.to.current?.focus(); return; }
     const sure = async (title: string, body: string, yes: string) => await ask({ title, text: body, buttons: [{ id: 'no', label: 'Don’t send' }, { id: 'yes', label: yes, primary: true }] }) === 'yes';
     if (!v.subject.trim() && !await sure('Send without a subject?', 'This message has no subject, so it’s harder for people to find and more likely to be treated as junk.', 'Send anyway')) { subject.current?.focus(); return; }
-    if (FORGOT.test(`${v.subject && draft.mode === 'new' ? v.subject : ''}\n${text.current.ownText()}`) && !listed(filesNow.current, pictures).length && !adding && !text.current.hasOwnPictures()
+    if (FORGOT.test(`${v.subject && draft.mode === 'new' ? v.subject : ''}\n${text.current.ownText()}`) && !listed(filesNow.current, pictures).length && !text.current.hasOwnPictures()
       && !await sure('Did you forget an attachment?', 'Your message mentions an attachment, but nothing is attached.', 'Send without it')) return;
     if (draft.mode === 'replyAll' && people.length > 25 && !await sure(`Reply to all ${people.length} people?`, 'Everyone on this list will get your reply.', 'Send to everyone')) return;
     setSending(true);

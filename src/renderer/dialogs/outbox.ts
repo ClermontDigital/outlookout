@@ -17,7 +17,7 @@ async function undo(outboxId: number) {
 /** "Message will be sent in 8 s — Undo", and a plain explanation when something in the Outbox didn't go. */
 export function useOutboxToasts() {
   useEffect(() => {
-    const channel = new BroadcastChannel(CHANNEL), timers = new Set<ReturnType<typeof setInterval>>(), told = new Set<number>();
+    const channel = new BroadcastChannel(CHANNEL), counting = new Map<number, () => void>(), told = new Set<number>();
     channel.onmessage = (e: MessageEvent<Sent>) => {
       const { outboxId, sendAfter } = e.data, left = () => Math.ceil((sendAfter - Date.now()) / 1000);
       told.delete(outboxId);
@@ -28,11 +28,13 @@ export function useOutboxToasts() {
         if (left() < 1 || !get().toasts.some(t => t.id === id)) { stop(); dismissToast(id); return; }
         set(s => ({ toasts: s.toasts.map(t => t.id === id ? { ...t, text: text() } : t) }));
       }, 1000);
-      const stop = () => { clearInterval(timer); timers.delete(timer); };
-      timers.add(timer);
+      const stop = () => { clearInterval(timer); counting.delete(outboxId); };
+      counting.set(outboxId, () => { stop(); dismissToast(id); });
     };
     let wait: ReturnType<typeof setTimeout> | undefined;
     const check = async () => {
+      // Taken back some other way, such as from the Outbox itself: nothing left to undo.
+      for (const [id, drop] of counting) if (!(await call('messages.get', id))?.outbox) drop();
       for (const box of get().folders.filter(f => f.role === 'outbox' && f.total > 0)) {
         for (const row of await call('messages.page', { folder: box.id, filter: 'all', sort: 'date', desc: true }, 0, 20)) {
           const o = (await call('messages.get', row.id))?.outbox;
@@ -48,6 +50,6 @@ export function useOutboxToasts() {
     const soon = () => { clearTimeout(wait); wait = setTimeout(() => void check().catch(() => {}), 400); };
     const off = [on('folders', soon), on('messages', e => { if (get().folders.some(f => f.role === 'outbox' && e.folderIds.includes(f.id))) soon(); })];
     soon();
-    return () => { channel.close(); clearTimeout(wait); for (const t of timers) clearInterval(t); for (const f of off) f(); };
+    return () => { channel.close(); clearTimeout(wait); for (const drop of counting.values()) drop(); for (const f of off) f(); };
   }, []);
 }
