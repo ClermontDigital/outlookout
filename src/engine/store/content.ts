@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { gunzipSync, gzipSync } from 'node:zlib';
+import { constants, gunzipSync, gzipSync } from 'node:zlib';
 import { Db, isDamage } from './db.ts';
 import { renamePatiently } from './files.ts';
 
@@ -137,6 +137,10 @@ export class ContentStore {
     const raw = whole(ref.hash, data);
     if (!raw) { this.damaged(ref.shard); throw new ContentDamaged(ref.shard, `item ${ref.hash.slice(0, 12)}`); }
     return raw;
+  }
+  /** The beginning of an item, with its headers. Not checked, so only for what does no harm if it is wrong. Null if it can't be read. */
+  top(ref: Stored): Buffer | null {
+    try { const r = this.use(ref.shard, db => db.get<{ d: Uint8Array }>('SELECT substr(data,1,16384) d FROM blobs WHERE hash=?', ref.hash)); return r ? gunzipSync(r.d, { finishFlush: constants.Z_SYNC_FLUSH, maxOutputLength: 2 ** 22 }) : null; } catch { return null; }
   }
   /** Which of these are in this file, by going through all of it rather than trusting its lookup table. */
   async holds(n: number, hashes: Iterable<string>): Promise<Map<string, number>> {

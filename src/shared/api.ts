@@ -38,9 +38,9 @@ export interface EngineApi {
   'messages.version': (q: T.MessageQuery) => number;
   /** The folders these messages are in, each once. */
   'messages.folders': (ids: number[]) => number[];
-  /** Position of a message inside a query's result, or -1. */
-  'messages.locate': (q: T.MessageQuery, id: number) => number;
-  /** Ids for a contiguous range (shift-click, select all). */
+  /** Position of a message inside a query's result, or -1. head: of its conversation's own row, also when that is open. */
+  'messages.locate': (q: T.MessageQuery, id: number, head?: boolean) => number;
+  /** Ids for a contiguous range (shift-click, select all). A conversation's row stands for all its messages in this list. */
   'messages.ids': (q: T.MessageQuery, offset: number, limit: number) => number[];
   'messages.get': (id: number) => Promise<T.MessageDetail | null>;
   /** quiet: an automatic change (opened long enough), so Undo skips over it. */
@@ -61,7 +61,6 @@ export interface EngineApi {
   'messages.undoable': () => string | null;
   /** Takes back the last move, delete, read, flag or category change, or the one with this number. Returns what was undone. */
   'messages.undo': (id?: number) => { id: number; label: string } | null;
-  'messages.related': (id: number) => T.MessageRow[];
   'messages.source': (id: number) => Promise<string>;
 
   /** attach: messages to put in a new one as files. */

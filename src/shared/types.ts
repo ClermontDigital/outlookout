@@ -51,6 +51,15 @@ export interface MessageRow {
   sendAt?: number;
   /** Follow-up: the days it starts and is due (their first moment), and when to remind. */
   flagStart: number | null; flagDue: number | null; remindAt: number | null;
+  /** In a list of conversations: this is the newest of several. */
+  conversation?: Conversation;
+  /** In a list of conversations: this is one of those in an open one. elsewhere: it is in another folder. */
+  within?: { id: number; elsewhere: boolean };
+}
+/** ids: its messages in this list, newest first. The counts are of those. others: how many more are in other folders. people: whoever is in it, there too, last one first. */
+export interface Conversation {
+  id: number; ids: number[]; others: number; people: string[]; open: boolean;
+  unread: number; flagged: number; done: number; attachments: number; important: number; categories: Record<string, number>;
 }
 export type FollowUp = Pick<MessageRow, 'flagStart' | 'flagDue' | 'remindAt'>;
 
@@ -83,13 +92,20 @@ export interface MessageQuery {
   scope?: 'folder' | 'account' | 'all';
   /** Also look in Junk Email and Deleted Items when searching a whole mailbox. */
   everywhere?: boolean;
-  /** One row for each conversation. Only together with sort 'date' and without a search; otherwise it changes nothing. */
+  /** One row for each conversation. Only together with sort 'date' and without a search; otherwise this and the next two change nothing. */
   conversations?: boolean;
+  /** Also show what is in other folders of the same conversation, except in Junk Email and Deleted Items. */
+  others?: boolean;
+  /** The conversations that are open: each has a row for every message below its own. */
+  open?: number[];
 }
 
-export interface ListGroup { key: string; label: string; count: number }
+/** count: rows, those of opened conversations included. conversations: without them. */
+export interface ListGroup { key: string; label: string; count: number; conversations?: number }
 export interface ListLayout {
-  total: number; groups: ListGroup[];
+  total: number; groups: ListGroup[]; conversations?: number;
+  /** Which rows are followed by the messages of an open conversation, from the top down, and how many of those there are. */
+  opened?: { row: number; lines: number }[];
   /** What messages.version said when this was read. */
   version?: number;
   /** For a search: the words to mark, what wasn't understood, and how many more are in Junk Email and Deleted Items. */
@@ -250,8 +266,8 @@ export interface Settings {
   signatureFor: Record<string, { new: string | null; reply: string | null }>;
   replyFont: string; replySize: number;
   weekStart: 0 | 1; workStart: number; workEnd: number;
-  /** The list shows conversations rather than single messages. */
-  conversations: boolean;
+  /** The list shows conversations rather than single messages. With what belongs to them in other folders, or without. */
+  conversations: boolean; conversationsElsewhere: boolean;
   /** Newer versions are looked for and downloaded by themselves, and installed when Outlookout closes. */
   updates: boolean;
   microsoftClientId: string; googleClientId: string; googleClientSecret: string;
@@ -299,6 +315,8 @@ export type OutlookoutEvent =
   | { type: 'folders' }
   | { type: 'accounts' }
   | { type: 'messages'; folderIds: number[] }
+  /** Nothing in these folders has changed but which messages belong together. */
+  | { type: 'conversations'; folderIds: number[] }
   | { type: 'body-ready'; id: number }
   | { type: 'new-mail'; messages: MessageRow[] }
   | { type: 'settings'; settings: Settings }

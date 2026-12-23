@@ -43,12 +43,14 @@ export function createEngine(o: EngineOptions) {
   if (store.search.off) store.vault.note('problem', `Search is not available until Outlookout is started again. ${store.search.off}`);
 
   // ---- tell the windows what changed, at most a few times a second ---------------------------------
-  let pending: Change & { messages: number[] } = { messages: [] }, timer: NodeJS.Timeout | null = null, changes = 0;
+  let pending: Change & { messages: number[] } = { messages: [] }, timer: NodeJS.Timeout | null = null, changes = 0, regrouped = new Set<number>();
   const versions = new Map<number, number>();
-  const versionOf = (q: MessageQuery) => q.search?.trim() ? changes : (q.folder === 'inboxes' ? store.inboxes() : [q.folder]).reduce((n, f) => n + (versions.get(f) ?? 0), 0);
+  // What is shown from other folders can change in any of them.
+  const versionOf = (q: MessageQuery) => q.search?.trim() || q.conversations && q.others ? changes : (q.folder === 'inboxes' ? store.inboxes() : [q.folder]).reduce((n, f) => n + (versions.get(f) ?? 0), 0);
   const send = () => {
     timer = null; const c = pending; pending = { messages: [] };
     if (c.messages.length) o.emit({ type: 'messages', folderIds: [...new Set(c.messages)] });
+    if (regrouped.size) { o.emit({ type: 'conversations', folderIds: [...regrouped] }); regrouped = new Set(); }
     if (c.folders) o.emit({ type: 'folders' });
     if (c.accounts) o.emit({ type: 'accounts' });
     if (c.calendar) { o.emit({ type: 'calendar' }); remind(); }
@@ -56,7 +58,8 @@ export function createEngine(o: EngineOptions) {
     if (c.tasks) { o.emit({ type: 'tasks' }); remind(); }
   };
   store.onChange = c => {
-    if (c.messages?.length) { changes++; for (const f of new Set(c.messages)) versions.set(f, (versions.get(f) ?? 0) + 1); }
+    if (c.messages?.length || c.conversations?.length) { changes++; for (const f of new Set([...c.messages ?? [], ...c.conversations ?? []])) versions.set(f, (versions.get(f) ?? 0) + 1); }
+    for (const f of c.conversations ?? []) regrouped.add(f);
     if (c.body) o.emit({ type: 'body-ready', id: c.body });
     pending = { ...pending, ...Object.fromEntries(Object.entries(c).filter(([, v]) => v)), messages: [...pending.messages, ...(c.messages ?? [])] };
     timer ??= setTimeout(send, 120);
@@ -133,6 +136,7 @@ export function createEngine(o: EngineOptions) {
   async function forget() { await store.search.compact(halt.signal); if (!stopping) await backup(); }
   function begin() {
     every(1500, async () => { while (!stopping && await indexSome()) await tick(5); }, 500);
+    every(60_000, async () => { while (!stopping && store.gather()) await tick(10); }, 2000);
     every(HOUR, async () => { if (Date.now() - (store.vault.backups()[0]?.at ?? 0) > 6 * HOUR && store.stats().messages) await backup(); }, 3 * 60_000);
     every(24 * HOUR, () => store.tidy(), 20 * 60_000);
     every(60_000, async () => {
@@ -288,7 +292,7 @@ export function createEngine(o: EngineOptions) {
 
     'messages.layout': q => { look(q); return searching(q, () => ({ ...store.layout(q), version: versionOf(q) })); }, 'messages.version': versionOf, 'messages.folders': ids => store.foldersOf(ids),
     'messages.page': (q, off, n) => searching(q, () => store.page(q, off, n)),
-    'messages.locate': (q, id) => searching(q, () => store.locate(q, id)),
+    'messages.locate': (q, id, head) => searching(q, () => store.locate(q, id, head)),
     'messages.ids': (q, off, n) => searching(q, () => store.ids(q, off, n)),
     'messages.get': async id => {
       const m = store.message(id); if (!m) return null;
@@ -308,7 +312,7 @@ export function createEngine(o: EngineOptions) {
     },
     'messages.setRead': (ids, v, quiet) => store.setRead(ids, v, !quiet), 'messages.setFlag': (ids, f, when) => store.setFlag(ids, f, when), 'messages.setCategories': (ids, c) => store.setCategoriesOf(ids, c), 'messages.categorize': (ids, n) => store.categorize(ids, n),
     'messages.move': (ids, f) => store.move(ids, f), 'messages.copy': (ids, f) => store.copy(ids, f), 'messages.archive': ids => store.archive(ids), 'messages.junk': (ids, j) => store.junk(ids, j), 'messages.delete': (ids, p) => store.remove(ids, p),
-    'messages.undoable': () => store.undoable(), 'messages.undo': id => store.undo(id), 'messages.related': id => store.related(id),
+    'messages.undoable': () => store.undoable(), 'messages.undo': id => store.undo(id),
     'messages.source': async id => { const raw = store.raw(id); if (!raw) throw new Error('This message is still downloading. Try again in a moment.'); return raw.toString('utf8').slice(0, 5e6); },
 
     'compose.create': async i => { if (i.attach) await arrived(i.attach); return composer.create(i); }, 'compose.load': id => composer.load(id), 'compose.save': d => composer.save(d), 'compose.attach': (id, f) => composer.attach(id, f), 'compose.detach': (id, f) => composer.detach(id, f), 'compose.file': (id, f) => composer.attached(id, f),
