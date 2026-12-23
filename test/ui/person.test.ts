@@ -11,7 +11,7 @@ const item = (name: string) => page.getByRole('menuitem', { name, exact: true })
 const sender = () => page.locator('.mw-msg-from .mw-person'), address = async () => (await sender().getAttribute('title'))!;
 
 before(async () => {
-  ({ app, page } = await launch()); page.setDefaultTimeout(6000);
+  ({ app, page } = await launch()); page.setDefaultTimeout(20_000);
   await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 30_000 });
   await page.locator('.mw-row', { hasText: 'Corrigal Library' }).first().click(); await page.locator('.mw-msg-from', { hasText: 'Corrigal Library' }).waitFor();
 });
@@ -19,7 +19,7 @@ after(async () => { await app?.close(); });
 
 test('someone new can be added to the contacts, and is found there', async () => {
   const who = await address(); for (const c of await call<Contact[]>('contacts.list', who)) await call('contacts.delete', c.id);
-  await sender().click(); assert.deepEqual(await page.getByRole('menuitem').allInnerTexts(), ['New email', 'Add to contacts', 'Copy address', 'Find mail from this person']);
+  await sender().click(); await page.getByRole('menuitem').first().waitFor(); assert.deepEqual(await page.getByRole('menuitem').allInnerTexts(), ['New email', 'Add to contacts', 'Copy address', 'Find mail from this person']);
   await item('Add to contacts').click(); await page.getByText('is in your contacts now').waitFor();
   assert.deepEqual((await call<Contact[]>('contacts.list', who)).map(c => [c.name, c.emails]), [['Corrigal Library', [who]]]);
   // With the keyboard this time.

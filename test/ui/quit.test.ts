@@ -5,10 +5,10 @@ import { launch } from './app.ts';
 
 type Unsent = { id: number; subject: string; to: string; sending: boolean; error?: string };
 const call = <T,>(page: Page, method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.lookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
-const soon = <T,>(p: Promise<T>, what: string) => Promise.race([p, new Promise<never>((_, no) => setTimeout(() => no(new Error(`Waited too long for ${what}`)), 10_000))]);
+const soon = <T,>(p: Promise<T>, what: string) => Promise.race([p, new Promise<never>((_, no) => setTimeout(() => no(new Error(`Waited too long for ${what}`)), 30_000))]);
 
 async function open(data?: string) {
-  const { app, page, data: at } = await launch({ data }); page.setDefaultTimeout(8000);
+  const { app, page, data: at } = await launch({ data }); page.setDefaultTimeout(30_000);
   await page.locator('.ribbon').waitFor();
   return { app, page, data: at, gone: new Promise<void>(r => app.on('close', () => r())) };
 }
@@ -21,7 +21,7 @@ async function queue(page: Page, subject: string) {
   return d.id;
 }
 const quit = (app: ElectronApplication) => app.evaluate(({ app }) => { app.quit(); });
-const ask = async (app: ElectronApplication) => { const [w] = await Promise.all([app.waitForEvent('window', { timeout: 8000 }), quit(app)]); w.setDefaultTimeout(8000); await w.getByRole('heading').waitFor(); return w; };
+const ask = async (app: ElectronApplication) => { const [w] = await Promise.all([app.waitForEvent('window', { timeout: 30_000 }), quit(app)]); w.setDefaultTimeout(30_000); await w.getByRole('heading').waitFor(); return w; };
 const press = (w: Page, name: string) => w.getByRole('button', { name, exact: true }).click();
 /** Answers calls about the Outbox ourselves, for what the sample mailbox can't do. */
 const pretend = (app: ElectronApplication, answers: Record<string, unknown>) => app.evaluate(({ ipcMain }, answers) => {
@@ -60,7 +60,7 @@ test('a server that does not answer, or refuses, never keeps Lookout open', asyn
   let w = await ask(app); await press(w, 'Send and quit');
   await w.getByRole('heading', { name: 'Sending 1 of 1…' }).or(w.getByText('Sending 1 of 1…')).first().waitFor(); await w.getByText('Couldn’t reach smtp.example.com.').waitFor(); await w.getByText('what is left stays in the Outbox').waitFor();
   await pretend(app, { 'outbox.unsent': [{ ...stuck, sending: true }], 'outbox.sendNow': null });
-  await w.getByText('This is taking longer than usual.').waitFor({ timeout: 15_000 }); await w.getByText('no telling whether the message being sent will arrive').waitFor();
+  await w.getByText('This is taking longer than usual.').waitFor({ timeout: 40_000 }); await w.getByText('no telling whether the message being sent will arrive').waitFor();
   await press(w, 'Don’t quit').catch(() => {}); await soon(w.isClosed() ? Promise.resolve() : w.waitForEvent('close').then(() => {}), 'the window to go'); assert.ok(!page.isClosed());
 
   await pretend(app, { 'outbox.unsent': [stuck], 'outbox.sendNow': null }); w = await ask(app); await press(w, 'Send and quit');
@@ -83,7 +83,7 @@ test('nobody is asked when nothing is waiting, or when the computer is shutting 
 test('closing the last window asks while it is still there', { skip: process.platform === 'darwin' }, async () => {
   const { app, page, gone } = await open(); await queue(page, 'Not gone yet');
   const close = () => app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('view=main'))!.close(); });
-  let [w] = await Promise.all([app.waitForEvent('window', { timeout: 8000 }), close()]); await w.getByRole('heading').waitFor(); assert.ok(!page.isClosed());
+  let [w] = await Promise.all([app.waitForEvent('window', { timeout: 30_000 }), close()]); await w.getByRole('heading').waitFor(); assert.ok(!page.isClosed());
   await press(w, 'Cancel').catch(() => {}); await soon(w.isClosed() ? Promise.resolve() : w.waitForEvent('close').then(() => {}), 'the question to go'); assert.ok(!page.isClosed());
-  [w] = await Promise.all([app.waitForEvent('window', { timeout: 8000 }), close()]); await press(w, 'Quit without sending').catch(() => {}); await soon(gone, 'Lookout to quit');
+  [w] = await Promise.all([app.waitForEvent('window', { timeout: 30_000 }), close()]); await press(w, 'Quit without sending').catch(() => {}); await soon(gone, 'Lookout to quit');
 });

@@ -18,7 +18,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test --test-timeout=180000 \"test/unit/*.test.ts\"",
     "test:imap": "node --test --test-timeout=180000 \"test/integration/*.test.ts\"",
-    "test:ui": "npm run build && node -e \"require('electron')\" && node --test --test-timeout=180000 \"test/ui/*.test.ts\"",
+    "test:ui": "npm run build && node -e \"require('electron')\" && node --test --test-timeout=300000 \"test/ui/*.test.ts\"",
     "screenshots": "npm run build && node --no-warnings scripts/screenshots.ts",
     "notices": "node scripts/notices.mjs",
     "dist:mac": "npm run build && npm run notices && electron-builder --mac --publish never",

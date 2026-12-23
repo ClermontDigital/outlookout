@@ -64,14 +64,15 @@ function box(t: T) {
 }
 
 test("the README's examples and Outlook's own words find mail", async t => {
-  const { s, role, put, index, find } = box(t), now = new Date(), days = (n: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - n, 12).getTime(), monday = (now.getDay() + 6) % 7;
+  const { s, a, role, put, index, find } = box(t), now = new Date(), days = (n: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - n, 12).getTime(), monday = (now.getDay() + 6) % 7;
   put(role('inbox'), 'Quote', { received: days(monday + 3), hasAttachments: true, from: { name: 'Anna Berg', address: 'anna@example.com' } });
   put(role('inbox'), 'Lunch', { received: Date.now(), isRead: false, flag: 1, from: { name: 'Bob Hall', address: 'bob@example.com' } });
   put(role('inbox'), 'Plans', { received: days(800), size: 6 * 1024 ** 2, importance: 2, categories: ['Blue category'] });
-  index();
+  const filed = put(s.createFolder(a, null, 'Projects').id, 'Site plan'); index();
   const examples = [...readFileSync(new URL('../../README.md', import.meta.url), 'utf8').matchAll(/`([a-z]+:[^`]*)`/g)].map(m => m[1]!).filter(e => !/^(?:https?|npm)/.test(e));
   assert.ok(examples.includes('received:last week'), examples.join());
   for (const e of examples.filter(e => !e.endsWith(':'))) assert.deepEqual([find(e).length > 0, find(e).found.notes], [true, []], e);
+  s.remove([filed], true);
   const cases: Record<string, string[]> = {
     'received:last week': ['Quote'], 'received: last week': ['Quote'], 'received:last week quote': ['Quote'], 'received:last week lunch': [], 'received:"last week"': ['Quote'], '-received:last week': ['Lunch', 'Plans'], 'received:today': ['Lunch'],
     [`received:>=${new Date(days(20)).toLocaleDateString()}`]: ['Lunch', 'Quote'], [`before:${new Date(days(20)).toLocaleDateString()}`]: ['Plans'], 'after:last year -is:unread quote': days(monday + 3) >= new Date(now.getFullYear(), 0).getTime() ? ['Quote'] : [],
