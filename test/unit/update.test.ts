@@ -145,6 +145,13 @@ test('switched off, nothing is asked, and closing installs nothing; asking for i
   const z = setup(t, { off: 'This copy runs from its source code.' }), w = z.make(); await z.release('0.2.1', data); await w.start(true); await w.check(true); assert.equal(w.status.state, 'off'); assert.match(w.status.message!, /source/); assert.equal(z.asked.length, 0); assert.equal(await w.install(() => null), false);
 });
 
+test('when the engine can’t say what was chosen, it goes by the last time, so a version with a broken engine finds the one that repairs it', async t => {
+  const x = setup(t), later = async (u: Updates) => { x.site.now += 20 * 60_000; u.tick(); await new Promise(r => setTimeout(r, 50)); return settled(u); }; await x.release('0.2.1', data);
+  const off = x.make(); await off.start(true); off.setAuto(false); const still = x.make(); await still.start(); assert.equal(still.status.state, 'off'); await later(still); assert.equal(x.asked.length, 0, 'somebody who switched it off isn’t overruled');
+  await still.start(true); await later(still); assert.equal(still.status.state, 'ready', 'and when it does say, that counts');
+  const y = setup(t), broken = y.make(); await y.release('0.2.1', data); await broken.start(); y.site.now += 20 * 60_000; broken.tick(); await new Promise(r => setTimeout(r, 50)); assert.equal((await settled(broken)).state, 'ready'); assert.equal(broken.due, true);
+});
+
 test('a copy that can’t replace itself says why, and doesn’t download for nothing', async t => {
   const x = setup(t, { installer: { byHand: async () => 'You aren’t allowed to change that folder.' } }), u = x.make(); await x.release('0.2.1', data); await u.start(true);
   assert.deepEqual([(await look(u)).state, u.status.version, u.status.message], ['manual', '0.2.1', 'You aren’t allowed to change that folder.']); assert.equal(x.downloads(), 0);

@@ -427,6 +427,7 @@ function start() {
   powerMonitor.on('shutdown', down);
   for (const s of ['SIGTERM', 'SIGHUP', 'SIGINT'] as const) process.on(s, () => { down(); app.quit(); });
   void engine.call('settings.get', []).then(s => { setTextSize((s as Settings).textSize); void updates.start((s as Settings).updates); }, () => {});
+  setTimeout(() => void updates.start(), 3 * 60_000); // if there is no answer by then
   powerMonitor.on('resume', () => { void engine.call('sync.now', []).catch(() => {}); });
   setInterval(() => { if (net.isOnline() !== online) { online = !online; if (online) void engine.call('sync.now', []).catch(() => {}); } }, 5000);
   const mailto = process.argv.find(a => a.startsWith('mailto:'));

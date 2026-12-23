@@ -54,6 +54,7 @@ const sizeOf = (file: string) => stat(file).then(s => s.size, () => 0);
 
 /** What has to be known after a restart. */
 interface Kept {
+  /** The switch in Options, for a start where the engine can't say. */ auto: boolean;
   checked: number | null;
   /** The newest version anyone ever proved to exist, and the newest that ever ran here. */ seen: string | null; ran: string | null;
   ready: { version: string; name: string; size: number; sha256: string } | null;
@@ -68,8 +69,9 @@ export class Updates {
     /** Why this copy never updates itself, or null. */ off: string | null;
     changed: (s: UpdateStatus) => void; now?: () => number; random?: () => number; free?: (dir: string) => Promise<number>;
   };
-  private kept: Kept = { checked: null, seen: null, ran: null, ready: null, damaged: {}, installing: null, failed: null };
+  private kept: Kept = { auto: true, checked: null, seen: null, ran: null, ready: null, damaged: {}, installing: null, failed: null };
   private auto = false;
+  private started = false;
   private source: Source | null = null;
   private looking: Promise<UpdateStatus> | null = null;
   private getting: Promise<void> | null = null;
@@ -101,11 +103,15 @@ export class Updates {
   private showReady() { this.set('ready', { version: this.ready!.version, message: this.note }); }
 
   // ---- when ------------------------------------------------------------------------------------
-  /** Once, when Outlookout has started. It looks a few minutes later, and then about once a day: not everybody at the same moment. */
-  async start(auto: boolean) {
-    if (this.o.off) return;
+  /**
+   * When Outlookout has started. It looks a few minutes later, and then about once a day: not everybody at the same moment.
+   * Without auto, the engine hasn't said: then it goes by what was chosen last. A version with a broken engine has to find the one that repairs it.
+   */
+  async start(auto?: boolean) {
+    if (this.o.off || this.started) { if (auto !== undefined) this.setAuto(auto); return; }
+    this.started = true; auto ??= this.kept.auto;
     await this.settle(); this.note = await this.o.installer.note().catch(() => null);
-    this.auto = auto;
+    this.auto = auto; if (auto !== this.kept.auto) this.keep({ auto });
     this.next = Math.max(this.now() + (2 + 8 * this.random()) * MINUTE, this.kept.checked && this.kept.checked <= this.now() ? this.kept.checked + DAY + 3 * HOUR * this.random() : 0);
     // By the clock and not by one long timer, which stands still while the computer sleeps.
     this.timer = setInterval(() => this.tick(), MINUTE); this.timer.unref?.();
@@ -119,7 +125,7 @@ export class Updates {
   /** Follows the switch in Options. */
   setAuto(on: boolean) {
     if (this.o.off || on === this.auto) return;
-    this.auto = on;
+    this.auto = on; this.keep({ auto: on });
     if (on) { this.next = Math.min(this.next, this.now() + MINUTE); if (this.status.state === 'off') this.set('current'); }
     else { this.halt(); if (this.ready) this.showReady(); else this.set('off'); }
   }
