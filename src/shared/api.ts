@@ -99,8 +99,9 @@ export interface EngineApi {
   'contacts.delete': (id: number) => void;
   'contacts.suggest': (prefix: string) => T.Address[];
   /** People in the organisation's directory whose names or address start with this, best first. Without an account: from all that have a directory,
-   *  and empty when it can't be asked. With one: rejects with the reason, and no text gives the first of everyone, by name. */
-  'directory.search': (text: string, accountId?: string) => Promise<T.DirectoryPerson[]>;
+   *  and nobody when it can't be asked. With one: rejects with the reason, and no text gives the first of everyone, by name.
+   *  complete: false when there may be others, because there are too many or a directory couldn't be reached. Then nobody is "the only one". */
+  'directory.search': (text: string, accountId?: string) => Promise<{ people: T.DirectoryPerson[]; complete: boolean }>;
   /** The one with this address, or null. */
   'directory.person': (address: string) => Promise<T.DirectoryPerson | null>;
   /** As the server has them now. */

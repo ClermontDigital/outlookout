@@ -41,7 +41,7 @@ input:focus, select:focus, textarea:focus { outline: 0; border-bottom: 2px solid
 .about-person { display: grid; gap: 4px; max-width: 320px; padding: 0 10px; overflow-wrap: anywhere; } .about-person > .menu-sep { margin: 4px -10px; } .about-person > :last-child:not(.menu-sep) { margin-bottom: 8px; } .about-person > b { font-weight: 600; } .about-person > span { display: flex; align-items: baseline; gap: 8px; } .about-person svg { flex: none; align-self: center; color: var(--text2); } .about-person small { color: var(--text2); font-size: 12px; }
 
 /* What somebody does and their address, on one line. It is the first that gives way when there is too little room. */
-small > .who-line { display: flex; gap: 5px; min-width: 0; } .who-line > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .who-line > span:not(:last-child) { flex-shrink: 1000; } .who-line > i { flex: none; font-style: normal; }
+small > .who-line { display: flex; gap: 5px; min-width: 0; } .who-line > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .who-line > span:not(:last-child) { flex-shrink: 1000; } .who-line > span:last-child { white-space: normal; overflow-wrap: anywhere; } .who-line > i { flex: none; font-style: normal; }
 
 .dialog { padding: 0; max-width: calc(100vw - 32px); max-height: calc(100vh - 32px); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--ribbon-bg); color: var(--text); box-shadow: 0 16px 48px rgb(0 0 0 / .3); overflow: hidden; }
 .dialog[open] { display: flex; flex-direction: column; } .dialog::backdrop { background: rgb(0 0 0 / .35); }

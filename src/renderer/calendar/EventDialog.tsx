@@ -7,8 +7,7 @@ import { attempt, useStore } from '../lib/store.ts';
 import { Button, Dialog } from '../lib/ui.tsx';
 import { Answers, SAID } from './Answers.tsx';
 import * as L from './layout.ts';
-import { lookingUp } from '../people/lookup.tsx';
-import { AttendeeField, DateField, TimeField, isEmail } from './pickers.tsx';
+import { AttendeeField, DateField, TimeField, type PeopleHandle } from './pickers.tsx';
 import { dayFrom, follow, repeatText } from './repeat.ts';
 import { RepeatFields } from './RepeatFields.tsx';
 import { REMINDERS, SHOW_AS, accountLabel, cal, defaultSlot, eventColor, events, lengthText, openEditor, reminderText, remove, respond, type Editor } from './store.ts';
@@ -22,9 +21,9 @@ export function EventDialog() {
 function Form({ event, draft, part }: Editor) {
   const accounts = useStore(s => s.accounts), categories = useStore(s => s.categories), weekStart = useStore(s => s.settings.weekStart);
   const [e, setE] = useState<EventInput>(draft);
-  const [tried, setTried] = useState(false), [saving, setSaving] = useState(false), [failed, setFailed] = useState('');
-  const form = useRef<HTMLFormElement>(null), id = useId();
-  const put = (patch: Partial<EventInput>) => { setE(v => ({ ...v, ...patch })); setFailed(''); };
+  const [saving, setSaving] = useState<'' | 'names' | 'event'>(''), [failed, setFailed] = useState(''), [open, setOpen] = useState('');
+  const form = useRef<HTMLFormElement>(null), who = useRef<PeopleHandle>(null), id = useId(), now = useRef(draft);
+  const put = (patch: Partial<EventInput>) => { now.current = { ...now.current, ...patch }; setE(now.current); setFailed(''); if (patch.attendees) setOpen(''); };
   const fixed = Boolean(event && (event.isMeeting || event.recurring)), series = part === 'one' ? null : event as EventSeries;
   const dirty = JSON.stringify(e) !== JSON.stringify(draft);
 
@@ -34,23 +33,26 @@ function Form({ event, draft, part }: Editor) {
     if (allDay) put({ allDay, start: L.startOfDay(e.start), end: L.addDays(L.lastDay(e), 1), showAs: e.showAs === 'busy' ? 'free' : e.showAs, reminderMinutes: e.reminderMinutes === 15 ? 1080 : e.reminderMinutes });
     else { const s = draft.allDay ? defaultSlot(e.start) : { start: L.at(e.start, L.minuteOf(draft.start)), end: 0 }; put({ allDay, start: s.start, end: L.at(L.lastDay(e), L.minuteOf(s.start)) + (draft.allDay ? 30 * L.MINUTE : draft.end - draft.start), showAs: e.showAs === 'free' ? 'busy' : e.showAs, reminderMinutes: e.reminderMinutes === 1080 ? 15 : e.reminderMinutes }); }
   };
-  const bad = e.attendees.filter(a => !isEmail(a.address));
-  const wrongEnd = e.end < e.start || (e.allDay && e.end <= e.start), wrongPeople = bad.length > 0, wrongUntil = !!e.repeat?.until && dayFrom(e.repeat.until) < L.startOfDay(e.start);
+  const ends = (e: EventInput) => e.end < e.start || (e.allDay && e.end <= e.start), stops = (e: EventInput) => !!e.repeat?.until && dayFrom(e.repeat.until) < L.startOfDay(e.start);
+  const wrongEnd = ends(e), wrongUntil = stops(e);
   const reminders = REMINDERS.some(r => r[0] === e.reminderMinutes) ? REMINDERS : [...REMINDERS, [e.reminderMinutes, reminderText(e.reminderMinutes)] as [number, string]];
 
   async function save(ev?: FormEvent) {
     ev?.preventDefault();
-    const names = wrongPeople && lookingUp(); if (names) { await names; setTimeout(() => form.current?.requestSubmit()); return; } // it may be known in a moment who is meant
-    setTried(true);
-    if (wrongEnd || wrongPeople || wrongUntil) { form.current!.querySelector<HTMLElement>(wrongEnd ? '.end-row input' : wrongPeople ? `[id="${id}people"]` : '.ed-repeat .date-field input')?.focus(); return; }
-    setSaving(true);
+    if (saving) return;
+    setSaving('names');
+    // It's only known now who is invited, so what is saved is read again after this.
+    const people = await who.current!.settle('then save again.'), e = now.current; if (!form.current) return; // closed meanwhile
+    setOpen(people);
+    if (ends(e) || people || stops(e)) { setSaving(''); form.current.querySelector<HTMLElement>(ends(e) ? '.end-row input' : people ? `[id="${id}people"]` : '.ed-repeat .date-field input')?.focus(); return; }
+    setSaving('event');
     try {
       const input = { ...e, subject: e.subject.trim(), location: e.location.trim() }, saved = await (part === 'following' ? call('events.save', input, part) : call('events.save', input));
       // The other dates of a series are only known once the calendar has been read again.
       if (part === 'one') events.put(saved, event?.id); if (part !== 'one' || saved.recurring) await events.reload();
       cal.set({ editor: null, slot: null, ...part === 'one' ? { selected: saved.id } : {} });
     }
-    catch (err) { setFailed((err as Error).message); setSaving(false); }
+    catch (err) { setFailed((err as Error).message); setSaving(''); }
   }
   const leave = async () => !dirty || !!await attempt(call('host.confirm', { message: 'Discard your changes?', detail: 'This event has changes that haven’t been saved.', ok: 'Discard', cancel: 'Keep editing', danger: true }));
   const close = async () => { if (await leave()) cal.set({ editor: null }); };
@@ -62,7 +64,7 @@ function Form({ event, draft, part }: Editor) {
   return <Dialog title={`${e.subject.trim() || 'Untitled'} – ${kind}`} onClose={() => void close()} width={800} className="event-dialog">
     <form ref={form} onSubmit={ev => void save(ev)} onKeyDown={ev => { if ((ev.ctrlKey || ev.metaKey) && (ev.key === 's' || ev.key === 'Enter')) { ev.preventDefault(); void save(); } }}>
       <div className="ed-tools" role="toolbar" aria-label="Event">
-        <Button primary icon="save" type="submit" disabled={saving || locked}>{saving ? 'Saving…' : sends ? 'Save & Send' : 'Save & Close'}</Button>
+        <Button primary icon="save" type="submit" disabled={saving === 'event' || locked}>{saving === 'event' ? 'Saving…' : saving ? 'Checking names…' : sends ? 'Save & Send' : 'Save & Close'}</Button>
         {event && <Button icon="delete" disabled={locked} onClick={() => { cal.set({ editor: null }); void remove(event, event.recurring ? part : undefined); }}>{event.cancelled ? 'Remove from calendar' : 'Delete'}</Button>}
         <label className="ed-tool"><span>Show as</span><select disabled={locked} value={e.showAs} onChange={ev => put({ showAs: ev.target.value as EventInput['showAs'] })}>{Object.entries(SHOW_AS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
         {!shared && <label className="ed-tool"><span>Reminder</span><select value={String(e.reminderMinutes)} onChange={ev => put({ reminderMinutes: ev.target.value === 'null' ? null : Number(ev.target.value) })}>{reminders.map(([m, text]) => <option key={String(m)} value={String(m)}>{text}</option>)}</select></label>}
@@ -81,8 +83,8 @@ function Form({ event, draft, part }: Editor) {
         <label htmlFor={`${id}title`}>Title</label>
         <input id={`${id}title`} className="ed-title" data-first value={e.subject} maxLength={255} placeholder="Add a title" onChange={ev => put({ subject: ev.target.value })} />
         <label htmlFor={`${id}people`}>Invite</label>
-        <div><AttendeeField id={`${id}people`} value={e.attendees} onChange={attendees => put({ attendees })} describedBy={`${id}people-error`} />
-          <span id={`${id}people-error`} role="alert" className="field-error">{tried && wrongPeople && `${bad.map(b => b.address).join(', ')} ${bad.length > 1 ? 'aren’t email addresses' : 'isn’t an email address'}.`}</span>
+        <div><AttendeeField ref={who} id={`${id}people`} value={e.attendees} onChange={attendees => put({ attendees })} describedBy={`${id}people-error`} />
+          <span id={`${id}people-error`} role="alert" className="field-error">{open}</span>
           {e.attendees.length > 0 && !sends && <span className="field-hint">Invitations aren’t sent from this calendar. The people here are listed for you only.</span>}</div>
         <span className="ed-label">Starts</span>
         <div className="ed-when"><DateField label="Start date" value={L.startOfDay(e.start)} onChange={d => setStart(e.allDay ? d : L.at(d, L.minuteOf(e.start)))} />

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Account, Address, Contact, ContactGroup, DirectoryPerson } from '../../shared/types.ts';
 import { isShared } from '../../shared/accounts.ts';
 import { domainOf } from '../../shared/people.ts';
-import { display, parseList, readable, same } from '../compose/addresses.ts';
+import { parseList, readable, same, written } from '../compose/addresses.ts';
 import { FIELD_LABELS, type FieldName } from '../compose/RecipientField.tsx';
 import { call, mod } from '../lib/api.ts';
 import { newest } from '../lib/newest.ts';
@@ -36,34 +36,39 @@ function useBooks(): Book[] | null {
 
 /** Outlook's "Select Names": pick people on top, see where they go below. Without onDone it is the Address Book, for looking people up. */
 export function AddressBook({ field = 'to', to = [], cc = [], bcc = [], onDone, onClose }: Partial<Lists> & { field?: FieldName; onDone?: (r: Lists) => void; onClose: () => void }) {
-  const [q, setQ] = useState(''), [rows, setRows] = useState<Row[] | null>(null), [total, setTotal] = useState(0), [error, setError] = useState(''), [said, setSaid] = useState('');
+  const [q, setQ] = useState(''), [rows, setRows] = useState<Row[] | null>(null), [answered, setAnswered] = useState(''), [total, setTotal] = useState(0), [error, setError] = useState(''), [said, setSaid] = useState('');
   const [picked, setPicked] = useState<Set<string>>(new Set()), [cursor, setCursor] = useState(0), [again, setAgain] = useState(0), [allowed, setAllowed] = useState<string[]>([]);
-  const [lists, setLists] = useState<Record<FieldName, string>>({ to: to.map(display).join('; '), cc: cc.map(display).join('; '), bcc: bcc.map(display).join('; ') });
+  const [lists, setLists] = useState<Record<FieldName, string>>({ to: to.map(written).join('; '), cc: cc.map(written).join('; '), bcc: bcc.map(written).join('; ') });
   const list = useRef<HTMLUListElement>(null), anchor = useRef(0), box = useRef<HTMLInputElement>(null);
   const books = useBooks(), [place, setPlace] = useState(() => localStorage.getItem(LAST) ?? CONTACTS), book = books?.find(b => b.id === place) ?? null, ask = book?.open === 'ask' && !allowed.includes(book.id);
   const wide = useStore(s => s.accounts.some(a => a.kind === 'graph')) || !!books?.length || place !== CONTACTS || !onDone;
   // Until it's known which address books there are, nothing is shown of one that was used last time.
   const source = place !== CONTACTS && books === null ? null : book ? ask ? null : book.id : CONTACTS;
 
-  const show = (all: Row[]) => { setTotal(all.length); setRows(all.slice(0, LIMIT)); setCursor(0); anchor.current = 0; setError(''); };
+  /** The rows answer what is in the box now. Until they do, the keys leave them alone: they'd choose somebody by where they were. */
+  const question = `${source}\n${q.trim()}`, sure = rows !== null && answered === question;
+  const show = (all: Row[], to: string) => {
+    const now = all.slice(0, LIMIT), at = now.findIndex(r => picked.has(r.address)); setTotal(all.length); setRows(now); setAnswered(to); setError('');
+    setPicked(p => new Set(now.map(r => r.address).filter(a => p.has(a)))); setCursor(Math.max(at, 0)); anchor.current = Math.max(at, 0);
+  };
   const shown = useRef(show); shown.current = show;
   const [line] = useState(() => newest(async ([from, q]: [string, string]): Promise<Row[]> => {
-    if (from !== CONTACTS) return (await call('directory.search', q, from)).map(p => ({ name: p.name, address: p.address, company: p.company, entry: p }));
+    if (from !== CONTACTS) return (await call('directory.search', q, from)).people.map(p => ({ name: p.name, address: p.address, company: p.company, entry: p }));
     const [cs, gs]: [Contact[], ContactGroup[]] = await Promise.all([call('contacts.list', q || undefined), call('groups.list')]);
     const words = q.toLowerCase().split(/\s+/).filter(Boolean), groups = gs.filter(g => words.every(w => g.name.toLowerCase().includes(w))).sort((a, b) => a.name.localeCompare(b.name));
     return [...groups.map(g => ({ name: g.name, address: `group ${g.id}`, company: '', members: g.members })), ...cs.flatMap(c => c.emails.filter(Boolean).map(address => ({ name: readable(c.name), address, company: c.company })))];
-  }, (_, all) => shown.current(all), (_, e) => { shown.current([]); setError(e.message); }));
+  }, ([from, q], all) => shown.current(all, `${from}\n${q}`), ([from, q], e) => { shown.current([], `${from}\n${q}`); setError(e.message); }));
   useEffect(() => {
     if (source === null) return;
     const t = setTimeout(() => line.ask([source, q.trim()]), q ? source === CONTACTS ? 80 : 220 : 0);
     return () => { clearTimeout(t); line.stop(); };
   }, [q, source, again, line]);
 
-  const turnTo = (id: string) => { localStorage.setItem(LAST, id); setPlace(id); setRows(null); setTotal(0); setPicked(new Set()); setError(''); setSaid(''); };
+  const turnTo = (id: string) => { if (id === place) return; localStorage.setItem(LAST, id); setPlace(id); setRows(null); setTotal(0); setPicked(new Set()); setError(''); setSaid(''); };
   const chosen = () => (rows ?? []).filter(r => picked.has(r.address)), people = (some: Row[]) => some.flatMap((r): Address[] => r.members ?? [{ name: r.name, address: r.address }]);
   const add = (f: FieldName, some = chosen()) => {
     const all = people(some), now = parseList(lists[f]).filter(a => a.address), fresh = all.filter((c, i) => !now.some(a => same(a, c)) && all.findIndex(a => same(a, c)) === i);
-    setLists(l => ({ ...l, [f]: [...now, ...fresh].map(display).join('; ') })); setPicked(new Set());
+    setLists(l => ({ ...l, [f]: [...now, ...fresh].map(written).join('; ') })); setPicked(new Set());
   };
   const write = (some = chosen()) => { if (some.length) void attempt(call('host.compose', { mode: 'new', to: people(some) })).then(() => onClose()); };
   /** Enter and a double click: what the dialog is for. */
@@ -92,8 +97,8 @@ export function AddressBook({ field = 'to', to = [], cc = [], bcc = [], onDone, 
   };
   const keys = (e: React.KeyboardEvent) => {
     const d = { ArrowDown: 1, ArrowUp: -1, PageDown: 8, PageUp: -8 }[e.key];
-    if (d && rows?.length) { e.preventDefault(); pick(Math.max(0, Math.min(rows.length - 1, picked.size || d < 0 ? cursor + d : cursor)), e.shiftKey ? 'range' : 'one'); }
-    else if (e.key === 'Enter' && picked.size) { e.preventDefault(); take(); }
+    if (d && rows?.length) { e.preventDefault(); if (sure) pick(Math.max(0, Math.min(rows.length - 1, picked.size || d < 0 ? cursor + d : cursor)), e.shiftKey ? 'range' : 'one'); }
+    else if (e.key === 'Enter' && picked.size) { e.preventDefault(); if (sure) take(); }
     else if ((e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) && rows?.length && picked.size) { e.preventDefault(); const r = list.current!.querySelectorAll('[role=option]')[cursor]!.getBoundingClientRect(); menu(cursor, r.left + 40, r.bottom); }
   };
   const done = () => { onDone!(Object.fromEntries(FIELDS.map(f => [f, parseList(lists[f]).filter(a => a.address)])) as Lists); onClose(); };
@@ -104,14 +109,14 @@ export function AddressBook({ field = 'to', to = [], cc = [], bcc = [], onDone, 
     {onDone ? <><Button onClick={onClose}>Cancel</Button><Button primary onClick={done}>OK</Button></> : <><Button onClick={onClose}>Close</Button><Button primary icon="mail_add" disabled={!picked.size} onClick={() => write()}>New email</Button></>}</>}>
     <div className="book-bar"><input ref={box} type="search" data-first autoFocus placeholder={label} aria-label={label} role="combobox" aria-expanded="true" aria-controls="names" aria-activedescendant={picked.size ? `name-${cursor}` : undefined} value={q} onKeyDown={keys} onChange={e => { setQ(e.target.value); setPicked(new Set()); }} />
       {!!books?.length && <label><span>Address book</span><select aria-label="Address book" value={book ? place : CONTACTS} onChange={e => { turnTo(e.target.value); }}><option value={CONTACTS}>Contacts</option>{books.map(b => <option key={b.id} value={b.id}>{GAL} – {b.domain}</option>)}</select></label>}</div>
-    {book && ask ? <div className="pick-list names ask"><Allow accountId={book.id} what="directory" icon="people_team" title={`Look up people at ${book.domain}`} onAllowed={() => { setAllowed(a => [...a, book.id]); box.current?.focus(); }}><p>Outlookout can show you everyone in your organisation, but Microsoft wants you to allow that first. Your browser opens for it. Only names and what else your organisation shows about people are read, and nothing is changed.</p></Allow></div>
+    {book && ask ? <div className="pick-list names ask"><Allow accountId={book.id} what="directory" icon="people_team" title={`Look up people at ${book.domain}`} onAllowed={() => { setAllowed(a => [...a, book.id]); box.current?.focus(); }}><p>Outlookout can look up the names and addresses of people in your organisation, but Microsoft wants you to allow that first. Your browser opens for it. Nothing is changed there.</p></Allow></div>
       : <>
         {book && <div className="names-head" style={widths} aria-hidden="true"><span /><span>Name</span>{columns.map(c => <span key={c[0]} className={c[0]}>{c[1]}</span>)}<span className="address">Email</span></div>}
         <ul ref={list} id="names" className={`pick-list names${book ? ' gal' : ''}`} style={widths} role="listbox" aria-multiselectable="true" aria-label="People">
           {rows?.map((r, i) => <li key={r.address + i} id={`name-${i}`} role="option" aria-selected={picked.has(r.address)} onMouseDown={e => e.preventDefault()} onClick={e => pick(i, e.shiftKey ? 'range' : mod(e) ? 'toggle' : 'one')} onDoubleClick={() => take([r])} onContextMenu={e => { e.preventDefault(); menu(i, e.clientX, e.clientY); }}
             title={r.entry && [r.name, ...COLUMNS.map(c => c[2](r.entry!)), r.address].filter(Boolean).join('\n')}>
             <Avatar name={r.name} address={r.members ? '' : r.address} icon={r.members && 'people'} size={26} /><span><bdi>{r.name || r.address}</bdi></span>
-            {r.entry ? <>{columns.map(([key, , of]) => <small key={key} className={key}>{of(r.entry!)}</small>)}<small className="address">{r.address}</small></> : <><small>{r.members ? `Group, ${plural(r.members.length, 'person', 'people')}` : r.address}</small><small>{r.company}</small></>}</li>)}
+            {r.entry ? <>{columns.map(([key, , of]) => <small key={key} className={key}>{of(r.entry!)}</small>)}<small className="address">{r.address}</small></> : <><small className="address">{r.members ? `Group, ${plural(r.members.length, 'person', 'people')}` : r.address}</small><small>{r.company}</small></>}</li>)}
           {!rows && <li role="presentation" className="pick-none">{book ? 'Looking people up…' : ''}</li>}
           {rows && !rows.length && <li role="presentation" className="pick-none">{error ? <>{error} {book && <Button onClick={() => { setRows(null); setAgain(n => n + 1); }}>Try again</Button>}</> : q ? `Nobody matches “${q}”.` : book ? 'Type a name to look somebody up.' : 'Your address book is empty. You can still type addresses below.'}</li>}
         </ul>

@@ -291,7 +291,9 @@ export function createEngine(o: EngineOptions) {
       const a = store.account(id); if (what === 'replies' && replies.here(a)) return 'yes';
       if (o.demo && what === 'shared') return opensShared(a) ? 'yes' : 'no';
       if (a.kind !== 'graph' || (what !== 'replies' && isPersonal(a.email)) || (what !== 'directory' && isShared(a))) return 'no'; // Microsoft lets nobody but an administrator set another mailbox's replies
-      return await widen(manager.secrets(id), microsoft(), PERMISSIONS[what]) ? 'yes' : 'ask';
+      if (!await widen(manager.secrets(id), microsoft(), PERMISSIONS[what])) return 'ask';
+      if (what === 'directory') directory.allowed(id);
+      return 'yes';
     },
     'accounts.allow': async (id, what) => {
       const a = store.account(store.account(id).config.sharedFrom ?? id), asked = [...new Set([...(await wanted(a.id)).split(' '), ...PERMISSIONS[what]])].join(' ');
