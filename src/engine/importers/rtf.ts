@@ -31,9 +31,10 @@ const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').rep
 export function readRtf(raw: Buffer): { html: string } | { text: string } {
   const s = raw.toString('latin1'), top = s.slice(0, 2000), wrapped = /\\fromhtml1?\b/.test(top), plain = !wrapped && /\\fromtext\b/.test(top);
   const fonts = new Map<number, number>(), colors: string[] = [], out: string[] = [], base = Number(/\\ansicpg(\d+)/.exec(top)?.[1]) || 1252;
-  for (const m of (/\{\\fonttbl[\s\S]*?\}\s*\}/.exec(s.slice(0, 200_000))?.[0] ?? '').matchAll(/\\f(\d+)\b[^{};]*?\\fcharset(\d+)/g)) fonts.set(Number(m[1]), CHARSETS[Number(m[2])] ?? base);
-  for (const c of (/\{\\colortbl([^}]*)\}/.exec(s.slice(0, 400_000))?.[1] ?? '').split(';')) { const v = (n: string) => Math.min(255, Number(new RegExp(`\\\\${n}(\\d+)`).exec(c)?.[1] ?? 0)); colors.push(/\\red/.test(c) ? `rgb(${v('red')},${v('green')},${v('blue')})` : ''); }
-  let st: State = { skip: false, tag: false, hidden: false, uc: 1, font: 0, b: false, i: false, u: false, size: 0, color: 0 }, bytes: number[] = [], drop = 0, open = '', line = false;
+  const table = (name: string, end: RegExp) => { const at = s.indexOf(`{\\${name}`); return at < 0 ? '' : end.exec(s.slice(at, at + 200_000))?.[0] ?? ''; };
+  for (const m of table('fonttbl', /^[\s\S]*?\}\s*\}/).matchAll(/\\f(\d+)\b[^{};]{0,200}?\\fcharset(\d+)/g)) fonts.set(Number(m[1]), CHARSETS[Number(m[2])] ?? base);
+  for (const c of table('colortbl', /^[^}]*\}/).split(';', 5000)) { const v = (n: string) => Math.min(255, Number(new RegExp(`\\\\${n}(\\d+)`).exec(c)?.[1] ?? 0)); colors.push(/\\red/.test(c) ? `rgb(${v('red')},${v('green')},${v('blue')})` : ''); }
+  let st: State = { skip: false, tag: false, hidden: false, uc: 1, font: 0, b: false, i: false, u: false, size: 0, color: 0 }, bytes = Buffer.alloc(4096), held = 0, drop = 0, open = '', line = false;
   const stack: State[] = [];
   const style = () => `${st.b ? 'font-weight:bold;' : ''}${st.i ? 'font-style:italic;' : ''}${st.u ? 'text-decoration:underline;' : ''}${st.size && st.size !== 20 ? `font-size:${st.size / 2}pt;` : ''}${colors[st.color] && colors[st.color] !== 'rgb(0,0,0)' ? `color:${colors[st.color]};` : ''}`;
   const show = (t: string) => {
@@ -44,12 +45,12 @@ export function readRtf(raw: Buffer): { html: string } | { text: string } {
     if (want !== open) { if (open) out.push('</span>'); if (want) out.push(`<span style="${want}">`); open = want; }
     out.push(escape(t).replace(/\t/g, '&emsp;'));
   };
-  const flush = () => { if (bytes.length) { const b = Buffer.from(bytes); bytes = []; show(decodeText(b, st.tag ? base : fonts.get(st.font) ?? base)); } };
+  const flush = () => { if (held) { const b = bytes.subarray(0, held); held = 0; show(decodeText(b, st.tag ? base : fonts.get(st.font) ?? base)); } };
   const newline = (para: boolean) => {
     flush(); if (st.skip || st.hidden) return;
     if (plain) out.push('\n'); else if (wrapped) out.push('\r\n'); else if (!para) { show(' '); out.push('<br>'); } else { if (!line) out.push('<p style="margin:0">&nbsp;'); if (open) out.push('</span>'); out.push('</p>\n'); line = false; open = ''; }
   };
-  const byte = (c: number) => { if (drop) { drop--; return; } if (c && !st.skip && !st.hidden) bytes.push(c); };
+  const byte = (c: number) => { if (drop) { drop--; return; } if (!c || st.skip || st.hidden) return; if (held === bytes.length) bytes = Buffer.concat([bytes, bytes], held * 2); bytes[held++] = c; };
   const re = /\\([a-z]{1,32})(-?\d{1,10})? ?|\\'([0-9a-f]{2})|\\([^a-z])|([{}])|[\r\n]+|([^\\{}\r\n]+)/gi;
   for (let m: RegExpExecArray | null; (m = re.exec(s)) && out.length < 4e6;) {
     if (m[6] !== undefined) { for (let i = 0; i < m[6].length; i++) byte(m[6].charCodeAt(i)); continue; }

@@ -11,6 +11,8 @@ import { crc32, inflateSync } from 'node:zlib';
 // Checked only against files built by our own tests: ANSI .pst (Outlook 97-2002) and "high encryption".
 
 export class PstError extends Error {}
+/** For broken contents, which cost one item. Trouble reaching the file at all is passed on, because it would cost every item. */
+export function onlyDamage(e: unknown) { if ((e as { syscall?: string }).syscall) throw e; }
 const DECODE = Buffer.from('R/G05gtqckiFTp7r4viUU+C7oALoWgmr2+O6xnzDEN05BZYw9TdggozJE0prHfP7jyaXypEXAcQyLW4xlf/ZI9EAXnncRDsaKMVhVyCQPYO5Q75n0kZCdsBtW36yDxYpPKkDVA3aXd/2t8dizY0G02lchtYU96Vmdayx6UUhcAyHn3SkIkxvvx9Wqi6zeDNQsKOSvM8ZHKdjyx5NPksbm0/n8O6tOrVZBOpAVSVR5XqJOGhSe/wnrte9+gf0zI5f7zWchCsV1Xc0SbYSCn9xiP2dGEF9k9hYLM7+JK/euDbIoYCmmZioLw6BZXPkwqKK1OER0AiLKvLtmmQ/wWz57A==', 'base64');
 const SECOND = Buffer.from('FFMPVrPIepzrZUgXFhWfAsxUfIMADQwLomKodtvZ7cfFpNyshXTW0KebrpqWcWbDY5m43XOSjoR9pV7RXZOxV1FQgIlSlE9OCmu8jX9uR0ZBQEQBEcsDP/f04amPPDr5+/AZMIIJLsmdoIZJ7m9NbcQtgTQlhxuIqvwGoRI4/UxCcmQTNyRqdXdD/+a0SzZc5Ng1PUW5LOy3MSspB2ijDml7GJ4hOb4oGlt49SPKKrCvPv4EjOflmDKV0/ZK6Kbq6fPVL3Ag8h8FZ61VEM7N4yc72rrXwibUkR3SHCIz+PrxWu/PkLaLtb3AvwiXHmziYeDGwVmru1jeX99geX6yig==', 'base64');
 const FIRST = Buffer.alloc(256); DECODE.forEach((v, i) => { FIRST[v] = i; });
@@ -239,7 +241,7 @@ export class PstFile {
     }
     if (!got) throw new PstError('Part of this item has been overwritten.');
     let data = got.data; const full = Math.floor(sizes / 65536);
-    if (this.layout.big && full !== data.length && (full || data.readUInt16BE(0) === 0x789c)) data = inflateSync(data, { maxOutputLength: 2 ** 20 });
+    if (this.layout.big && full !== data.length && (full || data.readUInt16BE(0) === 0x789c)) try { data = inflateSync(data, { maxOutputLength: 2 ** 20 }); } catch { this.faults++; throw new PstError('Part of this item has been overwritten.'); }
     if (--this.left.blocks < 0 || (this.left.bytes -= data.length) < 0) throw new PstError('This item is too large to bring in.');
     if (this.crypt && !internal(key)) unscramble(data, key, this.crypt);
     return data;
@@ -366,6 +368,8 @@ export class Heap {
 }
 
 const CHARSETS: Record<number, string> = { 874: 'windows-874', 932: 'shift_jis', 936: 'gbk', 949: 'euc-kr', 950: 'big5', 1200: 'utf-16le', 1201: 'utf-16be', 10000: 'macintosh', 20866: 'koi8-r', 21866: 'koi8-u', 50220: 'iso-2022-jp', 50221: 'iso-2022-jp', 50222: 'iso-2022-jp', 51932: 'euc-jp', 51949: 'euc-kr', 54936: 'gb18030', 65001: 'utf-8' };
+/** Text without the zeros that fill up its field. */
+export const unpad = (s: string) => { let n = s.length; while (n && s.charCodeAt(n - 1) === 0) n--; return s.slice(0, n); };
 export function decodeText(b: Uint8Array, codepage: number): string {
   const name = CHARSETS[codepage] ?? (codepage >= 1250 && codepage <= 1258 ? `windows-${codepage}` : codepage > 28591 && codepage <= 28605 ? `iso-8859-${codepage - 28590}` : 'windows-1252');
   try { return new TextDecoder(name).decode(b); } catch { return Buffer.from(b).toString('latin1'); }
@@ -389,10 +393,10 @@ export class Props {
   date(id: number): number | null { const b = this.type(id) === 64 ? this.bytes(id) : null; return b && b.length >= 8 ? fileTime(b) : null; }
   text(id: number): string {
     const type = this.type(id); if (type !== 0x1f && type !== 0x1e) return '';
-    const b = this.bytes(id); return b ? (type === 0x1f ? b.toString('utf16le') : decodeText(b, this.codepage)).replace(/\0+$/, '') : '';
+    const b = this.bytes(id); return b ? unpad(type === 0x1f ? b.toString('utf16le') : decodeText(b, this.codepage)) : '';
   }
   /** A property holding several texts. */
-  texts(id: number): string[] { const type = this.type(id); return type !== 0x101f && type !== 0x101e ? [] : this.list(id).map(b => (type === 0x101f ? b.toString('utf16le') : decodeText(b, this.codepage)).replace(/\0+$/, '')); }
+  texts(id: number): string[] { const type = this.type(id); return type !== 0x101f && type !== 0x101e ? [] : this.list(id).map(b => unpad(type === 0x101f ? b.toString('utf16le') : decodeText(b, this.codepage))); }
   list(id: number): Buffer[] {
     const b = this.bytes(id); if (!b || b.length < 4) return [];
     const n = Math.min(u32(b, 0), Math.floor((b.length - 4) / 4)), at = (i: number) => i < n ? u32(b, 4 + i * 4) : b.length;

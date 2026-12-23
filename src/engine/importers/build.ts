@@ -9,7 +9,7 @@ const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
 
 /** Header text as is when it can be, otherwise in RFC 2047 encoded words. */
 export function encodeWords(s: string): string {
-  if (ascii.test(s) && !s.includes('=?') && !/\S{200}/.test(s)) return s;
+  if (ascii.test(s) && !s.includes('=?') && s.split(/\s/).every(w => w.length < 200)) return s;
   const words: string[] = []; let word = '', bytes = 0;
   for (const ch of s) {
     const n = Buffer.byteLength(ch);
@@ -59,8 +59,8 @@ interface Entity { head: string[]; body: Buffer[] }
 const LF = Buffer.from('\r\n');
 function textEntity(type: string, text: string): Entity {
   const lf = text.replace(/\r\n?/g, '\n'), src = Buffer.from(lf);
-  let high = 0; for (const c of src) if (c > 126 || c === 0) high++;
-  const seven = !high && !/[^\n]{900}/.test(lf);
+  let high = 0, width = 0, widest = 0; for (const c of src) { if (c > 126 || c === 0) high++; if (c === 10) width = 0; else if (++width > widest) widest = width; }
+  const seven = !high && widest < 900;
   const [encoding, body] = seven ? ['7bit', Buffer.from(lf.replace(/\n/g, '\r\n'))] : high * 5 > src.length ? ['base64', base64(src)] : ['quoted-printable', quoted(src)];
   return { head: [`Content-Type: ${type}`, `Content-Transfer-Encoding: ${encoding}`], body: [body] };
 }

@@ -113,6 +113,11 @@ test('damaged files: nothing altered is ever passed off as whole', () => {
   function check(b: Buffer) { let r; try { r = read(b); } catch (e) { assert.match((e as Error).message, /damaged|not an Outlook/); return; } for (const m of mails(r.items)) { if (whole.has(Buffer.from(m.raw).toString('base64'))) kept++; else { assert.ok(m.damaged, `${m.meta.subject} is altered but not marked`); assert.ok(m.meta.categories!.includes(DAMAGED)); marked++; } } }
   assert.ok(kept > 1500, `${kept} kept`); assert.ok(marked > 10, `${marked} marked`);
 });
+test('damaged files: a broken compressed part costs one item, not the file', () => {
+  const b = writePst({ ...many('big'), crypt: 0 }), whole = mails(read(Buffer.from(b)).items).length; let broken = 0; // 789c starts compressed data; its trailer is left alone, but its checksum is emptied so that it is believed
+  for (let at = 8192; at < b.length && broken < 5; at += 512) if (b.readUInt16BE(at) === 0x789c) { b.fill(0xff, at + 2, at + 40); for (let end = at + 512; end <= b.length; end += 512) { const cb = b.readUInt16LE(end - 24); if (cb && Math.ceil((cb + 24) / 512) * 512 === end - at) { b.writeUInt32LE(0, end - 20); broken++; break; } } at += 512 * 20; }
+  const { items } = read(b); assert.ok(broken >= 3, `${broken}`); assert.ok(mails(items).length >= whole - broken, `${mails(items).length} of ${whole}`); assert.ok(items.some(i => i.type === 'bad' || i.type === 'message' && i.damaged));
+});
 test('mail whose folder is gone goes into a folder of its own', () => {
   const b = writePst({ folders: [{ name: 'Inbox', items: [note('orphan')] }] }), f = new PstFile(save(b)), inbox = f.children(f.children(0x122, 2)[0]!, 2)[0]!; f.close();
   const page = u64(b, 224), sheet = b.subarray(page, page + 512); let hit = false; for (let o = 0; o < 488; o += 32) if (sheet.readUInt32LE(o) === inbox) { sheet.writeUInt32LE(inbox + 32 * 5000, o); hit = true; } // the folder's entry now has another number, and the page fails its checksum
@@ -120,14 +125,35 @@ test('mail whose folder is gone goes into a folder of its own', () => {
 });
 
 test('hostile files: loops, wild numbers and random bytes end quickly', () => {
-  const started = Date.now(), good = writePst(many()); let opened = 0;
+  const started = Date.now(), unicode = writePst(many()), big = writePst(many('big')); let opened = 0, good = unicode;
   for (let round = 0; round < 150; round++) { // checksums left as empty, so that the reader has to believe what it sees
-    const b = Buffer.from(good), r = noise(400, round + 1); for (let i = 0; i < 40; i++) b[1024 + r.readUInt32LE(i * 8) % (b.length - 1024)] = r[i * 8 + 5]!;
-    if (round % 3 === 0) { const at = u64(b, 224); b.writeUInt32LE(0, at + 500); b.writeBigUInt64LE(BigInt(at), at + 16); b[at + 491] = 5; } if (round % 5 === 0) for (let i = 0; i < 8; i++) b.writeUInt32LE(r.readUInt32LE(i * 4), 184 + i * 8);
+    good = round % 2 ? big : unicode; const page = round % 2 ? 4096 : 512, b = Buffer.from(good), r = noise(400, round + 1); for (let i = 0; i < 40; i++) b[1024 + r.readUInt32LE(i * 8) % (b.length - 1024)] = r[i * 8 + 5]!;
+    if (round % 3 === 0) { const at = u64(b, 224); b.writeUInt32LE(0, at + (page === 512 ? 500 : 4076)); b.writeBigUInt64LE(BigInt(at), at + 16); b[at + (page === 512 ? 491 : 4061)] = 5; } if (round % 5 === 0) for (let i = 0; i < 8; i++) b.writeUInt32LE(r.readUInt32LE(i * 4), 184 + i * 8);
     try { read(b); opened++; } catch (e) { assert.match((e as Error).message, /damaged|not an Outlook|too|overwritten|missing/i, (e as Error).stack); }
   }
   assert.ok(opened > 75, `${opened} opened`); assert.ok(Date.now() - started < 40_000, `${Date.now() - started} ms`);
   for (const b of [Buffer.alloc(0), Buffer.from('!BDN'), Buffer.alloc(5000), noise(100_000), Buffer.concat([good.subarray(0, 1024), noise(100_000)])]) assert.throws(() => read(b), /damaged|not an Outlook/);
+});
+
+test('hostile messages: megabytes made to trip up a pattern take no longer than any others', () => {
+  const x = (s: string, n = 3e6) => s.repeat(Math.ceil(n / s.length)), rtf = (s: string) => bin(Buffer.concat([u32(s.length + 12), u32(s.length), Buffer.from('MELA'), u32(0), Buffer.from(s, 'latin1')]));
+  const rich = (s: string): Item => { const { 0x1000: _, ...bare } = note('rtf').props; return { props: { ...bare, 0x1009: rtf(`{\\rtf1${s}`) } }; }, html = (s: string) => note('html', { 0x1013: bin(Buffer.from(s)), 0x3fde: int(65001) }), head = (s: string) => note('head', { 0x7d: text(s) });
+  const cases: Record<string, Item> = {
+    'meta tags never closed': html(x('<meta')), 'meta tags with a character set': html(x('<meta charset=')), 'zeros before the end of HTML': html(`${x('\0')}x`), 'zeros before the end of text': note('a', { 0x1000: text(`${x('\0')}x`) }), 'zeros in a subject': note(`${x('\0')}x`), 'lines just short enough': note('a', { 0x1000: text(x(`${'a'.repeat(898)}\n`)) }), 'words just short enough': note(x(`${'a'.repeat(198)} `)),
+    'at signs in the list of people': note('a', { 0xe04: text(`${x('@')} x`) }), 'a million people': note('a', { 0xe04: text(x('a;')) }), 'spaces in a header': head(`X-A:${x(' ')}x\u2028y`), 'angle brackets': head(`From: ${x('<')}`), 'round brackets': head(`From: ${x('(')}`), 'quotes': head(`From: "${x('\\"')}`), 'brackets in quotes': head(`From: "${x('<', 49_000)}" <a@b.example>`), 'spaces around a name': head(`From: ${x('" ', 49_000)}x <a@b.example>`),
+    'RTF font lists': rich(x('{\\fonttbl')), 'RTF fonts': rich(`{\\fonttbl${x('\\f1 ')}}}a`), 'RTF colour lists': rich(x('{\\colortbl')), 'RTF colours': rich(`{\\colortbl${x('\\red')}}${x('\\cf1 a')}`), 'RTF as one long text': rich(x('a')),
+    'at signs in a contact': { props: { 0x1a: text('IPM.Contact'), 0x3001: text('A'), 0x3003: text(`${x('@')} `), 0x39fe: text(`${x('@')} `) } }, 'the notes of an entry': { props: { 0x1a: text('IPM.Appointment'), 0x37: text('A'), 0x60: time(SENT), 0x61: time(SENT + 1), 0x1013: bin(Buffer.from(x('<meta'))), 0x3fde: int(65001) } },
+  };
+  for (const [name, item] of Object.entries(cases)) {
+    const file = save(writePst({ names, folders: [{ name: 'Inbox', items: [item] }] })), started = performance.now(), r = new PstReader(file, undefined, SENT); let got: PstItem[]; try { got = [...r.items()]; } finally { r.close(); }
+    const took = performance.now() - started; assert.ok(took < 5000, `${name}: ${Math.round(took)} ms`); assert.ok(got.every(i => i.type !== 'bad' && !('damaged' in i && i.damaged)), name);
+  }
+});
+
+test('names and addresses in a header are told apart', async () => {
+  const bare = { ...note('a').props }; for (const id of [0x42, 0x64, 0x65, 0x5d01, 0x5d02, 0xc1a, 0xc1e, 0xc1f]) delete bare[id];
+  const m = await one({ props: { ...bare, 0x7d: text('From: "Smith, \\"Al\\" <x>" <al@example.com>\r\nTo: bo@example.com (Bo), Cy <cy@example.com>; <di@example.com>, "Unclosed, Ed <ed@example.com>\r\nCc: undisclosed-recipients:;\r\n\r\n') } });
+  assert.deepEqual(m.meta.from, { name: 'Smith, "Al" <x>', address: 'al@example.com' }); assert.deepEqual(m.meta.to.map(a => `${a.name}|${a.address}`), ['Bo|bo@example.com', 'Cy|cy@example.com', 'di@example.com|di@example.com', 'Ed|ed@example.com']); assert.deepEqual(m.meta.cc, []);
 });
 
 const fresh = () => { const store = new MailStore(path.join(dir, `store-${++n}`)), jobs: JobProgress[] = [], work = new Jobs(store, j => jobs.push(j)); return { store, jobs, work, run: async (...files: string[]) => { const id = work.startImport('pst', files); await work.idle(); return jobs.filter(j => j.id === id).at(-1)!; }, tree: () => Object.fromEntries(store.folders(store.localId()).filter(f => f.total).map(f => [store.folderPath(f.id).join('/'), f.total])) }; };
@@ -137,6 +163,15 @@ test('a whole import through the worker, twice, leaving the original untouched',
   assert.equal(s.store.db.get('SELECT COUNT(*) n FROM events')!.n, 5); assert.equal(s.store.db.get('SELECT COUNT(*) n FROM events WHERE reminded=0')!.n, 0, 'no reminders for things long past');
   end = await s.run(file); assert.equal(end.message, 'Nothing new was found. 355 duplicates were left out.'); assert.deepEqual(s.tree(), { 'Old mail/Inbox': 301, 'Old mail/Sent Items': 50 });
   assert.equal(createHash('md5').update(readFileSync(file)).digest('hex'), before); assert.equal(statSync(file).mtimeMs, 1_000_000); assert.ok(s.jobs.filter(j => j.state === 'running').length < 60); s.store.close();
+});
+test('a file that was cut short says that more may be missing', async () => {
+  const s = fresh(), b = writePst(many()), end = await s.run(save(b.subarray(0, u64(b, 224) - 5 * 512), 'cut.pst')) /* a few index pages and all of the block index are gone */; assert.equal(end.state, 'done', end.message); assert.match(end.message!, /cut\.pst is damaged and may have held more than Lookout could find\.$/); s.store.close();
+});
+test('a full disk stops the import, says so, and loses nothing', async () => {
+  const s = fresh(), file = save(writePst(many()), 'full.pst'), box = path.join(dir, 'full.mbox'); s.store.db.get('SELECT 1'); const used = s.store.db.get<{ page_count: number }>('PRAGMA page_count')!.page_count;
+  s.store.db.exec(`PRAGMA max_page_count=${used + 30}`); let end = await s.run(file); assert.equal(end.state, 'failed'); assert.match(end.message!, /^This computer's disk is full\./); assert.doesNotMatch(end.message!, /could not be read/); const kept = s.tree()['full/Inbox'] ?? 0; assert.ok(kept < 300, `${kept}`);
+  writeFileSync(box, Array.from({ length: 400 }, (_, i) => `From a@example.com Tue Mar  3 10:20:30 2020\nFrom: a@example.com\nSubject: ${i}\n\nHi\n\n`).join('')); const id = s.work.startImport('mbox', [box, file]); await s.work.idle(); end = s.jobs.filter(j => j.id === id).at(-1)!; assert.equal(end.state, 'failed', end.message); assert.match(end.message!, /disk is full/); assert.doesNotMatch(end.message!, /could not be read/);
+  s.store.db.exec('PRAGMA max_page_count=1000000'); end = await s.run(file); assert.equal(end.state, 'done', end.message); assert.deepEqual([s.tree()['full/Inbox'], s.tree()['full/Sent Items']], [300, 50]); s.store.close();
 });
 test('stopping a file part way keeps what is in', async () => {
   const s = fresh(), file = save(writePst(many()), 'stop.pst'); s.store.onChange = c => { if (c.messages) s.work.cancel(id); }; const id = s.work.startImport('pst', [file]); await s.work.idle(); s.store.onChange = () => {}; // stopped as soon as the first hundred are in
