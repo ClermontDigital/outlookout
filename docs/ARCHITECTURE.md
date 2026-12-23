@@ -97,6 +97,16 @@ A mailbox opened with someone's own sign-in is an account of its own, with its o
 - **What it says is other people's text.** Characters that hide or turn text around are taken out, long lines are cut, and a name that looks like another address is never chosen for you.
 - **A name without an address** is looked up when you leave the field or send, like Outlook's Check Names (`lookup.tsx`): one match is taken, and with several you choose.
 
+## Automatic replies
+
+Microsoft's servers send them, so they go out whether or not Outlookout is open. `replies.ts` keeps what was last heard for each account in `kv` (`graph:<account>:replies`) and works out from the clock when they start and stop, so the bar at the top is right at once after a restart and without a connection.
+
+- **A change is never queued.** It counts once the server has confirmed it, and otherwise the person is told that it couldn't be saved. After a failure the server is asked again soon, because the change may have arrived all the same.
+- **Changes made elsewhere** are noticed by asking at the start, every 15 minutes, and when the computer wakes or someone presses Send/Receive. An answer that was under way during a change is thrown away.
+- **Times** are always sent as UTC, and read in whatever zone the answer names.
+- **The text** is cleaned like quoted mail before it reaches the editor. If nobody changes it, it goes back exactly as it came.
+- **Shared mailboxes and other providers** can't be set from here. `dialogs/RepliesTiles.tsx` says where they can.
+
 ## Showing mail safely
 
 Messages are shown in a frame with its own address (`outlookout://mail/<id>`), no scripts, no forms, no access to the app and a content policy that blocks remote content until you allow it. The interface pages run sandboxed with context isolation, and the main process accepts requests only from them. HTML that goes into the editor when you reply is cleaned with DOMPurify first.

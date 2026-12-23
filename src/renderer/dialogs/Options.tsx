@@ -11,6 +11,7 @@ import { AccountList } from './Accounts.tsx';
 import { Appearance, Segments } from './Appearance.tsx';
 import { Updates } from '../mail/Updates.tsx';
 import { useInfo } from './Help.tsx';
+import { RepliesTiles } from './RepliesTiles.tsx';
 import { Signatures } from './Signatures.tsx';
 
 const num = (label: string, value: number, options: [number, string][], onChange: (n: number) => void, hint?: string) => <Field label={label} hint={hint}><select value={value} onChange={e => onChange(Number(e.target.value))}>{(options.some(o => o[0] === value) ? options : [...options, [value, String(value)] as [number, string]]).map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select></Field>;
@@ -35,6 +36,7 @@ function Mail() {
     <p className="muted">Showing pictures from the web can tell the sender that you opened their message, and where you were.</p>
     <h3>Sending</h3>
     {num('Wait before sending', s.undoSendSeconds, [[0, 'Send straight away'], [5, '5 seconds'], [10, '10 seconds'], [20, '20 seconds'], [30, '30 seconds'], [60, '1 minute']], undoSendSeconds => void saveSettings({ undoSendSeconds }), 'You can undo during this time.')}
+    <h3>Automatic replies</h3><RepliesTiles />
     <h3>Sorting</h3>
     <div className="bar"><Button icon="arrow_repeat_all" onClick={() => openDialog('rules')}>Rules…</Button><Button icon="tag" onClick={() => openDialog('categories')}>Colour categories…</Button></div></>;
 }

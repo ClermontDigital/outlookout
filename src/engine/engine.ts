@@ -11,6 +11,7 @@ import { Invites, type Invitation } from './invites.ts';
 import { Manager } from './manager.ts';
 import { bodyDocument, esc, hasRemoteImages, parseMail, previewOf, summarize, together, textOf, type Parsed } from './mime.ts';
 import { Reminders } from './reminders.ts';
+import { Replies } from './replies.ts';
 import { mayOpen, openShared } from './shared.ts';
 import { isDamage, isStorage, trouble, type Row } from './store/db.ts';
 import { ContentAway, sha256 } from './store/content.ts';
@@ -97,6 +98,7 @@ export function createEngine(o: EngineOptions) {
   };
   const microsoft = () => ({ ...oauth('microsoft'), scopes: GRAPH_SCOPES_BEFORE });
   const directory = new Directory({ accounts: () => store.accounts(), can: id => Promise.resolve(api['accounts.can'](id, 'directory')), graph });
+  const replies = new Replies({ store, graph, emit: o.emit, signal: halt.signal, onFatal: fatal });
   const jobs = new Jobs(store, job => o.emit({ type: 'job', job }));
 
   // ---- background upkeep ----------------------------------------------------------------------------
@@ -148,6 +150,7 @@ export function createEngine(o: EngineOptions) {
       if (!store.vault.restored && store.strangers().length) await (mending = putBack(() => {}).then(() => {}, e => { if (!isStorage(e)) throw e; }));
     }, 3000);
     every(15_000, remind, 3000);
+    every(60_000, () => replies.look(), 1500);
     void store.finishRemovals().then(async () => { if (store.kv('forget')) await forget(); }).catch(fatal);
     void store.finishLabels().catch(fatal);
     void (async () => { for (const id of leftovers) if (!stopping && composer.unfinished().includes(id)) await composer.close(id).catch(fatal); })();
@@ -281,7 +284,8 @@ export function createEngine(o: EngineOptions) {
     },
     'accounts.can': async (id, what) => {
       if (what === 'directory' && directory.isInvented(id)) return 'yes';
-      const a = store.account(id); if (o.demo && what === 'shared') return opensShared(a) ? 'yes' : 'no';
+      const a = store.account(id); if (what === 'replies' && replies.here(a)) return 'yes';
+      if (o.demo && what === 'shared') return opensShared(a) ? 'yes' : 'no';
       if (a.kind !== 'graph' || (what !== 'replies' && isPersonal(a.email)) || (what !== 'directory' && isShared(a))) return 'no'; // Microsoft lets nobody but an administrator set another mailbox's replies
       return await widen(manager.secrets(id), microsoft(), PERMISSIONS[what]) ? 'yes' : 'ask';
     },
@@ -359,7 +363,7 @@ export function createEngine(o: EngineOptions) {
 
     'contacts.list': s => pim.contacts(s), 'contacts.save': c => pim.saveContact(c), 'contacts.delete': id => pim.deleteContact(id), 'contacts.suggest': p => pim.suggest(p),
     'directory.search': (text, id) => directory.search(text, id), 'directory.person': address => directory.person(address),
-    'replies.get': () => { throw new Error('Not here yet.'); }, 'replies.set': () => { throw new Error('Not here yet.'); }, 'replies.on': () => [],
+    'replies.get': id => replies.get(id), 'replies.set': (id, r) => replies.set(id, r), 'replies.known': id => replies.known(id), 'replies.on': () => replies.on(),
     'groups.list': () => pim.groups(), 'groups.save': g => pim.saveGroup(g), 'groups.delete': id => pim.deleteGroup(id),
     'events.range': (a, b) => pim.events(a, b), 'events.get': id => pim.getEvent(id), 'events.series': (id, following) => pim.eventSeries(id, following), 'events.search': text => pim.searchEvents(text),
     'events.save': (e, part) => pim.saveEvent(e, part), 'events.delete': (id, part) => pim.deleteEvent(id, part), 'events.restore': id => pim.restoreEvent(id), 'events.respond': (id, answer) => invites.answerEvent(id, answer),
@@ -393,7 +397,7 @@ export function createEngine(o: EngineOptions) {
     },
     'health.backup': async () => { if (await backup() === 'ok') store.vault.note('ok', 'Backed up the mail index.'); return status(); },
     'import.start': (k, p) => jobs.startImport(k, p), 'export.start': (f, k, p) => jobs.startExport(f, k, p), 'jobs.cancel': id => jobs.cancel(id),
-    'sync.now': id => manager.wake('full', id),
+    'sync.now': id => { manager.wake('full', id); void replies.look(id, true).catch(fatal); },
   };
 
   return {

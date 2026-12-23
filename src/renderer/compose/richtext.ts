@@ -14,6 +14,8 @@ interface Events {
   embed: (cid: string, file: File) => void;
   askLink: () => void;
 }
+/** Formatting that, with nothing selected, is for what is typed next. */
+const TYPING = new Set(['bold', 'italic', 'underline', 'strikeThrough', 'fontName', 'fontSize', 'foreColor', 'hiliteColor', 'backColor']);
 const BLOCKS = 'div, p, li, td, th, h1, h2, h3, h4, h5, h6, blockquote, pre';
 export const esc = (s: string) => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
 export const newCid = () => `${crypto.randomUUID()}@outlookout`;
@@ -43,6 +45,8 @@ export class RichText {
   private range: Range | null = null;
   private size = 0;
   private dragging = false;
+  /** What was chosen for the text typed next, and where. The browser forgets it as soon as the focus goes to the toolbar or a menu for one more choice. */
+  private next: { node: Node; offset: number; chosen: Map<string, string | boolean> } | null = null;
   private last = '';
   private stop = new AbortController();
   private keepData: boolean;
@@ -52,7 +56,8 @@ export class RichText {
     this.keepData = keepData;
     this.root = root; this.pictures = pictures; this.on = on;
     const listen = <K extends keyof HTMLElementEventMap>(type: K, fn: (e: HTMLElementEventMap[K]) => void) => root.addEventListener(type, fn, { signal: this.stop.signal });
-    listen('input', () => { this.settle(); this.on.change(); });
+    listen('input', () => { this.next = null; this.settle(); this.on.change(); });
+    listen('focus', () => this.resume());
     listen('keydown', e => this.key(e));
     listen('paste', e => this.paste(e));
     listen('dragstart', () => { this.dragging = true; });
@@ -107,9 +112,16 @@ export class RichText {
   exec(cmd: string, value?: string) {
     this.restore();
     document.execCommand('styleWithCSS', false, 'true');
-    const ok = document.execCommand(cmd, false, value);
+    this.resume();
+    const ok = document.execCommand(cmd, false, value), s = getSelection();
+    if (TYPING.has(cmd) && s?.isCollapsed && s.anchorNode) (this.next ??= { node: s.anchorNode, offset: s.anchorOffset, chosen: new Map() }).chosen.set(cmd, value ?? document.queryCommandState(cmd));
     this.settle(); this.track();
     return ok;
+  }
+  private resume() {
+    const s = getSelection();
+    if (!this.next || !s?.isCollapsed || s.anchorNode !== this.next.node || s.anchorOffset !== this.next.offset) { this.next = null; return; }
+    for (const [cmd, v] of [...this.next.chosen]) if (typeof v === 'string') document.execCommand(cmd, false, v); else if (document.queryCommandState(cmd) !== v) document.execCommand(cmd);
   }
   setSize(pt: number) { this.size = pt; this.exec('fontSize', '7'); }
   /** Chromium only knows seven sizes; the largest is used as a marker and replaced with the real one. */
@@ -126,6 +138,7 @@ export class RichText {
     const s = getSelection();
     if (!s?.rangeCount || !this.root.contains(s.anchorNode)) return;
     this.range = s.getRangeAt(0).cloneRange();
+    if (this.next && (s.anchorNode !== this.next.node || s.anchorOffset !== this.next.offset || !s.isCollapsed)) this.next = null;
     const is = (c: string) => document.queryCommandState(c);
     const css = getComputedStyle(this.at() ?? this.root);
     const pending = document.queryCommandValue('fontSize') === '7' && this.size && this.range.collapsed ? this.size : 0;
@@ -208,7 +221,7 @@ export class RichText {
   private paste(e: ClipboardEvent) {
     const d = e.clipboardData;
     if (!d) return;
-    e.preventDefault(); e.stopPropagation();
+    e.preventDefault(); e.stopPropagation(); this.track();
     const files = [...d.files], html = d.getData('text/html');
     // A copied picture often comes with html that only points at the original; the file itself is better.
     const justPicture = files.some(f => f.type.startsWith('image/')) && !new DOMParser().parseFromString(html, 'text/html').body.textContent!.trim();
