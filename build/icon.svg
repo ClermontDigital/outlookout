@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0B3A5B"/><stop offset="1" stop-color="#062338"/></linearGradient>
+    <linearGradient id="beamL" x1="1" y1="0" x2="0" y2="0"><stop offset="0" stop-color="#FFD27A"/><stop offset="1" stop-color="#FFD27A" stop-opacity="0"/></linearGradient>
+    <linearGradient id="beamR" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#FFD27A"/><stop offset="1" stop-color="#FFD27A" stop-opacity="0"/></linearGradient>
+    <clipPath id="tile"><rect x="100" y="100" width="824" height="824" rx="186"/></clipPath>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect x="100" y="100" width="824" height="824" fill="url(#sky)"/>
+    <path d="M512 322 100 190v264z" fill="url(#beamL)"/><path d="M512 322l412-132v264z" fill="url(#beamR)"/>
+    <path d="M436 372h152l44 300H392z" fill="#F7F3EA"/><path d="M426 440h172l12 82H414z" fill="#E4572E"/>
+    <path d="M452 268h120v104H452z" fill="#FFD27A"/><path d="M430 372h164v-26H430z" fill="#0B2A40"/><path d="M440 268h144l-72-62z" fill="#E4572E"/>
+    <rect x="212" y="560" width="600" height="400" rx="34" fill="#FFFFFF"/>
+    <path d="M226 574l262 206a40 40 0 0 0 48 0l262-206" fill="none" stroke="#0F6CBD" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

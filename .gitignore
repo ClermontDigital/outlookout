@@ -11,3 +11,4 @@ release/
 *.db
 *.db-wal
 *.db-shm
+THIRD-PARTY-NOTICES.txt

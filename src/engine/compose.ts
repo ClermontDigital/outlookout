@@ -84,7 +84,7 @@ export class Composer {
       store.db.run('UPDATE drafts SET data=? WHERE message_id=?', JSON.stringify(d), input.id);
       if (account.id !== m.accountId) {
         // The From account changed, so the draft belongs in that account's Drafts folder now.
-        if (m.remoteId) store.queue(m.accountId, 'draft-delete', null, m.remoteId, { from: m.folderId, uid: m.uid });
+        if (m.remoteId) store.queue(m.accountId, 'draft-delete', null, m.remoteId, { from: m.folderId, fromRemote: store.folder(m.folderId).remoteId, uid: m.uid });
         store.db.run('UPDATE messages SET account_id=?, folder_id=?, remote_id=NULL, uid=NULL WHERE id=?', account.id, store.role(account.id, 'drafts').id, input.id);
       }
       store.db.run('UPDATE messages SET subject=?, from_name=?, from_addr=?, to_text=?, recipients=?, received=?, preview=?, importance=?, has_attachments=?, size=?, index_state=0 WHERE id=?', d.subject, account.name, account.email,
@@ -136,14 +136,14 @@ export class Composer {
     if (untouched) { this.discard(id); return; }
     const raw = await this.build(id, d, false), p = await parseMail(raw);
     if (!this.data(id)) return; // sent or discarded while this was being built
-    this.settle(id, raw, p.messageId, () => { if (store.account(m.accountId).kind !== 'local') store.queue(m.accountId, 'draft', id, m.remoteId, { from: m.folderId, uid: m.uid }); });
+    this.settle(id, raw, p.messageId, () => { if (store.account(m.accountId).kind !== 'local') store.queue(m.accountId, 'draft', id, m.remoteId, { from: m.folderId, fromRemote: store.folder(m.folderId).remoteId, uid: m.uid }); });
     store.onChange({ messages: [m.folderId] });
   }
   discard(id: number) {
     const { store } = this, m = store.message(id);
     if (!m) return;
     const files = store.db.all<Row>('SELECT content_hash h, content_shard s FROM draft_files WHERE message_id=?', id);
-    store.db.tx(() => { if (m.remoteId) store.queue(m.accountId, 'draft-delete', null, m.remoteId, { from: m.folderId, uid: m.uid }); store.db.run('DELETE FROM messages WHERE id=?', id); });
+    store.db.tx(() => { if (m.remoteId) store.queue(m.accountId, 'draft-delete', null, m.remoteId, { from: m.folderId, fromRemote: store.folder(m.folderId).remoteId, uid: m.uid }); store.db.run('DELETE FROM messages WHERE id=?', id); });
     store.dropContent([...files.map(f => ({ hash: f.h as string, shard: f.s as number })), ...(m.content ? [m.content] : [])]);
     store.onChange({ messages: [m.folderId], folders: true });
   }
@@ -161,7 +161,7 @@ export class Composer {
     const sendAfter = Date.now() + store.settings().undoSendSeconds * 1000, outbox = store.role(m.accountId, 'outbox');
     const envelope: Envelope = { from: account.email, to: [...new Set(everyone.map(a => a.address))] };
     this.settle(id, raw, p.messageId, () => {
-      if (m.remoteId) store.queue(m.accountId, 'draft-delete', null, m.remoteId, { from: m.folderId, uid: m.uid });
+      if (m.remoteId) store.queue(m.accountId, 'draft-delete', null, m.remoteId, { from: m.folderId, fromRemote: store.folder(m.folderId).remoteId, uid: m.uid });
       store.db.run('UPDATE messages SET folder_id=?, remote_id=NULL, uid=NULL, is_draft=0, is_read=1, received=?, thread_key=? WHERE id=?', outbox.id, Date.now(), p.references[0] ?? p.inReplyTo ?? p.messageId, id);
       store.db.run('INSERT INTO outbox(message_id,account_id,state,send_after,envelope) VALUES(?,?,?,?,?)', id, m.accountId, 'queued', sendAfter, JSON.stringify({ ...envelope, mode: d.mode, sourceId: d.sourceId }));
     });

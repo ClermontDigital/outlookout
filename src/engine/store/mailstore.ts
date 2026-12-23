@@ -173,8 +173,8 @@ export class MailStore {
     this.onChange({ folders: true });
     return this.folder(id);
   }
-  setFolderState(id: number, s: { uidvalidity?: string | null; modseq?: string | null; cursor?: string | null; complete?: boolean; syncedAt?: number }) {
-    for (const [k, col] of [['uidvalidity', 'uidvalidity'], ['modseq', 'modseq'], ['cursor', 'cursor'], ['complete', 'complete'], ['syncedAt', 'synced_at']] as const)
+  setFolderState(id: number, s: { remoteId?: string | null; uidvalidity?: string | null; modseq?: string | null; cursor?: string | null; complete?: boolean; syncedAt?: number }) {
+    for (const [k, col] of [['remoteId', 'remote_id'], ['uidvalidity', 'uidvalidity'], ['modseq', 'modseq'], ['cursor', 'cursor'], ['complete', 'complete'], ['syncedAt', 'synced_at']] as const)
       if (s[k] !== undefined) this.db.run(`UPDATE folders SET ${col}=? WHERE id=?`, typeof s[k] === 'boolean' ? Number(s[k]) : s[k] as Param, id);
   }
   /** Make local folders match the server's list. Built-in folders created offline are matched up by role. */
@@ -268,6 +268,13 @@ export class MailStore {
     const w = this.where(q);
     if (q.sort !== 'date') { const total = this.db.get<{ n: number }>(`SELECT COUNT(*) n FROM messages m WHERE ${w.sql}`, ...w.params)!.n; return { total, groups: total ? [{ key: 'all', label: '', count: total }] : [] }; }
     const b = dateGroups();
+    if (q.filter === 'all' && !q.search?.trim() && q.folder !== 'inboxes') {
+      // The whole folder's total is already kept, so only the recent groups need counting, however big the folder is.
+      const { total } = this.folder(q.folder), n = (from: number, to: number) => this.db.get<{ n: number }>('SELECT COUNT(*) n FROM messages WHERE folder_id=? AND received>=? AND received<?', q.folder as number, from, to)!.n;
+      const recent = b.slice(0, -1).map((x, i) => ({ key: x.key, label: x.label, count: n(x.from, i ? b[i - 1]!.from : Number.MAX_SAFE_INTEGER) }));
+      const groups = [...recent, { key: 'older', label: 'Older', count: total - recent.reduce((k, g) => k + g.count, 0) }].filter(g => g.count > 0);
+      return { total, groups: q.desc ? groups : groups.reverse() };
+    }
     const counts = new Map(this.db.all<{ g: number; n: number }>(`SELECT CASE ${b.slice(0, -1).map((x, i) => `WHEN m.received>=${x.from} THEN ${i}`).join(' ')} ELSE ${b.length - 1} END g, COUNT(*) n FROM messages m WHERE ${w.sql} GROUP BY g`, ...w.params).map(r => [r.g, r.n]));
     const groups = b.map((x, i) => ({ key: x.key, label: x.label, count: counts.get(i) ?? 0 })).filter(g => g.count);
     return { total: groups.reduce((n, g) => n + g.count, 0), groups: q.desc ? groups : groups.reverse() };
@@ -310,7 +317,7 @@ export class MailStore {
     this.db.tx(() => {
       for (const m of items) {
         // Moved or deleted here moments ago and the server hasn't caught up: don't bring it back.
-        if (this.db.get("SELECT 1 FROM ops WHERE account_id=? AND remote_key=? AND kind IN ('move','delete')", f.accountId, m.remoteId)) continue;
+        if (this.db.get("SELECT 1 FROM ops WHERE account_id=? AND remote_key=? AND kind IN ('move','delete','draft-delete')", f.accountId, m.remoteId)) continue;
         let id = this.db.get<{ id: number }>('SELECT id FROM messages WHERE account_id=? AND remote_id=?', f.accountId, m.remoteId)?.id;
         // Something this computer filed here before the server gave it an id.
         id ??= m.messageId ? this.db.get<{ id: number }>('SELECT id FROM messages WHERE folder_id=? AND remote_id IS NULL AND message_id=? AND id NOT IN (SELECT message_id FROM outbox)', folderId, m.messageId)?.id : undefined;
@@ -377,7 +384,7 @@ export class MailStore {
   }
   maxUid(folderId: number): number { return this.db.get<{ n: number | null }>('SELECT MAX(uid) n FROM messages WHERE folder_id=? AND uid IS NOT NULL', folderId)!.n ?? 0; }
   /** The server renumbered this folder. Forget the numbers but keep the mail; it is matched up again by Message-ID. */
-  forgetRemoteIds(folderId: number) { this.db.run('UPDATE messages SET remote_id=NULL, uid=NULL WHERE folder_id=? AND id NOT IN (SELECT message_id FROM ops WHERE message_id IS NOT NULL)', folderId); }
+  forgetRemoteIds(folderId: number) { this.db.run('UPDATE messages SET remote_id=NULL, uid=NULL WHERE folder_id=?', folderId); }
   /** After re-matching, drop leftovers the server no longer has. Never touches drafts, unsent mail or queued changes. */
   dropUnmatched(folderId: number) {
     this.db.run('DELETE FROM messages WHERE folder_id=? AND remote_id IS NULL AND id NOT IN (SELECT message_id FROM ops WHERE message_id IS NOT NULL) AND id NOT IN (SELECT message_id FROM outbox) AND id NOT IN (SELECT message_id FROM drafts)', folderId);
@@ -532,14 +539,14 @@ export class MailStore {
           // IMAP numbers belong to the folder, so a moved message has none until the server assigns one. Graph ids last.
           const imap = m.uid !== null;
           this.db.run(`UPDATE messages SET folder_id=?${imap ? ', remote_id=NULL, uid=NULL' : ''} WHERE id=?`, folderId, m.id);
-          this.queueRemote(m.accountId, 'move', m.id, m.remoteId, { from: m.folderId, to: folderId, uid: m.uid });
+          this.queueRemote(m.accountId, 'move', m.id, m.remoteId, { from: m.folderId, fromRemote: this.folder(m.folderId).remoteId, to: folderId, uid: m.uid });
         } else {
           // Between accounts: copy over, and leave the original in its own Deleted Items until the person empties it.
           const src = this.db.get<Row>('SELECT * FROM messages WHERE id=?', m.id)!, trash = this.role(m.accountId, 'trash');
           const cols = Object.keys(src).filter(k => !['id', 'account_id', 'folder_id', 'remote_id', 'uid', 'index_state'].includes(k));
           const id = Number(this.db.run(`INSERT INTO messages(account_id,folder_id,${cols.join(',')}) VALUES(?,?,${marks(cols.length)})`, to.accountId, folderId, ...cols.map(c => src[c] as Param)).lastInsertRowid);
           this.queueRemote(to.accountId, 'append', id, null, { to: folderId });
-          if (m.folderId !== trash.id) { this.db.run(`UPDATE messages SET folder_id=?${m.uid !== null ? ', remote_id=NULL, uid=NULL' : ''} WHERE id=?`, trash.id, m.id); this.queueRemote(m.accountId, 'move', m.id, m.remoteId, { from: m.folderId, to: trash.id, uid: m.uid }); }
+          if (m.folderId !== trash.id) { this.db.run(`UPDATE messages SET folder_id=?${m.uid !== null ? ', remote_id=NULL, uid=NULL' : ''} WHERE id=?`, trash.id, m.id); this.queueRemote(m.accountId, 'move', m.id, m.remoteId, { from: m.folderId, fromRemote: this.folder(m.folderId).remoteId, to: trash.id, uid: m.uid }); }
         }
       }
     });
@@ -561,7 +568,7 @@ export class MailStore {
     this.db.tx(() => { for (const m of ms) {
       // A queued move still knows where the server's copy is, so its follow-up delete can find it.
       const moving = this.db.get<Row>("SELECT 1 FROM ops WHERE message_id=? AND kind IN ('move','append','draft')", m.id);
-      if (m.remoteId || moving) this.queueRemote(m.accountId, 'delete', m.id, m.remoteId, { from: m.folderId, uid: m.uid, messageIdHeader: m.messageId });
+      if (m.remoteId || moving) this.queueRemote(m.accountId, 'delete', m.id, m.remoteId, { from: m.folderId, fromRemote: this.folder(m.folderId).remoteId, uid: m.uid, messageIdHeader: m.messageId });
       this.db.run('DELETE FROM messages WHERE id=?', m.id);
     } });
     this.dropContent(ms.filter(m => m.content).map(m => m.content!));

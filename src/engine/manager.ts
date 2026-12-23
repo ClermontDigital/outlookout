@@ -24,7 +24,7 @@ class Runner {
   private stopper = new AbortController();
   private nudge = new AbortController();
   private bodyNudge = new AbortController();
-  private provider: Provider | null = null;
+  private provider: Promise<Provider> | null = null;
   private wantFull = true;
   private wantQuick = false;
   private lastFull = 0;
@@ -36,11 +36,11 @@ class Runner {
   constructor(id: string, o: ManagerOptions, rules: Rules) { this.id = id; this.o = o; this.rules = rules; }
 
   start() { this.finished = Promise.all([this.loop(), this.bodies(), this.outbox()]).catch(e => this.o.onFatal(e)); }
-  async stop() { this.stopper.abort(); this.nudge.abort(); this.bodyNudge.abort(); await Promise.race([this.provider?.close().catch(() => {}), sleep(1500)]); await Promise.race([this.finished, sleep(2500)]); }
+  async stop() { this.stopper.abort(); this.nudge.abort(); this.bodyNudge.abort(); await Promise.race([this.drop(), sleep(1500)]); await Promise.race([this.finished, sleep(2500)]); }
   /** Something needs doing now: a local change to send, or the person pressed Send/Receive. */
   wake(what: 'ops' | 'quick' | 'full') { if (what === 'full') this.wantFull = true; if (what === 'quick') this.wantQuick = true; this.nudge.abort(); this.bodyNudge.abort(); }
   fetchSoon(id: number) { this.urgent = [id, ...this.urgent.filter(x => x !== id)].slice(0, 20); this.bodyNudge.abort(); }
-  signedIn() { this.secretCache = null; void this.provider?.close().catch(() => {}); this.provider = null; this.wake('full'); }
+  signedIn() { this.secretCache = null; void this.drop(); this.wake('full'); }
 
   private setStatus(s: Partial<AccountStatus>) {
     const next = { ...this.status, ...s };
@@ -60,7 +60,12 @@ class Runner {
       breathe: async () => { if (this.stopper.signal.aborted) throw new MailError('offline', 'Stopping'); await new Promise<void>(r => setImmediate(r)); await this.flush(); },
     };
   }
-  async use(): Promise<Provider> { return this.provider ??= await this.o.makeProvider(this.context()); }
+  /** One provider per account, however many loops ask for it at once. */
+  use(): Promise<Provider> {
+    if (!this.provider) { const p = this.provider = this.o.makeProvider(this.context()); p.catch(() => { if (this.provider === p) this.provider = null; }); }
+    return this.provider;
+  }
+  private async drop() { const p = this.provider; this.provider = null; await p?.then(x => x.close()).catch(() => {}); }
 
   private async loop() {
     const { signal } = this.stopper;
@@ -130,7 +135,7 @@ class Runner {
 
   /** Fill in message content in the background, newest first, with whatever is on screen jumping the queue. */
   private async bodies() {
-    const { signal } = this.stopper, { store } = this.o, lanes = store.account(this.id).kind === 'graph' ? 3 : 1;
+    const { signal } = this.stopper, { store } = this.o, lanes = store.account(this.id).kind === 'graph' ? 3 : 8;
     let low = false, count = 0;
     while (!signal.aborted) {
       this.bodyNudge = new AbortController();
