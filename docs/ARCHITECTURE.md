@@ -12,7 +12,7 @@
         └─ manager.ts  one loop per account
 ```
 
-The engine is plain Node with no Electron imports, so all of it runs in ordinary tests. If it crashes, the windows stay open and it's started again.
+The engine is plain Node with no Electron imports, so all of it runs in ordinary tests. If it crashes, or stops answering for 45 seconds, the windows stay open and it's started again.
 
 ## The mail store
 
@@ -32,9 +32,13 @@ Rules the code keeps to:
 2. **One owner.** Files are opened with an exclusive lock, so a second copy of Lookout can't write to them.
 3. **Local disk only.** Mail lives in `%LOCALAPPDATA%\Lookout` or `~/Library/Application Support/Lookout`, never the roaming profile, which may be a network share.
 4. **Check after a crash.** A normal exit leaves a marker. If it's missing, the index is checked before use.
-5. **Backups are proved.** Every backup gets a full integrity check before it's kept. Because it's a page-for-page copy, that checks the live index too.
-6. **Never delete a damaged file.** It's moved to `quarantine/`.
-7. **The content files can rebuild the index.** Each item records its account, folder and state, and accounts and settings are also kept in `profile.json`.
+5. **Only proven damage starts a repair.** That means SQLite reporting a corrupt file, or a checksum that doesn't match. A full disk, a locked file or a refused permission is *not* damage: everything stays where it is and is tried again.
+6. **Nothing is given up before its replacement is safe.** The old file is set aside only once the restored one is recorded on disk, so a crash during a repair just means repairing again. Repairs run while the app is in use.
+7. **Backups are proved.** Every backup gets a full integrity check before it's kept. Because it's a page-for-page copy, that checks the live index too.
+8. **Damaged files are kept.** They're moved to `quarantine/`. Damaged content files stay there; of damaged indexes, the newest few are kept.
+9. **The content files can rebuild the index.** Each item records its account, folder and state, and accounts, folders, rules and settings are also kept in `profile.json`. Unsent mail comes back as a draft, never as something that might be sent twice.
+10. **No message can stop the app twice.** Messages being read are noted on disk (`careful.ts`). One that crashes or hangs the engine is left alone from then on, and shown as unreadable.
+11. **A removed account is really removed**, from the index, the content files, the search index and the backups. The exception is a damaged file already in `quarantine/`, which can still hold its mail.
 
 What this can't protect: mail that exists *only* on this computer and sits in the exact part of a disk that failed. Synced mail is downloaded again; imported archives should be backed up like any other files.
 
@@ -50,9 +54,11 @@ Every change is applied to the local store at once and queued in the `ops` table
 
 Messages are shown in a frame with its own address (`lookout://mail/<id>`), no scripts, no forms, no access to the app and a content policy that blocks remote content until you allow it. The interface pages run sandboxed with context isolation, and the main process accepts requests only from them. HTML that goes into the editor when you reply is cleaned with DOMPurify first.
 
-## Appearance
+## Appearance and movement
 
 A **theme** is 28 colours (`src/shared/themes.ts`). A **skin** changes shape and layout, and responds to `data-skin` in the stylesheets. To add a theme, add an entry to `THEMES`, or make one in the app and export it.
+
+**Movement** lives in `styles/motion.css` and `lib/motion.ts`. It never delays anything: what you asked for is there at once and usable while it moves. It's off when the computer asks for less movement, or in Options.
 
 ## Renaming
 
