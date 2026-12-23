@@ -22,7 +22,7 @@ export const RecipientField = forwardRef<FieldHandle, Props>(function RecipientF
   const [active, setActive] = useState(0);
   const [over, setOver] = useState(false);
   const input = useRef<HTMLInputElement>(null), box = useRef<HTMLDivElement>(null);
-  const chosen = useRef(false);
+  const chosen = useRef(false), [there] = useState(() => new Set(tokens.map(t => t.key)));
   const latest = useRef(tokens); latest.current = tokens;
   const id = useId(), label = FIELD_LABELS[name];
 
@@ -88,7 +88,7 @@ export const RecipientField = forwardRef<FieldHandle, Props>(function RecipientF
       }}>
       {tokens.map((t, i) => {
         const ok = isValid(t.address);
-        return <span key={t.key} data-key={t.key} className={`cw-token${ok ? '' : ' bad'}`} tabIndex={-1} role="button" draggable
+        return <span key={t.key} data-key={t.key} className={`cw-token${ok ? '' : ' bad'}${there.has(t.key) ? ' there' : ''}`} tabIndex={-1} role="button" draggable
           aria-label={`${display(t)}${ok ? '' : ', not a complete email address'}. Press Enter to edit, Delete to remove.`}
           title={ok ? display(t) : `“${t.address}” isn’t a complete email address. Double-click to fix it.`}
           onDragStart={e => { dragged = t.key; e.dataTransfer.setData('text/plain', display(t)); e.dataTransfer.effectAllowed = 'move'; }} onDragEnd={() => { dragged = null; }}
@@ -100,8 +100,9 @@ export const RecipientField = forwardRef<FieldHandle, Props>(function RecipientF
       <input ref={input} className="bare" value={text} aria-label={label} role="combobox" aria-expanded={open} aria-controls={`${id}list`} aria-autocomplete="list" aria-activedescendant={open ? `${id}${active}` : undefined} autoComplete="off" spellCheck={false}
         onChange={e => setText(e.target.value)} onKeyDown={inputKey} onBlur={() => void commit()}
         onPaste={e => { const s = e.clipboardData.getData('text/plain'); if (/[,;\n\t<]|@.*\s.*@/.test(s.trim())) { e.preventDefault(); commit(text + s); } }} />
+      {/* Only a mouse that really moves chooses: the list may open under one that is resting. */}
       {open && <ul id={`${id}list`} className="cw-suggest" role="listbox" aria-label="Suggestions">
-        {found.map((a, i) => <li key={a.address} id={`${id}${i}`} role="option" aria-selected={i === active} onPointerEnter={() => setActive(i)} onPointerDown={e => { e.preventDefault(); accept(a); }}>
+        {found.map((a, i) => <li key={a.address} id={`${id}${i}`} role="option" aria-selected={i === active} onPointerMove={e => { if (e.movementX || e.movementY) setActive(i); }} onPointerDown={e => { e.preventDefault(); accept(a); }}>
           <Avatar name={a.name} address={a.address} size={28} /><span><b>{a.name || a.address}</b>{a.name && <small>{a.address}</small>}</span></li>)}
       </ul>}
     </div>

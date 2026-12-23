@@ -232,6 +232,39 @@ test('sending can be undone from the main window', async () => {
   await call(main, 'compose.discard', Number(new URL(back.url()).searchParams.get('id')) || id); await back.close({ runBeforeUnload: false });
 });
 
+test('nothing jumps or gets in the way while people and files are added', async () => {
+  await app.context().addInitScript(() => { const w = window as unknown as { built: number; moved: string[] }, seen = new WeakSet<Element>(); w.built = 0; w.moved = [];
+    new MutationObserver(() => { for (const e of document.querySelectorAll('.cw')) if (!seen.has(e)) { seen.add(e); w.built++; } }).observe(document, { childList: true, subtree: true });
+    document.addEventListener('animationstart', e => w.moved.push((e.target as Element).className), true); });
+  const { w, id } = await open({ mode: 'new', to: [{ name: 'Ana', address: 'ana@example.com' }] });
+  await w.waitForTimeout(300);
+  assert.deepEqual(await w.evaluate(() => { const x = window as unknown as { built: number; moved: string[] }; return [x.built, x.moved.filter(c => c.includes('cw-token'))]; }), [1, []], 'the window appears once, with its people already there');
+  const to = w.getByRole('combobox', { name: 'To', exact: true }), top = async (l = to) => (await l.boundingBox())!.y, was = await top();
+
+  // A list that opens under a resting mouse still offers the best match first.
+  await to.fill('o'); await w.locator('.cw-suggest li').nth(1).waitFor();
+  const first = await w.locator('.cw-suggest b').first().innerText(), second = (await w.locator('.cw-suggest li').nth(1).boundingBox())!;
+  await to.fill(''); await w.mouse.move(second.x + 60, second.y + 12);
+  await to.pressSequentially('o'); await w.locator('.cw-suggest').waitFor(); await w.waitForTimeout(300);
+  await w.keyboard.press('Enter'); await w.keyboard.type('nobody;');
+  assert.deepEqual(await w.locator('.cw-token > span').allInnerTexts(), ['Ana', first, 'nobody'], 'keys pressed while a name is still arriving are kept');
+
+  await w.keyboard.press(`${MOD}+Enter`); await w.locator('.cw-notice.bad').waitFor();
+  assert.equal(await top(), was, 'a warning does not move the box being typed in');
+  await w.getByRole('button', { name: /^nobody/ }).focus(); await w.keyboard.press('Delete');
+  assert.equal(await top(), was);
+
+  await text(w).click(); for (let i = 0; i < 30; i++) { await w.keyboard.type(`line ${i}`); await w.keyboard.press('Enter'); } await w.keyboard.type('here');
+  const line = text(w).getByText('here'), y = await top(line);
+  const drop = (name: string) => w.locator('.cw-head').evaluate((el, name) => { const d = new DataTransfer(); d.items.add(new File(['x'], name)); el.dispatchEvent(new DragEvent('drop', { dataTransfer: d, bubbles: true, cancelable: true })); }, name);
+  await drop('plan.txt'); await w.keyboard.type(' and on'); await w.getByText('plan.txt').waitFor();
+  assert.equal(await top(line), y, 'a new file does not move the line being written');
+  assert.match(await text(w).innerText(), /here and on/);
+  await w.getByRole('button', { name: 'Remove plan.txt' }).click(); await w.getByText('plan.txt').waitFor({ state: 'detached' });
+  assert.equal(await top(line), y);
+  await call(main, 'compose.discard', id); await w.close({ runBeforeUnload: false });
+});
+
 /** Answer some calls ourselves, for things the sample mailbox can't do. Returns a function that puts it back. */
 async function pretend(answers: Record<string, unknown>) {
   await app.evaluate(({ ipcMain }, answers) => {

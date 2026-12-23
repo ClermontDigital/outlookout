@@ -32,7 +32,7 @@
 .cw-files li { display: flex; align-items: center; gap: 8px; width: 216px; height: 42px; padding: 0 4px 0 8px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--pane-bg); } .cw-files li:hover { background: var(--hover); } .cw-files li > svg { flex: none; color: var(--accent); } .cw-files li > span { flex: 1; min-width: 0; } .cw-files b, .cw-files small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; line-height: 1.25; } .cw-files small { font-size: 12px; color: var(--text2); } .cw-files .busy { color: var(--text2); }
 
 /* In a short window the address lines and the text scroll together, so neither is squeezed out. */
-@media (max-height: 580px) { .cw-card { overflow: auto; } .cw-head { max-height: none; } .cw .cw-page { flex: 1 0 auto; overflow: visible; } .cw-notice.bad { position: sticky; top: 0; z-index: 2; } }
+@media (max-height: 580px) { .cw-card { overflow: auto; } .cw-head { max-height: none; } .cw .cw-page { flex: 1 0 auto; overflow: visible; } .cw-notice.bad { position: sticky; top: 0; bottom: 0; z-index: 2; } }
 
 /* The page being written. Containment keeps quoted mail from drawing over the rest of the window. */
 .cw-page { flex: 1; min-height: 90px; padding: 14px 18px 40px; overflow: auto; outline: 0; color: #000; background: #fff; color-scheme: light; contain: paint; isolation: isolate; line-height: normal; overflow-wrap: break-word; }

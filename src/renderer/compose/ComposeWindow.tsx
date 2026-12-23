@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Address, Draft, Importance } from '../../shared/types.ts';
 import { call, isMac, isWindows, mod, on, shortcut } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
@@ -29,7 +29,7 @@ export default function ComposeWindow({ id }: { id: number }) {
   const [failed, setFailed] = useState('');
   useEffect(() => { Promise.all([boot(), call('compose.load', id)]).then(([, d]) => setDraft(d), e => setFailed((e as Error).message)); }, [id]);
   if (failed) return <div className="cw"><header className="cw-title"><span>Message</span></header><div className="cw-failed"><Icon name="error_circle" size={32} /><p>{failed}</p><Button onClick={() => window.close()}>Close</Button></div></div>;
-  return ready && draft ? <Compose draft={draft} /> : <div className="cw"><header className="cw-title" /></div>;
+  return ready && draft ? <Compose draft={draft} /> : null;
 }
 
 interface Fields { accountId: string; to: Token[]; cc: Token[]; bcc: Token[]; subject: string; importance: Importance; readReceipt: boolean }
@@ -227,6 +227,9 @@ function Compose({ draft }: { draft: Draft }) {
     });
     return () => { stop.abort(); off(); };
   }, []);
+  // Attachments and notices come and go above the text; the line being written stays where it is.
+  const above = useRef<number>(undefined), scrolled = page.current?.scrollTop ?? 0;
+  useLayoutEffect(() => { const y = page.current!.offsetTop, by = y - (above.current ?? y); above.current = y; if (by) text.current.hold(by, scrolled); });
   const title = `${f.subject || 'Untitled'} - Message (HTML)`;
   useEffect(() => { document.title = title; }, [title]);
 
@@ -268,9 +271,7 @@ function Compose({ draft }: { draft: Draft }) {
     <header className={`cw-title${isMac ? ' mac' : ''}`}><span>{title}</span></header>
     <Ribbon tabs={tabs} onFile={fileMenu} />
     <main className="cw-card" inert={sending}>
-      {notice && <div className="cw-notice bad" role="alert"><Icon name="error_circle" size={16} /><span>{notice}</span><button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setNotice('')}><Icon name="dismiss" size={14} /></button></div>}
       {f.importance !== 1 && <div className="cw-notice"><Icon name={f.importance === 2 ? 'important' : 'arrow_down'} size={16} /><span>This message will be sent with {f.importance === 2 ? 'high' : 'low'} importance.</span></div>}
-      {total > WARN && <div className="cw-notice" role="status"><Icon name="warning" size={16} /><span>The attachments add up to {bytes(total)}. Many mail systems refuse messages over 20–25 MB, so it may come back.</span></div>}
       <div className="cw-head">
         <button type="button" className="cw-send" onClick={() => void send()} disabled={sending} title={`Send (${isMac ? '⌘↩' : 'Ctrl+Enter or Alt+S'})`}><Icon name="send" size={26} /><span>Send</span></button>
         <div className="cw-fields">
@@ -281,8 +282,10 @@ function Compose({ draft }: { draft: Draft }) {
           <div className="cw-row"><label className="cw-label flat" htmlFor="subject">Subject</label><input ref={subject} id="subject" className="bare subject" value={f.subject} spellCheck onChange={e => update({ subject: e.target.value })} onKeyDown={e => { if (e.key === 'Enter' && !mod(e)) { e.preventDefault(); text.current.restore(); } }} /></div>
         </div>
       </div>
+      {notice && <div className="cw-notice bad" role="alert"><Icon name="error_circle" size={16} /><span>{notice}</span><button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setNotice('')}><Icon name="dismiss" size={14} /></button></div>}
+      {total > WARN && <div className="cw-notice" role="status"><Icon name="warning" size={16} /><span>The attachments add up to {bytes(total)}. Many mail systems refuse messages over 20–25 MB, so it may come back.</span></div>}
       {(row.length > 0 || adding > 0) && <ul className="cw-files" aria-label="Attachments">
-        {row.map(a => <li key={a.id} title={`${a.name} (${bytes(a.size)})`}><Icon name={/^image\//.test(a.mime) ? 'image' : /pdf/.test(a.mime) ? 'document_pdf' : /message/.test(a.mime) ? 'mail' : 'document'} size={24} /><span><b>{a.name}</b><small>{bytes(a.size)}</small></span>
+        {row.map(a => <li key={a.id} className={draft.attachments.some(x => x.id === a.id) ? 'there' : undefined} title={`${a.name} (${bytes(a.size)})`}><Icon name={/^image\//.test(a.mime) ? 'image' : /pdf/.test(a.mime) ? 'document_pdf' : /message/.test(a.mime) ? 'mail' : 'document'} size={24} /><span><b>{a.name}</b><small>{bytes(a.size)}</small></span>
           <button type="button" className="icon-btn" aria-label={`Remove ${a.name}`} onClick={() => void detach(a)}><Icon name="dismiss" size={14} /></button></li>)}
         {adding > 0 && <li className="busy" role="status"><span>Adding {adding === 1 ? 'a file' : `${adding} files`}…</span></li>}
       </ul>}

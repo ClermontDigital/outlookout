@@ -92,6 +92,12 @@ export class RichText {
     this.select(r);
     this.root.scrollTop = 0;
   }
+  /** The text has moved down by this much. Scroll it back from where it was, but never so far that the caret's line is hidden. */
+  hold(by: number, from: number) {
+    const el = this.root, writing = document.activeElement === el && this.range;
+    const room = writing ? (writing.getClientRects()[0] ?? this.at()!.getBoundingClientRect()).top - el.getBoundingClientRect().top - 8 : from && by;
+    el.scrollTop = from + Math.min(by, Math.max(0, room));
+  }
   private select(r: Range) { const s = getSelection()!; s.removeAllRanges(); s.addRange(r); this.range = r.cloneRange(); }
   /** Give focus back to the text with the selection it had before a menu or dialog took over. */
   restore() {
