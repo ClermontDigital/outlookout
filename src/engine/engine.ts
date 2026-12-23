@@ -13,10 +13,11 @@ import { ContentAway, sha256 } from './store/content.ts';
 import { MailStore, type Change, type Secret } from './store/mailstore.ts';
 import { Pim } from './store/pim.ts';
 import { checkLogin, detect } from './sync/detect.ts';
-import { GRAPH_SCOPES, GraphProvider } from './sync/graph.ts';
+import { GraphProvider } from './sync/graph.ts';
+import { GraphHttp } from './sync/graph-http.ts';
 import { ImapProvider } from './sync/imap.ts';
 import { pause } from './sync/imap-line.ts';
-import { freshToken, GOOGLE_SCOPES, MICROSOFT_MAIL_SCOPES, signIn } from './sync/oauth.ts';
+import { covers, freshToken, GOOGLE_SCOPES, GRAPH_SCOPES_BEFORE, graphScopes, isPersonal, MICROSOFT_MAIL_SCOPES, PERMISSIONS, signIn, widen } from './sync/oauth.ts';
 
 export interface EngineOptions {
   dataDir: string; demo?: boolean; emit: (e: OutlookoutEvent) => void;
@@ -74,12 +75,21 @@ export function createEngine(o: EngineOptions) {
     store, emit: o.emit, encrypt: o.encrypt, decrypt: o.decrypt, onFatal: fatal,
     makeProvider: async ctx => {
       const a = store.account(ctx.accountId);
-      if (a.kind === 'graph') return new GraphProvider(ctx, { clientId: oauth('microsoft').clientId });
+      if (a.kind === 'graph') return new GraphProvider(ctx, { clientId: oauth('microsoft').clientId, mailbox: a.config.sharedFrom ? a.email : undefined });
       const auth = a.config.auth;
       return new ImapProvider(ctx, auth && auth !== 'password' ? { token: () => freshToken(ctx, { ...oauth(auth), scopes: auth === 'google' ? GOOGLE_SCOPES : MICROSOFT_MAIL_SCOPES }) } : {});
     },
   });
   store.onOp = id => manager.wake('ops', id);
+  /** Requests someone is waiting for, which don't queue behind the mail being downloaded. */
+  const graphs = new Map<string, GraphHttp>();
+  const graph = (id: string): GraphHttp => {
+    const a = store.account(id); if (a.kind !== 'graph') throw new Error('Only Microsoft 365 accounts can do that.');
+    const { clientId } = oauth('microsoft'), key = `${id} ${clientId}`;
+    let g = graphs.get(key); if (!g) graphs.set(key, g = new GraphHttp({ ...manager.secrets(id), signal: halt.signal }, { clientId, mailbox: a.config.sharedFrom ? a.email : undefined }));
+    return g;
+  };
+  const microsoft = () => ({ ...oauth('microsoft'), scopes: GRAPH_SCOPES_BEFORE });
   const jobs = new Jobs(store, job => o.emit({ type: 'job', job }));
 
   // ---- background upkeep ----------------------------------------------------------------------------
@@ -212,6 +222,9 @@ export function createEngine(o: EngineOptions) {
   /** One at a time: starting again gives up on the one before. */
   const signingIn = () => { browser.abort(new Error('Signing in was started again.')); browser = new AbortController(); return AbortSignal.any([browser.signal, AbortSignal.timeout(5 * 60_000)]); };
 
+  /** What to ask for when somebody signs in again: everything they have allowed before too, or it would be lost. */
+  const wanted = async (id: string) => [...new Set([...graphScopes(store.account(id).email).split(' '), ...((await manager.secrets(id).secret().catch(() => ({} as Secret))).scopes ?? '').split(' ').filter(Boolean)])].join(' ');
+
   const api: Handlers<EngineApi> = {
     'accounts.list': () => store.accounts().map(a => ({ ...a, status: manager.status(a.id) })),
     'accounts.detect': async email => {
@@ -230,7 +243,7 @@ export function createEngine(o: EngineOptions) {
     },
     'accounts.addOAuth': async ({ provider, email, name }) => {
       const app = oauth(provider);
-      const r = await signIn({ ...app, scopes: provider === 'microsoft' ? GRAPH_SCOPES : GOOGLE_SCOPES, loginHint: email, openUrl: o.openUrl, signal: signingIn() });
+      const r = await signIn({ ...app, scopes: provider === 'microsoft' ? graphScopes(email) : GOOGLE_SCOPES, loginHint: email, openUrl: o.openUrl, signal: signingIn() });
       if (store.accounts().some(a => a.email.toLowerCase() === r.email.toLowerCase())) throw new Error('That account is already set up.');
       const secret = await o.encrypt(JSON.stringify(r.secret));
       const google = { auth: 'google' as const, imap: { host: 'imap.gmail.com', port: 993, security: 'tls' as const, username: r.email }, smtp: { host: 'smtp.gmail.com', port: 465, security: 'tls' as const, username: r.email } };
@@ -239,19 +252,32 @@ export function createEngine(o: EngineOptions) {
       return { ...store.account(id), status: manager.status(id) };
     },
     'accounts.reauth': async (id, password) => {
-      const a = store.account(id);
+      const a = store.account(store.account(id).config.sharedFrom ?? id); id = a.id; // a shared mailbox is opened with somebody's own sign-in
       if (a.kind === 'imap' && (a.config.auth ?? 'password') === 'password') {
         if (!password) throw new Error('Enter your password.');
         await checkLogin(a.config, password);
         store.updateAccount(id, { secret: await o.encrypt(JSON.stringify({ password } satisfies Secret)) });
       } else {
         const provider = a.kind === 'graph' || a.config.auth === 'microsoft' ? 'microsoft' as const : 'google' as const;
-        const r = await signIn({ ...oauth(provider), scopes: a.kind === 'graph' ? GRAPH_SCOPES : provider === 'google' ? GOOGLE_SCOPES : MICROSOFT_MAIL_SCOPES, loginHint: a.email, openUrl: o.openUrl, signal: signingIn() });
+        const r = await signIn({ ...oauth(provider), scopes: a.kind === 'graph' ? await wanted(id) : provider === 'google' ? GOOGLE_SCOPES : MICROSOFT_MAIL_SCOPES, loginHint: a.email, openUrl: o.openUrl, signal: signingIn() });
         if (r.email.toLowerCase() !== a.email.toLowerCase()) throw new Error(`You signed in as ${r.email}, but this account is ${a.email}.`);
         store.updateAccount(id, { secret: await o.encrypt(JSON.stringify(r.secret)) });
       }
       manager.signedIn(id);
     },
+    'accounts.can': async (id, what) => {
+      const a = store.account(id); if (a.kind !== 'graph' || (what !== 'replies' && isPersonal(a.email)) || (what === 'shared' && a.config.sharedFrom)) return 'no';
+      return await widen(manager.secrets(id), microsoft(), PERMISSIONS[what]) ? 'yes' : 'ask';
+    },
+    'accounts.allow': async (id, what) => {
+      const a = store.account(store.account(id).config.sharedFrom ?? id), asked = [...new Set([...(await wanted(a.id)).split(' '), ...PERMISSIONS[what]])].join(' ');
+      const r = await signIn({ ...oauth('microsoft'), scopes: asked, loginHint: a.email, openUrl: o.openUrl, signal: signingIn() });
+      if (r.email.toLowerCase() !== a.email.toLowerCase()) throw new Error(`You signed in as ${r.email}, but this account is ${a.email}.`);
+      store.updateAccount(a.id, { secret: await o.encrypt(JSON.stringify(r.secret)) });
+      manager.signedIn(a.id);
+      if (!covers(r.secret, microsoft(), PERMISSIONS[what])) throw new Error('Microsoft didn\'t give Outlookout that permission. Your organisation may not allow it. Ask your IT admin.');
+    },
+    'accounts.addShared': () => { throw new Error('Not here yet.'); },
     'accounts.cancelSignIn': () => browser.abort(new Error('Signing in was cancelled.')),
     'accounts.update': (id, p) => store.updateAccount(id, { name: p.name?.trim() || undefined, position: p.position }),
     'accounts.remove': async id => { if (store.account(id).kind === 'local') throw new Error('Mail stored on this computer can\'t be removed as an account.'); await manager.remove(id); await store.removeAccount(id); void forget().catch(fatal); },
@@ -299,7 +325,10 @@ export function createEngine(o: EngineOptions) {
     'body.print': async ids => { await arrived(ids); const docs: string[] = []; for (const id of ids) docs.push(await api['body.html'](id, { print: true })); return together(docs); },
     'body.part': async (id, cid) => { const f = composer.file(id, cid); if (f) return f; const p = await parsed(id, p => p.parts.find(x => x.cid === cid)); return p ? { mime: p.mime, data: p.data } : null; },
 
-    'contacts.list': s => pim.contacts(s), 'contacts.save': c => pim.saveContact(c), 'contacts.delete': id => pim.deleteContact(id), 'contacts.suggest': p => pim.suggest(p), 'groups.list': () => pim.groups(), 'groups.save': g => pim.saveGroup(g), 'groups.delete': id => pim.deleteGroup(id),
+    'contacts.list': s => pim.contacts(s), 'contacts.save': c => pim.saveContact(c), 'contacts.delete': id => pim.deleteContact(id), 'contacts.suggest': p => pim.suggest(p), 
+    'directory.search': () => { throw new Error('Not here yet.'); }, 'directory.person': () => { throw new Error('Not here yet.'); },
+    'replies.get': () => { throw new Error('Not here yet.'); }, 'replies.set': () => { throw new Error('Not here yet.'); }, 'replies.on': () => [],
+    'groups.list': () => pim.groups(), 'groups.save': g => pim.saveGroup(g), 'groups.delete': id => pim.deleteGroup(id),
     'events.range': (a, b) => pim.events(a, b), 'events.get': id => pim.getEvent(id), 'events.series': (id, following) => pim.eventSeries(id, following), 'events.search': text => pim.searchEvents(text),
     'events.save': (e, part) => pim.saveEvent(e, part), 'events.delete': (id, part) => pim.deleteEvent(id, part), 'events.restore': id => pim.restoreEvent(id), 'events.respond': (id, answer) => invites.answerEvent(id, answer),
     'invites.respond': async (messageId, answer) => {

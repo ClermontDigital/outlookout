@@ -11,6 +11,12 @@ export interface EngineApi {
   'accounts.reauth': (id: string, password?: string) => Promise<void>;
   /** The person closed the window instead of finishing in the browser. */
   'accounts.cancelSignIn': () => void;
+  /** Whether something works for an account. ask: once someone has allowed it with accounts.allow. no: not for this kind of account. */
+  'accounts.can': (id: string, what: T.Permission) => Promise<'yes' | 'ask' | 'no'>;
+  /** Opens the system browser to ask. Resolves once it has been allowed; rejects with a plain-language reason if it wasn't. */
+  'accounts.allow': (id: string, what: T.Permission) => Promise<void>;
+  /** Opens a mailbox that the person signed in to this account has been let into. */
+  'accounts.addShared': (accountId: string, email: string, name?: string) => Promise<T.Account>;
   'accounts.update': (id: string, patch: { name?: string; position?: number }) => void;
   'accounts.remove': (id: string) => Promise<void>;
 
@@ -91,6 +97,14 @@ export interface EngineApi {
   'contacts.save': (c: T.ContactInput) => T.Contact;
   'contacts.delete': (id: number) => void;
   'contacts.suggest': (prefix: string) => T.Address[];
+  /** People in the organisation's directory whose name or address starts with this, best first. Empty when no account has one. */
+  'directory.search': (text: string, accountId?: string) => Promise<T.DirectoryPerson[]>;
+  /** The one with this address, or null. */
+  'directory.person': (address: string) => Promise<T.DirectoryPerson | null>;
+  'replies.get': (accountId: string) => Promise<T.AutomaticReplies>;
+  'replies.set': (accountId: string, r: T.AutomaticReplies) => Promise<T.AutomaticReplies>;
+  /** The accounts that answer mail by themselves at the moment, as far as is known. */
+  'replies.on': () => string[];
   'groups.list': () => T.ContactGroup[];
   /** Without an id it is new. */
   'groups.save': (g: Omit<T.ContactGroup, 'id'> & { id?: number }) => T.ContactGroup;
@@ -179,6 +193,10 @@ export interface HostApi {
   /** Marks these words in the message on screen and shows the nth of them, counted from 0 and going round. No words clears the marks. */
   'host.findInMessage': (messageId: number, words: string, nth: number) => Promise<{ count: number; at: number } | null>;
   'host.showDataFolder': () => void;
+  'host.update': () => T.UpdateStatus;
+  'host.checkUpdate': () => Promise<T.UpdateStatus>;
+  /** Closes Outlookout the usual way, installs what is ready and starts it again. */
+  'host.installUpdate': () => void;
   'host.setTitleColors': (bg: string, fg: string, page: string) => void;
   'host.setDefaultMailApp': () => boolean;
   'host.setBadge': (unread: number) => void;

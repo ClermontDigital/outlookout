@@ -337,6 +337,7 @@ const host: Handlers<HostApi> = {
   'host.turnPage': (messageId, pages) => { const c = caller.getStore(); return c ? turnPage(c, messageId, pages) : Promise.resolve(null); },
   'host.findInMessage': (messageId, words, nth) => { const c = caller.getStore(); return c ? findWords(c, messageId, words, nth) : Promise.resolve(null); },
   'host.showDataFolder': () => { void shell.openPath(dataDir); },
+  'host.update': () => ({ state: 'off', version: null, progress: null, message: null, checked: null }), 'host.checkUpdate': async () => host['host.update'](), 'host.installUpdate': () => {},
   'host.setTitleColors': (bg, fg, page) => {
     if (![bg, fg, page].every(isColor) || (kept && look.bg === bg && look.fg === fg && look.page === page)) return;
     look = { ...look, bg, fg, page }; kept = true; saveLookSoon(); // not at every step of a colour being dragged

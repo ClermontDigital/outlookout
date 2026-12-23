@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { MailError } from '../provider.ts';
+import type { Permission } from '../../shared/types.ts';
 import type { Secret } from '../store/mailstore.ts';
 
 export type OAuthProvider = 'microsoft' | 'google';
@@ -12,9 +13,21 @@ export interface OAuthApp {
 }
 export interface SecretHolder { secret(): Promise<Secret>; saveSecret(s: Secret): Promise<void> }
 
-const GRAPH_PERMISSIONS = ['User.Read', 'Mail.ReadWrite', 'Mail.Send', 'Calendars.ReadWrite', 'Contacts.ReadWrite', 'Tasks.ReadWrite', 'MailboxSettings.Read'];
-const IDENTITY = 'offline_access openid profile email';
-export const GRAPH_SCOPES = `${IDENTITY} ${GRAPH_PERMISSIONS.join(' ')}`;
+const IDENTITY = 'offline_access openid profile email', FIRST = ['User.Read', 'Mail.ReadWrite', 'Mail.Send', 'Calendars.ReadWrite', 'Contacts.ReadWrite', 'Tasks.ReadWrite'];
+/** What each extra needs. None of these needs an administrator, unless an organisation has decided that everything does. */
+export const PERMISSIONS: Record<Permission, string[]> = {
+  replies: ['MailboxSettings.ReadWrite'], directory: ['People.Read', 'User.ReadBasic.All'],
+  /** Asked for only when somebody opens a shared mailbox, as it covers every mailbox they have been let into. Personal accounts can't have these. */
+  shared: ['Mail.ReadWrite.Shared', 'Mail.Send.Shared', 'Calendars.ReadWrite.Shared'],
+};
+const PERSONAL = /@(outlook|hotmail|live|msn|passport)\.[a-z]{2,3}(\.[a-z]{2})?$/i;
+/** An address of Microsoft's own mail service for private people: no organisation, no shared mailboxes. */
+export const isPersonal = (email: string) => PERSONAL.test(email);
+/** What signing in asks for. There is no organisation to look people up in behind a personal address. */
+export const graphScopes = (email = '') => [IDENTITY, ...FIRST, ...PERMISSIONS.replies, ...(isPersonal(email) ? ['People.Read'] : PERMISSIONS.directory)].join(' ');
+export const GRAPH_SCOPES = graphScopes();
+/** What version 0.1 asked for. A sign-in that doesn't say what it covers is one of those. */
+export const GRAPH_SCOPES_BEFORE = [IDENTITY, ...FIRST, 'MailboxSettings.Read'].join(' ');
 export const MICROSOFT_MAIL_SCOPES = `${IDENTITY} https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send`;
 export const GOOGLE_SCOPES = 'https://mail.google.com/ openid email profile';
 
@@ -26,7 +39,7 @@ const TIME_TO_SIGN_IN = 5 * 60_000, REFRESH_EARLY = 5 * 60_000;
 
 /** An IT admin opens this once to approve Outlookout for everyone in the organisation. */
 export function adminConsentUrl(clientId: string, tenant = 'organizations'): string {
-  const scope = `openid profile email offline_access ${GRAPH_PERMISSIONS.map(p => `https://graph.microsoft.com/${p}`).join(' ')}`;
+  const scope = `openid profile email offline_access ${[...FIRST, ...Object.values(PERMISSIONS).flat()].map(p => `https://graph.microsoft.com/${p}`).join(' ')}`;
   return `https://login.microsoftonline.com/${encodeURIComponent(tenant)}/v2.0/adminconsent?${query({ client_id: clientId, scope, redirect_uri: 'http://localhost', state: 'outlookout' })}`;
 }
 // Spaces as %20: some mail programs and chat apps break links at a plus sign.
@@ -65,7 +78,9 @@ async function callToken(app: OAuthApp, form: Record<string, string>, signal?: A
   if (!body.error) throw offline(); // a hotel or office login page answering in its place
   throw explain(app, String(body.error), String(body.error_description ?? ''));
 }
-const toSecret = (t: Record<string, any>, before?: Secret): Secret => ({ ...before, accessToken: t.access_token, refreshToken: t.refresh_token ?? before?.refreshToken, expires: Date.now() + (Number(t.expires_in) || 3600) * 1000 });
+/** What was asked for and also given. The answer names permissions with or without the address of the service they are for. */
+const given = (asked: string, answer: unknown) => { if (typeof answer !== 'string' || !answer.trim()) return asked; const got = new Set(answer.toLowerCase().split(/\s+/).map(s => s.replace(/^https:\/\/graph\.microsoft\.com\//, ''))); return asked.split(' ').filter(s => IDENTITY.includes(s) || got.has(s.toLowerCase())).join(' '); };
+const toSecret = (app: OAuthApp, t: Record<string, any>, scopes: string, before?: Secret): Secret => ({ ...before, accessToken: t.access_token, refreshToken: t.refresh_token ?? before?.refreshToken, expires: Date.now() + (Number(t.expires_in) || 3600) * 1000, ...(app.provider === 'microsoft' ? { scopes: given(scopes, t.scope) } : {}) });
 
 // ---- keeping access alive --------------------------------------------------------------------------
 const refreshing = new Map<string, Promise<string>>();
@@ -74,14 +89,15 @@ export async function freshToken(ctx: SecretHolder, app: OAuthApp, rejected?: st
   const s = await ctx.secret();
   if (s.accessToken && s.accessToken !== rejected && (s.expires ?? 0) - Date.now() > REFRESH_EARLY) return s.accessToken;
   if (!s.refreshToken) throw new MailError('auth', `Please sign in to ${PROVIDERS[app.provider].name} again.`);
-  const key = `${app.provider} ${app.scopes} ${s.refreshToken}`;
+  const scopes = s.scopes ?? app.scopes, key = `${app.provider} ${scopes} ${s.refreshToken}`;
   let job = refreshing.get(key);
   // The very token we were given a moment ago has been refused, so ask for another.
   if (job && rejected && await job.catch(() => null) === rejected) { if (refreshing.get(key) === job) refreshing.delete(key); job = refreshing.get(key); }
   if (!job) {
     job = (async () => {
-      const next = toSecret(await callToken(app, { grant_type: 'refresh_token', refresh_token: s.refreshToken!, scope: app.scopes }), s);
-      await ctx.saveSecret(next);
+      const next = toSecret(app, await callToken(app, { grant_type: 'refresh_token', refresh_token: s.refreshToken!, scope: scopes }), scopes, s);
+      // Someone may have signed in again while this was on its way. That one covers more, so it stays.
+      if ((await ctx.secret()).refreshToken === s.refreshToken) await ctx.saveSecret(next);
       return next.accessToken!;
     })();
     refreshing.set(key, job);
@@ -94,6 +110,23 @@ export async function freshToken(ctx: SecretHolder, app: OAuthApp, rejected?: st
     if (e instanceof MailError && e.kind !== 'auth' && s.accessToken && s.accessToken !== rejected && (s.expires ?? 0) > Date.now() + 5000) return s.accessToken;
     throw e;
   }
+}
+
+/** Whether this sign-in covers these. */
+export const covers = (s: Secret, app: OAuthApp, permissions: string[]) => { const has = new Set((s.scopes ?? app.scopes).toLowerCase().split(' ')); return permissions.every(p => has.has(p.toLowerCase())); };
+/** Asks for more without bothering anyone, which works when an administrator has approved it for everybody. False: the person has to be asked, in the browser. */
+export async function widen(ctx: SecretHolder, app: OAuthApp, permissions: string[]): Promise<boolean> {
+  const s = await ctx.secret(); if (covers(s, app, permissions)) return true;
+  if (!s.refreshToken) return false;
+  const scopes = [...new Set([...(s.scopes ?? app.scopes).split(' '), ...permissions])].join(' ');
+  let next: Secret;
+  try { next = toSecret(app, await callToken(app, { grant_type: 'refresh_token', refresh_token: s.refreshToken, scope: scopes }), scopes, s); }
+  catch (e) { if (e instanceof MailError && e.kind === 'auth') return false; throw e; }
+  const now = await ctx.secret();
+  // Somebody may have signed in again, or the token been renewed, while this was on its way: then that one is the one to keep.
+  if (now.refreshToken !== s.refreshToken) return covers(now, app, permissions);
+  await ctx.saveSecret(next);
+  return covers(next, app, permissions);
 }
 
 // ---- signing in ------------------------------------------------------------------------------------
@@ -163,7 +196,7 @@ export async function signIn(o: OAuthApp & { loginHint?: string; openUrl: (url: 
     if (who.nonce !== nonce || who.aud !== o.clientId) throw new MailError('auth', 'The reply from the sign-in page didn\'t match. Try signing in again.');
     const email = [who.email, who.preferred_username, who.upn].find(x => typeof x === 'string' && x.includes('@')) as string | undefined;
     if (!email) throw new MailError('auth', 'That sign-in doesn\'t have an email address. Try a different account.');
-    return { secret: toSecret(t), email, name: typeof who.name === 'string' ? who.name : '' };
+    return { secret: toSecret(o, t, o.scopes), email, name: typeof who.name === 'string' ? who.name : '' };
   } finally {
     clearTimeout(timer); o.signal?.removeEventListener('abort', stop);
     for (const s of servers) { s.close(); setTimeout(() => s.closeAllConnections(), 500).unref(); }

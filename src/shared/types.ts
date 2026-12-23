@@ -20,7 +20,11 @@ export interface AccountConfig {
   smtp?: ServerConfig;
   /** How imap/smtp sign in. Graph accounts are always microsoft. */
   auth?: 'password' | 'microsoft' | 'google';
+  /** A shared mailbox: the account whose sign-in opens it. Its email is the mailbox's own address. */
+  sharedFrom?: string;
 }
+/** Things Microsoft 365 offers beyond mail. A person, or their administrator, may have to allow one before it works. */
+export type Permission = 'replies' | 'directory' | 'shared';
 
 export interface Account {
   id: string; kind: AccountKind; email: string; name: string;
@@ -79,6 +83,8 @@ export interface MessageQuery {
   scope?: 'folder' | 'account' | 'all';
   /** Also look in Junk Email and Deleted Items when searching a whole mailbox. */
   everywhere?: boolean;
+  /** One row for each conversation. Only together with sort 'date' and without a search; otherwise it changes nothing. */
+  conversations?: boolean;
 }
 
 export interface ListGroup { key: string; label: string; count: number }
@@ -108,6 +114,32 @@ export interface Contact {
 export type ContactInput = Omit<Contact, 'id'> & { id?: number };
 /** People who are written to together. Kept on this computer, for all accounts. */
 export interface ContactGroup { id: number; name: string; members: Address[] }
+
+/** Someone in the organisation's directory. What the organisation doesn't tell is empty. */
+export interface DirectoryPerson {
+  accountId: string; id: string; name: string; address: string; title: string; department: string; office: string; company: string;
+  phones: { label: string; number: string }[];
+}
+
+/** Out of office. */
+export interface AutomaticReplies {
+  status: 'off' | 'on' | 'scheduled'; start: number | null; end: number | null;
+  /** Who outside the organisation gets an answer. */
+  outsiders: 'none' | 'contacts' | 'all';
+  /** HTML. */
+  inside: string; outside: string;
+}
+
+/** Where a newer version of Outlookout stands. */
+export interface UpdateStatus {
+  /** off: switched off, or this copy can't. ready: starts with the next start. manual: there is one, but it has to be installed by hand. */
+  state: 'off' | 'current' | 'checking' | 'downloading' | 'ready' | 'manual' | 'failed';
+  /** The newer one. */
+  version: string | null;
+  /** 0 to 1. */ progress: number | null;
+  /** Plain language, for failed, manual and off. */
+  message: string | null; checked: number | null;
+}
 
 export interface Attendee { name: string; address: string; response: 'none' | 'accepted' | 'tentative' | 'declined' | 'organizer' }
 
@@ -218,6 +250,10 @@ export interface Settings {
   signatureFor: Record<string, { new: string | null; reply: string | null }>;
   replyFont: string; replySize: number;
   weekStart: 0 | 1; workStart: number; workEnd: number;
+  /** The list shows conversations rather than single messages. */
+  conversations: boolean;
+  /** Newer versions are looked for and downloaded by themselves, and installed when Outlookout closes. */
+  updates: boolean;
   microsoftClientId: string; googleClientId: string; googleClientSecret: string;
 }
 
@@ -269,6 +305,9 @@ export type OutlookoutEvent =
   | { type: 'calendar' } | { type: 'contacts' } | { type: 'tasks' }
   | { type: 'job'; job: JobProgress }
   | { type: 'health' }
+  /** Whether an account answers mail by itself at the moment. */
+  | { type: 'replies'; accountId: string; on: boolean }
+  | { type: 'update'; update: UpdateStatus }
   /** What is due now, soonest first. fresh: the keys of those that have only just come up. */
   | { type: 'reminders'; due: Reminder[]; fresh: string[] }
   | { type: 'engine'; state: 'ready' | 'restarting' | 'repairing'; message?: string }

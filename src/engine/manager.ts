@@ -7,6 +7,7 @@ import type { FolderRec, MailStore, Secret } from './store/mailstore.ts';
 import { parseMail } from './mime.ts';
 import { Refusals } from './refusals.ts';
 import { Rules } from './rules.ts';
+import type { SecretHolder } from './sync/oauth.ts';
 
 export interface ManagerOptions {
   store: MailStore; emit: (e: OutlookoutEvent) => void;
@@ -14,6 +15,7 @@ export interface ManagerOptions {
   makeProvider: (ctx: Context) => Promise<Provider>;
   onFatal: (e: unknown) => void;
 }
+interface RunnerOptions extends ManagerOptions { secrets: (accountId: string) => SecretHolder }
 const FULL_EVERY = 5 * 60_000;
 const WHAT: Record<string, string> = { read: 'Marking a message as read or unread', flag: 'A flag', categories: 'A category', answered: 'A reply mark', move: 'Moving a message', delete: 'Deleting a message', append: 'A copy of a message', draft: 'A draft', folder: 'A change to a folder', event: 'A change to the calendar', contact: 'A change to a contact', task: 'A change to a task' };
 const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>(r => { if (signal?.aborted) return r(); const t = setTimeout(done, ms); function done() { clearTimeout(t); signal?.removeEventListener('abort', done); r(); } signal?.addEventListener('abort', done); });
@@ -22,7 +24,7 @@ const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>(r => { if 
 class Runner {
   readonly id: string;
   status: AccountStatus = { state: 'idle' };
-  private o: ManagerOptions;
+  private o: RunnerOptions;
   private rules: Rules;
   private stopper = new AbortController();
   private nudge = new AbortController();
@@ -37,14 +39,13 @@ class Runner {
   private missed = new Map<number, number>();
   private awaitingRules = new Set<number>();
   private finished: Promise<unknown> = Promise.resolve();
-  private secretCache: Secret | null = null;
   private closing = false;
   private sending: Promise<unknown> | null = null;
   /** Taken by the server but not filed here yet, and whether the server files its own copy. These must never be sent again. */
   private accepted = new Map<number, boolean>();
   private swept = false;
 
-  constructor(id: string, o: ManagerOptions, rules: Rules) { this.id = id; this.o = o; this.rules = rules; }
+  constructor(id: string, o: RunnerOptions, rules: Rules) { this.id = id; this.o = o; this.rules = rules; }
 
   start() { this.finished = Promise.all([this.keep(() => this.loop()), this.keep(() => this.bodies()), this.keep(() => this.outbox())]); }
   /** Whatever happens in one of the loops, it goes on. Damage is reported, which repairs it; a full disk or a locked file is waited out. */
@@ -85,7 +86,7 @@ class Runner {
     this.urgent = [id, ...this.urgent.filter(x => x !== id)].slice(0, 20); this.bodyNudge.abort();
     return true;
   }
-  signedIn() { this.secretCache = null; void this.drop(); this.wake('full'); }
+  signedIn() { void this.drop(); this.wake('full'); }
 
   private setStatus(s: Partial<AccountStatus>) {
     const next = { ...this.status, ...s };
@@ -98,8 +99,7 @@ class Runner {
     const { store } = this.o;
     return {
       store, accountId: this.id, signal: this.stopper.signal,
-      secret: async () => this.secretCache ??= JSON.parse(await this.o.decrypt(store.encryptedSecret(this.id) ?? '') || '{}'),
-      saveSecret: async s => { this.secretCache = s; store.updateAccount(this.id, { secret: await this.o.encrypt(JSON.stringify(s)) }); },
+      ...this.o.secrets(this.id),
       status: s => this.setStatus(s),
       arrived: (ids, folder, first) => this.arrived(ids, folder, first),
       breathe: async () => { if (this.stopper.signal.aborted) throw new MailError('offline', 'Stopping'); await new Promise<void>(r => setImmediate(r)); await this.flush(); },
@@ -279,15 +279,30 @@ export class Manager {
   private runners = new Map<string, Runner>();
   readonly rules: Rules;
   constructor(o: ManagerOptions) { this.o = o; this.rules = new Rules(o.store); }
+  private secretCache = new Map<string, Secret>();
+  /** Whose sign-in an account uses: a shared mailbox has none of its own. */
+  private owner(id: string) { return this.o.store.accounts().find(a => a.id === id)?.config.sharedFrom ?? id; }
+  /** An account's sign-in. Everything that uses it goes through here, so a renewed one is seen by all at once. */
+  secrets(id: string): SecretHolder {
+    const { store, encrypt, decrypt } = this.o, own = this.owner(id);
+    return {
+      secret: async () => { let s = this.secretCache.get(own); if (!s) { const read = JSON.parse(await decrypt(store.encryptedSecret(own) ?? '') || '{}') as Secret; this.secretCache.set(own, s = this.secretCache.get(own) ?? read); } return s; },
+      saveSecret: async s => { this.secretCache.set(own, s); store.updateAccount(own, { secret: await encrypt(JSON.stringify(s)) }); },
+    };
+  }
   start() { for (const a of this.o.store.accounts()) this.add(a.id); }
   add(id: string) {
     if (this.runners.has(id) || this.o.store.account(id).kind === 'local') return;
-    const r = new Runner(id, this.o, this.rules); this.runners.set(id, r); r.start();
+    const r = new Runner(id, { ...this.o, secrets: x => this.secrets(x) }, this.rules); this.runners.set(id, r); r.start();
   }
-  async remove(id: string) { const r = this.runners.get(id); this.runners.delete(id); await r?.stop(); }
+  async remove(id: string) { const r = this.runners.get(id); this.runners.delete(id); await r?.stop(); this.secretCache.delete(id); }
   async stop() { await Promise.all([...this.runners.values()].map(r => r.stop())); }
   status(id: string): AccountStatus { return this.runners.get(id)?.status ?? { state: 'idle' }; }
   wake(what: 'ops' | 'quick' | 'full', id?: string) { for (const [k, r] of this.runners) if (!id || k === id) r.wake(what); }
   fetchSoon(accountId: string, messageId: number): boolean { return this.runners.get(accountId)?.fetchSoon(messageId) ?? false; }
-  signedIn(id: string) { const r = this.runners.get(id); if (r) r.signedIn(); else this.add(id); }
+  signedIn(id: string) {
+    this.secretCache.delete(id);
+    const r = this.runners.get(id); if (r) r.signedIn(); else this.add(id);
+    for (const [k, x] of this.runners) if (k !== id && this.owner(k) === id) x.signedIn();
+  }
 }

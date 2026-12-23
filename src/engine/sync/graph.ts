@@ -9,7 +9,6 @@ import { busy, GraphError, GraphHttp, sleep, toError, type Call, type GraphOptio
 import { asJson, fileJson, flagStatus, header, isSealed, split } from './graph-mime.ts';
 import { dayOf, GraphPim } from './graph-pim.ts';
 
-export { GRAPH_SCOPES } from './oauth.ts';
 export type { GraphOptions } from './graph-http.ts';
 
 const MINUTE = 60_000, PAGE = 100, POLL = 20_000;

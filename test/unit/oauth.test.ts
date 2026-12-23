@@ -5,7 +5,7 @@ import { createServer, type Server } from 'node:http';
 import { connect, type AddressInfo } from 'node:net';
 import { MailError } from '../../src/engine/provider.ts';
 import type { Secret } from '../../src/engine/store/mailstore.ts';
-import { adminConsentUrl, freshToken, GOOGLE_SCOPES, GRAPH_SCOPES, signIn, type OAuthApp } from '../../src/engine/sync/oauth.ts';
+import { adminConsentUrl, covers, freshToken, GOOGLE_SCOPES, GRAPH_SCOPES, GRAPH_SCOPES_BEFORE, graphScopes, PERMISSIONS, signIn, widen, type OAuthApp } from '../../src/engine/sync/oauth.ts';
 
 let server: Server, base = '';
 const calls: URLSearchParams[] = [];
@@ -111,7 +111,7 @@ test('the approval link names every permission and the right place', () => {
   const u = new URL(adminConsentUrl('app 1'));
   assert.equal(u.origin + u.pathname, 'https://login.microsoftonline.com/organizations/v2.0/adminconsent');
   assert.equal(u.searchParams.get('client_id'), 'app 1');
-  for (const s of GRAPH_SCOPES.split(' ')) assert.ok(u.searchParams.get('scope')!.split(/[ /]/).includes(s), s);
+  for (const s of [...GRAPH_SCOPES.split(' '), ...PERMISSIONS.shared]) assert.ok(u.searchParams.get('scope')!.split(/[ /]/).includes(s), s);
 });
 
 test('can be cancelled, and gives up in the end', async () => {
@@ -166,4 +166,47 @@ test('tells sign-in problems from connection problems', async () => {
   assert.equal(await kind({ refreshToken: 'x5' }), 'offline');
   assert.equal(await kind({ refreshToken: 'x6' }, app({ endpoints: { authorize: '', token: 'http://127.0.0.1:9/token' } })), 'offline');
   assert.equal(await kind({}), 'auth');
+});
+
+test('signing in asks for no shared mailboxes, and at a personal address for no organisation either', () => {
+  for (const p of PERMISSIONS.shared) assert.ok(!GRAPH_SCOPES.includes(p), p);
+  assert.ok(graphScopes('dana@contoso.com').includes('User.ReadBasic.All')); assert.ok(!graphScopes('dana@outlook.com').includes('User.ReadBasic.All')); assert.ok(!graphScopes('dana@hotmail.co.uk').includes('User.ReadBasic.All'));
+  assert.ok(graphScopes('dana@outlook.com').includes('MailboxSettings.ReadWrite')); assert.ok(graphScopes('dana@outlook.com.example.org').includes('User.ReadBasic.All'));
+});
+
+test('a sign-in remembers what it covers, and is renewed for exactly that', async () => {
+  let q!: URLSearchParams, scope: string | undefined = 'https://graph.microsoft.com/Mail.ReadWrite openid https://graph.microsoft.com/User.Read https://graph.microsoft.com/mailboxsettings.readwrite';
+  answer = () => ({ body: { access_token: 'a', refresh_token: 'r', expires_in: 3600, scope, id_token: idToken({ aud: 'app-1', nonce: q.get('nonce'), email: 'a@b.co' }) } });
+  const go = () => signIn({ ...app(), openUrl: browser((x, back) => { q = x; return back({ code: 'c', state: x.get('state')! }); }) });
+  const { secret } = await go();
+  assert.equal(secret.scopes, 'offline_access openid profile email User.Read Mail.ReadWrite MailboxSettings.ReadWrite');
+  assert.deepEqual([covers(secret, app(), PERMISSIONS.replies), covers(secret, app(), PERMISSIONS.directory)], [true, false]);
+  const h = holder({ ...secret, expires: 0 }); await freshToken(h, app());
+  assert.equal(calls.at(-1)!.get('scope'), secret.scopes); assert.equal(h.s.scopes, secret.scopes);
+  scope = undefined; assert.equal((await go()).secret.scopes, GRAPH_SCOPES, 'an answer that does not say means all of it');
+});
+
+test('a sign-in from before is renewed for what it was given then, not for more', async () => {
+  answer = () => ({ body: { access_token: 'new', expires_in: 3600 } });
+  const h = holder({ accessToken: 'old', refreshToken: 'r', expires: 0 });
+  assert.equal(await freshToken(h, app({ scopes: GRAPH_SCOPES_BEFORE })), 'new');
+  assert.equal(calls.at(-1)!.get('scope'), GRAPH_SCOPES_BEFORE); assert.ok(!GRAPH_SCOPES_BEFORE.includes('MailboxSettings.ReadWrite'));
+});
+
+test('more permissions: quietly when an administrator approved them, otherwise the person is asked and nothing is lost', async () => {
+  const mine = app({ scopes: GRAPH_SCOPES_BEFORE }), before = { accessToken: 'old', refreshToken: 'r1', expires: Date.now() + 3_000_000 }, h = holder({ ...before });
+  answer = () => ({ status: 400, body: { error: 'invalid_grant', error_description: 'AADSTS65001: not consented' } });
+  assert.equal(await widen(h, mine, PERMISSIONS.shared), false); assert.deepEqual(h.s, before);
+  answer = () => ({ status: 503, body: {} }); await assert.rejects(widen(h, mine, PERMISSIONS.shared), (e: MailError) => e.kind === 'retry'); assert.deepEqual(h.s, before);
+  answer = f => ({ body: { access_token: 'wide', refresh_token: 'r2', expires_in: 3600, scope: f.get('scope') } });
+  assert.equal(await widen(h, mine, PERMISSIONS.shared), true); assert.deepEqual([h.s.accessToken, h.s.refreshToken], ['wide', 'r2']);
+  for (const p of [...PERMISSIONS.shared, 'Mail.Send', 'MailboxSettings.Read']) assert.ok((h.s as Secret).scopes!.split(' ').includes(p), p);
+  const n = calls.length; assert.equal(await widen(h, mine, PERMISSIONS.shared), true); assert.equal(calls.length, n, 'nothing to ask');
+});
+
+test('a renewal that comes back after someone signed in again does not undo that', async () => {
+  answer = () => ({ delay: 40, body: { access_token: 'late', refresh_token: 'r1b', expires_in: 3600 } });
+  const h = holder({ accessToken: 'old', refreshToken: 'r1', expires: 0 }), wait = freshToken(h, app());
+  await new Promise(r => setTimeout(r, 10)); h.s = { accessToken: 'again', refreshToken: 'r9', expires: Date.now() + 3_000_000, scopes: 'x' };
+  assert.equal(await wait, 'late'); assert.deepEqual([h.s.accessToken, h.s.refreshToken, h.s.scopes], ['again', 'r9', 'x']);
 });

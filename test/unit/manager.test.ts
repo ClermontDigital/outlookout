@@ -139,3 +139,13 @@ test('a move the server refuses puts the message back once, with no duplicate', 
   await until(() => x.store.pendingOps(x.id) === 0); await until(() => x.store.message(a)!.folderId === inbox);
   assert.deepEqual([x.store.message(a)!.uid, x.store.folder(inbox).total, x.store.folder(archive).total], [5, 1, 0]);
 });
+
+test('a shared mailbox uses its owner\'s sign-in, and both see a renewed one', async t => {
+  const x = setup(t), owner = x.store.addAccount({ kind: 'graph', email: 'dana@contoso.com', name: 'Dana', config: {}, secret: '{"refreshToken":"r1"}' }), shared = x.store.addAccount({ kind: 'graph', email: 'info@contoso.com', name: 'Info', config: { sharedFrom: owner } });
+  const a = x.manager.secrets(owner), b = x.manager.secrets(shared);
+  assert.equal((await b.secret()).refreshToken, 'r1');
+  await b.saveSecret({ refreshToken: 'r2' }); assert.equal((await a.secret()).refreshToken, 'r2');
+  assert.deepEqual([x.store.encryptedSecret(owner), x.store.encryptedSecret(shared)], ['{"refreshToken":"r2"}', null], 'kept once, with the account it belongs to');
+  x.store.updateAccount(owner, { secret: '{"refreshToken":"r3"}' }); x.manager.signedIn(owner);
+  assert.equal((await b.secret()).refreshToken, 'r3');
+});
