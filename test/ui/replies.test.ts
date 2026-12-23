@@ -58,6 +58,8 @@ test('set as in Outlook, from File: a time range, and a text for people outside'
   await date('Start').focus(); for (let i = 0; i < 20; i++) await page.keyboard.press('ArrowUp'); await d.getByRole('alert').filter({ hasText: 'already passed' }).waitFor();
   // A start that moves past the end takes it along.
   for (let i = 0; i < 40; i++) await page.keyboard.press('ArrowDown'); await until('the end to have come along', async () => await d.getByRole('alert').count() === 0 && await date('End').inputValue() !== before);
+  // The calendar beside a date, whole and with a button at either side.
+  await d.getByRole('button', { name: 'Choose end date' }).click(); const month = page.locator('.date-popup'); await month.getByRole('button', { name: 'Next month' }).click(); await month.getByRole('button', { name: 'Previous month' }).click(); assert.ok(await month.locator('.mini').evaluate(el => el.scrollHeight <= el.clientHeight + 1 && el.clientHeight > 180)); await page.keyboard.press('Escape'); await month.waitFor({ state: 'detached' });
   await time('Start').fill('9:15'); await page.keyboard.press('Tab'); await date('End').focus(); await page.keyboard.press('ArrowDown'); await time('End').fill('17:30'); await page.keyboard.press('Tab');
   await text('inside').click(); await page.keyboard.type('Back on Monday. Ask Priya.');
   await d.getByRole('tab', { name: 'Inside My Organisation' }).focus(); await page.keyboard.press('ArrowRight'); assert.equal(await focused(), 'Outside My Organisation (On)');

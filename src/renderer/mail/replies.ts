@@ -10,7 +10,7 @@ import { fullTime } from './format.ts';
 const store = createStore<{ on: string[]; known: Record<string, AutomaticReplies | null> }>({ on: [], known: {} });
 export const useReplies = store.use;
 
-/** Accounts whose automatic replies can be set from here. Microsoft leaves a shared mailbox to an administrator, and other providers have no way to do it from outside. */
+/** Accounts whose automatic replies can be set from here. Microsoft leaves a shared mailbox to an administrator, and other kinds of account have nothing for it. */
 export const canReply = (a: Account) => a.kind === 'graph' ? !a.config.sharedFrom : a.kind === 'local' && isMailbox(a);
 
 let ticket = 0;

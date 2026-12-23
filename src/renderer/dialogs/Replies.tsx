@@ -101,7 +101,7 @@ export function Replies({ accountId, onClose }: { accountId: string; onClose: ()
   const shown = (t: typeof tab) => ({ visibility: tab === t ? undefined : 'hidden' as const });
   const TABS = [['inside', 'Inside My Organisation'], ['outside', `Outside My Organisation (${v.who === 'none' ? 'Off' : 'On'})`]] as const;
   const keys = (e: KeyboardEvent) => { if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return; e.preventDefault(); const t = tab === 'inside' ? 'outside' : 'inside'; setTab(t); body.current?.querySelector<HTMLElement>(`[data-tab=${t}]`)?.focus(); };
-  return <Dialog title={title} width={640} className="replies" onClose={onClose} footer={<><span className="foot-note" role="status">{saving ? 'Saving…' : ''}</span><Button onClick={onClose}>{saving ? 'Close' : 'Cancel'}</Button><Button primary disabled={!!trouble} aria-disabled={saving || undefined} onClick={() => void save()}>OK</Button></>}>
+  return <Dialog title={title} width={640} className="replies" onClose={onClose} footer={<><span className="foot-note" role="status">{saving ? 'Saving…' : ''}</span>{error && <p className="foot-note poor" role="alert">{error}</p>}<Button onClick={onClose}>{saving ? 'Close' : 'Cancel'}</Button><Button primary disabled={!!trouble} aria-disabled={saving || undefined} onClick={() => void save()}>OK</Button></>}>
     <div ref={body} inert={saving}>
       <div role="radiogroup" aria-label="Automatic replies">{radio('Do not send automatic replies', !v.on, () => put({ on: false }), { group: 'on', first: !v.on })}{radio('Send automatic replies', v.on, () => put({ on: true }), { group: 'on', first: v.on })}</div>
       <div className={`range${v.on ? '' : ' off'}`}><Check label="Only send during this time range:" checked={v.ranged} disabled={!v.on} onChange={ranged => put({ ranged })} />
@@ -115,7 +115,6 @@ export function Replies({ accountId, onClose }: { accountId: string; onClose: ()
           <div className="to-outside"><Check label="Auto-reply to people outside my organisation" checked={v.who !== 'none'} disabled={!v.on} onChange={yes => put({ who: yes ? v.outsiders : 'none' })} />{outsiders('Anyone outside my organisation')}</div>
           <Text key={copied} html={v.outside} label="Reply to people outside my organisation" disabled={!v.on || v.who === 'none'} onChange={outside => put({ outside })} />
           {empty('outside', v.outside, written(v.inside) && <> <button type="button" className="link" onClick={() => { put({ outside: v.inside }); setCopied(copied + 1); writeIn('outside'); }}>Use the text for inside my organisation</button></>)}</div></div></>}
-      {error && <p className="poor" role="alert">{error}</p>}
     </div>
   </Dialog>;
 }

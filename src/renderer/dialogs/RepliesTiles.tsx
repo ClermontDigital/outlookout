@@ -11,9 +11,9 @@ import { canReply, openReplies, refreshReplies, repliesText, useReplies } from '
 export function elsewhere(a: Account): string {
   const at = a.email.split('@')[1]?.toLowerCase() ?? '';
   if (a.config.sharedFrom) return 'This is a shared mailbox, and only an administrator can set its automatic replies: in the Microsoft 365 admin centre, under Teams & groups > Shared mailboxes. There, choose the mailbox, then Automatic replies.';
-  if (a.config.auth === 'google' || /^(gmail|googlemail)\./.test(at)) return 'Gmail doesn’t let other programs set automatic replies. Open Gmail in your browser and choose Settings > See all settings > General > Vacation responder.';
-  if (a.config.auth === 'microsoft' || /^(outlook|hotmail|live|msn)\./.test(at)) return 'With this kind of connection they can only be set on the web. Open Outlook in your browser and choose Settings > Account > Automatic replies.';
-  return `Your email provider sends automatic replies, and gives ${APP_NAME} no way to set them. Sign in on your provider’s website and look in its settings for “automatic replies”, “out of office” or “vacation”.`;
+  if (a.config.auth === 'google' || /^(gmail|googlemail)\./.test(at)) return `${APP_NAME} can’t set automatic replies for Gmail. Open Gmail in your browser and choose Settings > See all settings > General > Vacation responder.`;
+  if (a.config.auth === 'microsoft' || /^(outlook|hotmail|live|msn)\./.test(at)) return `${APP_NAME} can’t set automatic replies for an account that is connected with IMAP. Open Outlook in your browser and choose Settings > Account > Automatic replies.`;
+  return `${APP_NAME} can’t set automatic replies for this account, because your email provider sends them. Sign in on your provider’s website and look in its settings for “automatic replies”, “out of office” or “vacation”.`;
 }
 
 /** Outlook's Automatic Replies tile, once for each account. */
