@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
-import type { ElectronApplication, Page } from 'playwright-core';
+import type { ElectronApplication, Locator, Page } from 'playwright-core';
 import type { Folder, MessageDetail, MessageRow } from '../../src/shared/types.ts';
 import { MailStore } from '../../src/engine/store/mailstore.ts';
 import { launch, slowly } from './app.ts';
@@ -67,6 +67,10 @@ test('mail that belongs together is one row, and the arrow and the keys open and
   assert.match((await all('a4').getAttribute('aria-label'))!, /^Conversation, 4 messages, Ben; Cleo; Ann, Fence plan, /); assert.equal(await all('a4').getAttribute('aria-expanded'), 'false'); assert.equal(await all('s2').getAttribute('aria-expanded'), null);
   await arrow('a4').click(); await shows('>s1 +a4*4 -a4 -a3 -a2 -a1 b3*3 s2 s3 s4');
   assert.equal(await one('a3').locator('.mw-from').textContent(), 'Cleo'); assert.match((await status())!, /Conversations: 6/);
+  // What a screen reader says of it: only in a tree can something be open, and at a level.
+  const says = (l: Locator) => l.evaluate(e => ['role', 'aria-level', 'aria-posinset', 'aria-setsize', 'aria-expanded'].map(a => e.getAttribute(a))), list = page.locator('.mw-list-scroll');
+  assert.equal(await list.getAttribute('role'), 'tree'); assert.deepEqual([await says(all('a4')), await says(one('a3')), await says(all('b3'))], [['treeitem', '2', '2', '6', 'true'], ['treeitem', '3', '2', '4', null], ['treeitem', '2', '3', '6', 'false']]);
+  assert.deepEqual((await says(page.locator('.mw-group').first())).slice(0, 2), ['treeitem', '1']);
   await arrow('a4').click(); await shows(`>${CLOSED}`);
   await page.locator('.mw-list-scroll').focus(); for (const [key, want] of [
     ['ArrowDown', 's1 >a4*4 b3*3 s2 s3 s4'], ['ArrowRight', 's1 >+a4*4 >-a4 >-a3 >-a2 >-a1 b3*3 s2 s3 s4'], ['ArrowRight', 's1 +a4*4 >-a4 -a3 -a2 -a1 b3*3 s2 s3 s4'],
@@ -150,7 +154,7 @@ test('a message that is asked for by name is shown, also inside a conversation; 
   await shows('s1 +a4*4 -a4 -a3 >-a2 -a1 b3*3 s2 s3 s4'); await reads('a2');
   // Turning it off and on keeps the message that is being read.
   const tick = page.getByRole('button', { name: 'Show as Conversations' }); await tick.click(); await shows('s1 a4 b3 a3 s2 b2 >a2 s3 b1 a1 s4'); assert.match((await status())!, /Items: 11/); await tick.click(); await shows('s1 +a4*4 -a4 -a3 >-a2 -a1 b3*3 s2 s3 s4');
-  await page.locator('.mw-list-sort').click(); await page.getByRole('menuitemcheckbox', { name: 'Subject' }).click(); await until('single messages', async () => (await shown()).split(' ').length === 11 && /Items: 11/.test((await status())!)); assert.equal(await tick.getAttribute('aria-pressed'), 'false');
+  await page.locator('.mw-list-sort').click(); await page.getByRole('menuitemcheckbox', { name: 'Subject' }).click(); await until('a plain list', async () => await page.locator('.mw-list-scroll').getAttribute('role') === 'listbox' && !await page.locator('.mw-row[aria-level]').count()); await until('single messages', async () => (await shown()).split(' ').length === 11 && /Items: 11/.test((await status())!)); assert.equal(await tick.getAttribute('aria-pressed'), 'false');
   await page.locator('.mw-list-sort').click(); await page.getByRole('menuitemcheckbox', { name: 'Show as Conversations (sorted by date)' }).click(); await until('conversations', async () => /Conversations: 6/.test((await status())!)); assert.match((await page.locator('.mw-list-sort').textContent())!, /By Date/);
   await until('the rows', async () => (await shown()).includes('b3*3')); await all('b3').click(); if (!(await shown()).includes('+b3')) await arrow('b3').click(); await until('its messages', () => one('b1').count()); await one('b2').click(); const was = await shown();
   await page.keyboard.press(`${MOD}+e`); await page.keyboard.type('fence plan'); await until('the results', async () => /Results: 4/.test((await status())!)); assert.ok(await tick.isDisabled());

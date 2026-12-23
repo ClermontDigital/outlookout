@@ -48,7 +48,7 @@ const pathOf = (id: number) => { const names: string[] = []; for (let f = folder
 /** The element of a row. The newest message of an open conversation is on two of them. */
 const domId = (m: MessageRow) => `${m.within ? 'w' : 'm'}-${m.id}`;
 
-const Row = memo(function Row({ m, index, total, y, h, wide, selected, cursor, avatar, toMe, cats, marks: k, place, open }: { m: MessageRow; index: number; total: number; y: number; h: number; wide: boolean; selected: boolean; cursor: boolean; avatar: boolean; toMe: boolean; cats: Category[]; marks?: Marks; /** The folder it's in, when that isn't clear from the list. */ place?: string; /** For a conversation. */ open?: boolean }) {
+const Row = memo(function Row({ m, index, nth, of, level, y, h, wide, selected, cursor, avatar, toMe, cats, marks: k, place, open }: { m: MessageRow; index: number; /** Its place among those at its level, and how many those are. */ nth: number; of: number; /** Among conversations: 2 for one of those, 3 for a message below it. */ level?: number; y: number; h: number; wide: boolean; selected: boolean; cursor: boolean; avatar: boolean; toMe: boolean; cats: Category[]; marks?: Marks; /** The folder it's in, when that isn't clear from the list. */ place?: string; /** For a conversation. */ open?: boolean }) {
   // One row for a whole conversation tells about all of it, and otherwise about its newest message.
   const c = m.conversation, t = act.only(m), sender = toMe && !m.within?.elsewhere ? m.to || '(No recipient)' : senderOf(m), who = c?.people.join('; ') || sender, goes = m.sendAt && m.sendAt > Date.now() ? `Goes ${whenText(m.sendAt)}` : '';
   const all = c ? c.ids.length + c.others : 0, unread = c ? c.unread : m.isRead ? 0 : 1, flagged = c ? c.flagged.length > 0 : m.flag === 1, done = !flagged && (c ? c.done.length > 0 : m.flag === 2), important = c ? c.important > 0 : m.importance === 2, attached = c ? c.attachments > 0 : m.hasAttachments, categories = c ? Object.keys(c.categories) : m.categories;
@@ -66,7 +66,7 @@ const Row = memo(function Row({ m, index, total, y, h, wide, selected, cursor, a
   const where = place && <span className="mw-in" title={pathOf(m.folderId)}>{place}</span>;
   const size = c && <span className="mw-size mw-num" title={c.others ? `${plural(all, 'message')}, ${count(c.others)} of them in other folders` : plural(all, 'message')}>{count(all)}</span>, news = c && unread > 0 && <span className="mw-news mw-num" title={`${count(unread)} unread`}>({count(unread)})</span>;
   const dues = due && <span className={late ? 'mw-due mw-late' : 'mw-due'} title={late ? `Overdue since ${due}` : `Due: ${due}`}>{due}</span>;
-  return <div id={domId(m)} data-index={index} role="option" aria-selected={selected} aria-posinset={index + 1} aria-setsize={total} aria-label={label} aria-expanded={c ? open : undefined}
+  return <div id={domId(m)} data-index={index} role={level ? 'treeitem' : 'option'} aria-level={level} aria-selected={selected} aria-posinset={nth + 1} aria-setsize={of} aria-label={label} aria-expanded={c ? open : undefined}
     className={`mw-row${wide ? ' mw-wide' : ''}${m.within ? ' mw-within' : ''}${unread ? ' mw-unread' : ''}${selected ? ' mw-sel' : ''}${cursor ? ' mw-cursor' : ''}`} style={{ top: y, height: h }} draggable>
     {c && <span className="mw-twist" title={open ? 'Close this conversation' : 'Show all messages in this conversation'}><Icon name="chevron_right" size={12} /></span>}
     {wide ? <>
@@ -140,6 +140,12 @@ export function MessageList() {
   const folder = folders.find(f => f.id === query.folder), role = folder?.role, toMe = role === 'sent' || role === 'drafts' || role === 'outbox';
   const found = l.q.search ? l.layout?.found : undefined, words = found?.words.length ? JSON.stringify(found.words) : '';
   const marks = useMemo(() => words ? marksFor(JSON.parse(words) as SearchWord[], toMe) : undefined, [words, toMe]);
+  // With conversations the list is a tree, as only that has levels and things that open: a date, the conversations under it, and their messages.
+  const tree = !!l.q.conversations, rank = (m: MessageRow, i: number) => {
+    if (!tree) return { nth: i, of: l.total };
+    const b = l.geo.blocks[l.geo.groupOf(i)]!; if (m.within) return { nth: i - b.start, of: b.count, level: 3 };
+    return { nth: i - (l.layout!.opened ?? []).reduce((n, o) => o.row < i ? n + o.lines : n, 0), of: l.layout!.conversations ?? l.total, level: 2 };
+  };
   const placeOf = (m: MessageRow) => m.within?.elsewhere || l.q.search && ((l.q.scope ?? 'folder') !== 'folder' || (l.q.folder !== 'inboxes' && m.folderId !== l.q.folder)) ? folders.find(f => f.id === m.folderId)?.name : undefined;
   const spots = l.geo.spots(l.top - 240, l.top + l.viewH + 240), shift = at.current.shift;
   useArrive(box, `${query.folder} ${query.filter} ${query.sort} ${query.desc}`, el => [el.firstElementChild!]);
@@ -193,14 +199,14 @@ export function MessageList() {
     {wide && <div className={`mw-cols${l.q.conversations ? ' mw-grouped' : ''}`} aria-hidden={!l.total}><span className="mw-c-marks" />{col('from', 'mw-c-from')}{col('subject', 'mw-c-subject')}{col('date', 'mw-c-date', 'Received')}{col('size', 'mw-c-size')}<span className="mw-c-flag"><Icon name="flag" size={12} /></span></div>}
     {found && l.total > 0 && (found.notes.length > 0 || found.aside > 0) && <div className="mw-list-note">{found.notes.map(n => <p key={n}><Icon name="info" size={14} /><span>{n}</span></p>)}
       {found.aside > 0 && <p><span>{plural(found.aside, 'more result')} in Junk Email and Deleted Items.</span> <button type="button" className="mw-link" onClick={() => setQuery({ everywhere: true })}>Show</button></p>}</div>}
-    <div className={`mw-list-scroll${l.q.conversations ? ' mw-grouped' : ''}`} ref={box} data-pane="list" role="listbox" aria-multiselectable tabIndex={0} aria-label={query.search ? 'Search results' : `Messages in ${folder?.name ?? 'All Inboxes'}`} aria-activedescendant={curRow ? domId(curRow) : cur && 'head' in cur ? `g-${cur.head}` : undefined} aria-busy={!l.layout}
+    <div className={`mw-list-scroll${l.q.conversations ? ' mw-grouped' : ''}`} ref={box} data-pane="list" role={tree ? 'tree' : 'listbox'} aria-multiselectable tabIndex={0} aria-label={query.search ? 'Search results' : `Messages in ${folder?.name ?? 'All Inboxes'}`} aria-activedescendant={curRow ? domId(curRow) : cur && 'head' in cur ? `g-${cur.head}` : undefined} aria-busy={!l.layout}
       onKeyDown={e => { if (e.key === 'Escape' && query.search) { e.preventDefault(); e.stopPropagation(); leaveSearch(); } else if (listKey(e)) e.stopPropagation(); }} onPointerDown={down} onClick={click} onDoubleClick={e => { const m = l.row(hit(e)); if (m && !arrow(e)) act.openInWindow(m); }} onContextMenu={menu} onDragStart={drag}>
       <div className="mw-list-inner" style={{ height: map.height }}>
         {spots.map(s => {
-          if (s.kind === 'head') { const b = l.geo.blocks[s.group]!; return <div key={`g${b.key}`} id={`g-${s.group}`} role="option" aria-selected={!!cur && 'head' in cur && cur.head === s.group} aria-expanded={b.open} aria-label={`${b.label}, ${count(b.shown)}`} className={`mw-group${cur && 'head' in cur && cur.head === s.group ? ' mw-cursor' : ''}`} style={{ top: s.y + shift, height: headH }} onClick={() => l.toggleGroup(s.group)}>
+          if (s.kind === 'head') { const b = l.geo.blocks[s.group]!; return <div key={`g${b.key}`} id={`g-${s.group}`} role={tree ? 'treeitem' : 'option'} aria-level={tree ? 1 : undefined} aria-selected={!!cur && 'head' in cur && cur.head === s.group} aria-expanded={b.open} aria-label={`${b.label}, ${count(b.shown)}`} className={`mw-group${cur && 'head' in cur && cur.head === s.group ? ' mw-cursor' : ''}`} style={{ top: s.y + shift, height: headH }} onClick={() => l.toggleGroup(s.group)}>
             <Icon name="chevron_right" size={12} /><span>{b.label}</span>{!b.open && <span className="mw-num"> ({count(b.shown)})</span>}</div>; }
           const m = l.row(s.index), y = s.y + shift;
-          return m ? <Row key={domId(m)} m={m} index={s.index} total={l.total} y={y} h={l.geo.heightOf(s.index)} wide={wide} open={m.conversation && l.isOpen(m.conversation.id)} selected={chosen(m) || !!m.conversation && !m.conversation.open && m.conversation.ids.some(i => picked.has(i))} cursor={m === curRow} avatar={density === 'roomy' && !wide} toMe={toMe} cats={cats} marks={marks} place={placeOf(m)} />
+          return m ? <Row key={domId(m)} m={m} index={s.index} {...rank(m, s.index)} y={y} h={l.geo.heightOf(s.index)} wide={wide} open={m.conversation && l.isOpen(m.conversation.id)} selected={chosen(m) || !!m.conversation && !m.conversation.open && m.conversation.ids.some(i => picked.has(i))} cursor={m === curRow} avatar={density === 'roomy' && !wide} toMe={toMe} cats={cats} marks={marks} place={placeOf(m)} />
             : <div key={`s${s.index}`} className="mw-row mw-skeleton" style={{ top: y, height: l.geo.heightOf(s.index) }} aria-hidden="true"><i /><i /><i /></div>;
         })}
         {!l.layout && Array.from({ length: Math.ceil(l.viewH / rowH) }, (_, i) => <div key={i} className="mw-row mw-skeleton" style={{ top: headH + i * rowH, height: rowH }} aria-hidden="true"><i /><i /><i /></div>)}
