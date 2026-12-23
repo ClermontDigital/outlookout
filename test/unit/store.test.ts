@@ -108,15 +108,15 @@ test('a damaged index is replaced by the last good backup, then topped up from s
 });
 
 test('with the index and every backup gone, mail and accounts come back from the content files', async t => {
-  const dir = temp(t); let s = new MailStore(dir); const a = graph(s), local = s.localId(), folder = s.createFolder(local, null, 'Old projects');
+  const dir = temp(t); let s = new MailStore(dir); const a = graph(s), local = s.localId(), top = s.createFolder(local, null, 'old.pst'), folder = s.createFolder(local, top.id, 'Inbox');
   for (let n = 0; n < 40; n++) { const id = s.insert(local, folder.id, { ...mail(n), remoteId: null }); s.saveBodies([{ id, raw: raw(n) }]); }
   s.setSettings({ theme: 'clermont-digital' }); s.close();
   for (const f of ['mail.db', 'search.db']) rmSync(path.join(dir, f)); rmSync(path.join(dir, 'backup'), { recursive: true });
   s = new MailStore(dir); await s.reconcile(summarize);
   assert.deepEqual(s.accounts().map(x => x.email).sort(), ['', 'me@example.com']);
   assert.equal(s.settings().theme, 'clermont-digital');
-  const back = s.folders(local).find(f => f.name === 'Old projects')!;
-  assert.equal(back.total, 40); assert.ok(a);
+  const back = s.folders(local).find(f => f.name === 'Inbox' && f.parentId !== null)!;
+  assert.equal(back.total, 40); assert.deepEqual(s.folderPath(back.id), ['old.pst', 'Inbox']); assert.ok(a);
   s.close();
 });
 

@@ -13,7 +13,7 @@ const only = process.argv.find(a => a.startsWith('--only='))?.slice(7);
 
 const node = {
   bundle: true, platform: 'node', target: 'node24', format: 'cjs', external: ['electron'],
-  sourcemap: dev ? 'inline' : false, minify: !dev, legalComments: 'none', logLevel: 'warning',
+  sourcemap: dev ? 'inline' : false, minify: !dev, legalComments: 'none', logLevel: 'warning', logOverride: { 'empty-import-meta': 'silent' },
   define: {
     'process.env.LOOKOUT_MS_CLIENT_ID': JSON.stringify(process.env.LOOKOUT_MS_CLIENT_ID ?? ''),
     'process.env.LOOKOUT_GOOGLE_CLIENT_ID': JSON.stringify(process.env.LOOKOUT_GOOGLE_CLIENT_ID ?? ''),

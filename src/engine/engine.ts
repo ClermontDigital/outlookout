@@ -104,6 +104,15 @@ export function createEngine(o: EngineOptions) {
     every(30_000, () => { for (const event of pim.dueReminders(Date.now())) o.emit({ type: 'reminder', event }); }, 5000);
     store.finishRemovals();
     if (!o.demo) manager.start();
+    // Sample mailboxes have no server, so sending just files the message.
+    else every(1000, () => {
+      for (const x of store.db.all<Row>('SELECT message_id id, account_id a, envelope FROM outbox WHERE send_after<=?', Date.now())) {
+        const sent = store.role(x.a, 'sent').id, from = store.message(x.id)!.folderId, e = JSON.parse(x.envelope);
+        store.db.tx(() => { store.db.run('DELETE FROM outbox WHERE message_id=?', x.id); store.db.run('UPDATE messages SET folder_id=?, received=? WHERE id=?', sent, Date.now(), x.id); });
+        if (e.sourceId && e.mode !== 'new') store.setAnswered(e.sourceId, e.mode === 'forward' ? 'forwarded' : 'answered');
+        store.onChange({ messages: [from, sent], folders: true });
+      }
+    });
   }
 
   async function status(): Promise<HealthStatus> {

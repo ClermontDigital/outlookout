@@ -5,7 +5,7 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { Db, isDamage } from './db.ts';
 
 /** Where a message came from. Stored beside its content, so the index can be rebuilt from these files alone. */
-export interface Origin { account: string; folder: string; role: string | null; remoteId: string | null; uid?: number | null; received: number; isRead: boolean; flag: number; kind?: 'message' | 'file' }
+export interface Origin { account: string; folder: string; /** Folder names from the top down, for folders that exist only on this computer. */ path?: string[]; role: string | null; remoteId: string | null; uid?: number | null; received: number; isRead: boolean; flag: number; kind?: 'message' | 'file' }
 export interface Stored { hash: string; shard: number }
 export class ContentDamaged extends Error { shard: number; hash: string; constructor(shard: number, hash: string) { super(`Stored content ${hash.slice(0, 12)} in file ${shard} is damaged`); this.shard = shard; this.hash = hash; } }
 
@@ -53,11 +53,11 @@ export class ContentStore {
   }
 
   /** On disk when this returns. Callers record the reference afterwards, so an index entry never points at nothing. */
-  put(items: { raw: Uint8Array; origin: Origin }[]): Stored[] {
+  put(items: { raw: Uint8Array; origin: Origin; /** raw, already gzipped elsewhere */ gz?: Uint8Array }[]): Stored[] {
     const n = this.writable(), db = this.shard(n), now = Date.now();
-    return db.tx(() => items.map(({ raw, origin }) => {
+    return db.tx(() => items.map(({ raw, origin, gz }) => {
       const hash = sha256(raw);
-      db.run('INSERT INTO blobs(hash, size, data, origin, stored) VALUES(?,?,?,?,?) ON CONFLICT(hash) DO UPDATE SET origin=excluded.origin, stored=excluded.stored', hash, raw.length, gzipSync(raw, { level: 5 }), JSON.stringify(origin), now);
+      db.run('INSERT INTO blobs(hash, size, data, origin, stored) VALUES(?,?,?,?,?) ON CONFLICT(hash) DO UPDATE SET origin=excluded.origin, stored=excluded.stored', hash, raw.length, gz ?? gzipSync(raw, { level: 5 }), JSON.stringify(origin), now);
       return { hash, shard: n };
     }));
   }

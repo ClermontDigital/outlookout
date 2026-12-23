@@ -89,11 +89,18 @@ export interface Outgoing {
 export const newMessageId = (from: string) => `<${randomUUID()}@${/@([\w.-]+)$/.exec(from)?.[1] ?? 'lookout.invalid'}>`;
 /** Bcc stays in the stored copy so the sender can see it; SMTP strips it from what recipients get. */
 export async function buildMail(o: Outgoing): Promise<Buffer> {
-  const html = `<html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8"></head><body>${o.html}</body></html>`;
+  // Many mail apps refuse pictures embedded as data: links, so send those as proper inline attachments.
+  const pictures: Outgoing['files'] = [];
+  const body = o.html.replace(/(<img\b[^>]*?\ssrc\s*=\s*)(["'])data:(image\/[\w.+-]+);base64,([^"']+)\2/gi, (_a, pre: string, q: string, mime: string, data: string) => {
+    const cid = `${randomUUID()}@lookout`;
+    pictures.push({ name: `image${pictures.length + 1}.${mime.slice(6).replace('jpeg', 'jpg').replace(/\W.*/, '')}`, mime, cid, data: Buffer.from(data, 'base64') });
+    return `${pre}${q}cid:${cid}${q}`;
+  });
+  const html = `<html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8"></head><body>${body}</body></html>`;
   const mail = new MailComposer({
     from: o.from, to: o.to, cc: o.cc, bcc: o.bcc, subject: o.subject, html, text: htmlToText(o.html), date: new Date(o.date ?? Date.now()), messageId: o.messageId,
-    inReplyTo: o.inReplyTo ?? undefined, references: o.references, attachDataUrls: true,
-    attachments: o.files.map(f => ({ filename: f.name, contentType: f.mime, content: f.data, cid: f.cid ?? undefined, contentDisposition: f.cid ? 'inline' as const : 'attachment' as const })),
+    inReplyTo: o.inReplyTo ?? undefined, references: o.references,
+    attachments: [...o.files, ...pictures].map(f => ({ filename: f.name, contentType: f.mime, content: f.data, cid: f.cid ?? undefined, contentDisposition: f.cid ? 'inline' as const : 'attachment' as const })),
     headers: { ...o.headers, ...(o.importance === 2 ? { Importance: 'high', 'X-Priority': '1' } : o.importance === 0 ? { Importance: 'low', 'X-Priority': '5' } : {}), ...(o.readReceipt ? { 'Disposition-Notification-To': o.from.address } : {}) }, disableFileAccess: true, disableUrlAccess: true,
   }).compile();
   mail.keepBcc = true;

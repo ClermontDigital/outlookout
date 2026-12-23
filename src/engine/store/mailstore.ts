@@ -397,7 +397,17 @@ export class MailStore {
   wanted(accountId: string, limit = 25): MessageRec[] {
     return this.db.all(`SELECT ${REC} FROM messages m WHERE m.account_id=? AND m.body_state=0 AND m.remote_id IS NOT NULL AND m.body_retry<? ORDER BY m.received DESC LIMIT ?`, accountId, Date.now(), limit).map(toRec);
   }
-  private origin(m: Row): Origin { const f = this.db.get<Row>('SELECT name, role, remote_id FROM folders WHERE id=?', m.folder_id)!; return { account: m.account_id, folder: f.remote_id ?? f.name, role: f.role, remoteId: m.remote_id, uid: m.uid, received: m.received, isRead: !!m.is_read, flag: m.flag }; }
+  /** Folder names from the top down. */
+  folderPath(id: number): string[] {
+    return this.db.all<{ name: string }>('WITH RECURSIVE up(id, parent_id, name, n) AS (SELECT id, parent_id, name, 0 FROM folders WHERE id=? UNION ALL SELECT f.id, f.parent_id, f.name, n+1 FROM folders f JOIN up ON f.id=up.parent_id WHERE n<50) SELECT name FROM up ORDER BY n DESC', id).map(f => f.name);
+  }
+  private folderAt(accountId: string, names: string[]): number {
+    let parent: number | null = null;
+    for (const name of names) parent = this.db.get<{ id: number }>('SELECT id FROM folders WHERE account_id=? AND parent_id IS ? AND name=?', accountId, parent, name)?.id
+      ?? Number(this.db.run('INSERT INTO folders(account_id,parent_id,name,position,complete) VALUES(?,?,?,100,1)', accountId, parent, name).lastInsertRowid);
+    return parent!;
+  }
+  private origin(m: Row): Origin { const f = this.db.get<Row>('SELECT name, role, remote_id FROM folders WHERE id=?', m.folder_id)!; return { account: m.account_id, folder: f.remote_id ?? f.name, path: f.remote_id ? undefined : this.folderPath(m.folder_id), role: f.role, remoteId: m.remote_id, uid: m.uid, received: m.received, isRead: !!m.is_read, flag: m.flag }; }
   /** Content first, then the reference to it. A crash between the two leaves an unused copy, never a broken message. */
   saveBodies(items: { id: number; raw: Uint8Array }[]) {
     const rows = items.map(i => ({ ...i, m: this.db.get<Row>('SELECT * FROM messages WHERE id=?', i.id) })).filter(i => i.m) as { id: number; raw: Uint8Array; m: Row }[];
@@ -471,7 +481,7 @@ export class MailStore {
           const o = b.origin, have = o.remoteId && this.db.get<{ id: number }>('SELECT id FROM messages WHERE account_id=? AND remote_id=?', o.account, o.remoteId);
           if (have) { this.db.run('UPDATE messages SET content_hash=?, content_shard=?, body_state=1 WHERE id=? AND content_hash IS NULL', b.hash, n, have.id); continue; }
           const local = this.db.get<{ kind: string }>('SELECT kind FROM accounts WHERE id=?', o.account)!.kind === 'local';
-          let folder = this.db.get<{ id: number }>('SELECT id FROM folders WHERE account_id=? AND (remote_id=? OR (role IS NOT NULL AND role=?) OR (remote_id IS NULL AND name=?)) LIMIT 1', o.account, o.folder, o.role, o.folder)?.id;
+          let folder = local && o.path?.length ? this.folderAt(o.account, o.path) : this.db.get<{ id: number }>('SELECT id FROM folders WHERE account_id=? AND (remote_id=? OR (role IS NOT NULL AND role=?) OR (remote_id IS NULL AND name=?)) LIMIT 1', o.account, o.folder, o.role, o.folder)?.id;
           folder ??= Number(this.db.run('INSERT INTO folders(account_id,name,remote_id,position,complete) VALUES(?,?,?,100,?)', o.account, o.folder.split(/[/.]/).at(-1)!, local ? null : o.folder, Number(local)).lastInsertRowid);
           // IMAP numbers include the folder's old local id, so only trust ones from providers with lasting ids.
           this.insert(o.account, folder, { ...p, remoteId: local || /^\d+:\d+$/.test(o.remoteId ?? '') ? null : o.remoteId, received: o.received, isRead: o.isRead, flag: o.flag as T.FlagState, content: ref });

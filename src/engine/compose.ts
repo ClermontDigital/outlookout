@@ -64,8 +64,8 @@ export class Composer {
     if (!d) {
       // Written on another device, or closed earlier: open it from the message itself.
       const { p } = await this.source(id);
-      const saved = JSON.parse(p.header('x-lookout-draft') ?? '{}') as { mode?: ComposeMode; sourceId?: number };
-      d = { mode: saved.mode ?? 'new', sourceId: saved.sourceId ?? null, to: p.to, cc: p.cc, bcc: p.bcc, subject: p.subject, html: innerHtml(p).body, importance: p.importance, readReceipt: Boolean(p.header('disposition-notification-to')), savedAt: m.received };
+      const [mode, source] = (p.header('x-lookout-draft') ?? '').split(' ');
+      d = { mode: (['reply', 'replyAll', 'forward'] as const).find(x => x === mode) ?? 'new', sourceId: Number(source) || null, to: p.to, cc: p.cc, bcc: p.bcc, subject: p.subject, html: innerHtml(p).body, importance: p.importance, readReceipt: Boolean(p.header('disposition-notification-to')), savedAt: m.received };
       const refs = p.parts.length ? store.content.put(p.parts.map(f => ({ raw: f.data, origin: { account: m.accountId, folder: '', role: null, remoteId: null, received: Date.now(), isRead: true, flag: 0, kind: 'file' as const } }))) : [];
       store.db.tx(() => {
         store.db.run('INSERT INTO drafts VALUES(?,?)', id, JSON.stringify(d));
@@ -117,7 +117,7 @@ export class Composer {
     const files = store.db.all<Row>('SELECT * FROM draft_files WHERE message_id=? ORDER BY id', id).map(f => ({ name: f.name, mime: f.mime, cid: f.cid, data: store.content.get({ hash: f.content_hash, shard: f.content_shard }) }));
     let thread: { inReplyTo: string; references: string[] } | null = null;
     if (d.sourceId && d.mode !== 'new') try { const { p } = await this.source(d.sourceId); if (p.messageId) thread = { inReplyTo: p.messageId, references: [...p.references, p.messageId].slice(-30) }; } catch { /* the original is gone; the reply still goes */ }
-    return buildMail({ ...d, from: { name: account.name, address: account.email }, files, messageId: newMessageId(account.email), ...(thread ?? {}), headers: final ? {} : { 'X-Lookout-Draft': JSON.stringify({ mode: d.mode, sourceId: d.sourceId }) } });
+    return buildMail({ ...d, from: { name: account.name, address: account.email }, files, messageId: newMessageId(account.email), ...(thread ?? {}), headers: final ? {} : { 'X-Lookout-Draft': `${d.mode} ${d.sourceId ?? 0}` } });
   }
   /** Replace the working copy with the finished message, in one step. */
   private settle(id: number, raw: Buffer, messageId: string | null, more: () => void) {
