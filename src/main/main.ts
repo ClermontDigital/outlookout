@@ -1,0 +1,316 @@
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, Notification, powerMonitor, protocol, session, shell, type WebContents } from 'electron';
+import { execFile } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { APP_ID, APP_NAME } from '../shared/brand.ts';
+import type { EngineApi, Handlers, HostApi, Method } from '../shared/api.ts';
+import type { LookoutEvent } from '../shared/types.ts';
+import { EngineHost } from './engine-host.ts';
+
+const mac = process.platform === 'darwin', win = process.platform === 'win32';
+const demo = process.argv.includes('--demo');
+const arg = (name: string) => process.argv.find(a => a.startsWith(`--${name}=`))?.slice(name.length + 3);
+
+app.setName(APP_NAME);
+if (win) app.setAppUserModelId(APP_ID);
+// Mail stays on this computer's own disk. The Windows default (Roaming) can be a network share or a synced
+// folder, which is one of the ways Outlook data files get damaged.
+const base = arg('data') ?? path.join(win ? process.env.LOCALAPPDATA ?? app.getPath('appData') : app.getPath('appData'), demo ? `${APP_NAME} Demo` : APP_NAME);
+mkdirSync(base, { recursive: true });
+app.setPath('userData', path.join(base, 'Window'));
+const dataDir = path.join(base, 'Mail');
+
+protocol.registerSchemesAsPrivileged([{ scheme: 'lookout', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
+
+const engine = new EngineHost(dataDir, demo ? ['--demo'] : []);
+const APP_ORIGIN = 'lookout://app';
+const windows = new Map<string, BrowserWindow>();
+let main: BrowserWindow | null = null;
+let titleColors = { bg: '#0F6CBD', fg: '#FFFFFF' };
+let quitting = false;
+
+// ---- one copy at a time: two processes must never share a mail store ---------------------------
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on('second-instance', (_e, argv) => { focusMain(); const m = argv.find(a => a.startsWith('mailto:')); if (m) void openMailto(m); });
+  app.on('open-url', (e, url) => { e.preventDefault(); void app.whenReady().then(() => openMailto(url)); });
+  void app.whenReady().then(start);
+}
+
+async function openMailto(url: string) { if (/^mailto:/i.test(url)) await host['host.compose']({ mode: 'new', mailto: url }); }
+function focusMain() { if (!main) createMain(); else { if (main.isMinimized()) main.restore(); main.show(); main.focus(); } }
+
+// ---- content served to windows ----------------------------------------------------------------
+const APP_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-src lookout://mail; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const mailCsp = (remote: boolean) => `default-src 'none'; style-src 'unsafe-inline'; img-src data: lookout://mail${remote ? ' https: http:' : ''}; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors lookout://app; sandbox allow-popups allow-popups-to-escape-sandbox`;
+const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.woff': 'font/woff', '.map': 'application/json' };
+
+async function serve(request: Request): Promise<Response> {
+  const url = new URL(request.url);
+  if (url.host === 'app') {
+    const root = path.join(__dirname, '../renderer');
+    const file = path.normalize(path.join(root, decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname)));
+    if (!file.startsWith(root + path.sep)) return new Response('', { status: 403 });
+    try {
+      return new Response(new Uint8Array(await readFile(file)), { headers: { 'content-type': TYPES[path.extname(file)] ?? 'application/octet-stream', 'content-security-policy': APP_CSP, 'x-content-type-options': 'nosniff', 'cache-control': 'no-cache' } });
+    } catch { return new Response('', { status: 404 }); }
+  }
+  if (url.host === 'mail') {
+    // lookout://mail/<id>?images=1 is the message body; lookout://mail/<id>/<cid> is a picture inside it.
+    const [, id, cid] = url.pathname.split('/');
+    const messageId = Number(id);
+    if (!Number.isSafeInteger(messageId)) return new Response('', { status: 400 });
+    if (cid) {
+      const part = await engine.call('body.part', [messageId, decodeURIComponent(cid)]) as { mime: string; data: Uint8Array } | null;
+      if (!part || !/^image\//i.test(part.mime)) return new Response('', { status: 404 });
+      return new Response(new Uint8Array(part.data), { headers: { 'content-type': part.mime, 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox", 'x-content-type-options': 'nosniff' } });
+    }
+    const remote = url.searchParams.get('images') === '1';
+    const html = await engine.call('body.html', [messageId, remote]).catch((e: Error) => `<p>${e.message.replace(/[<&]/g, '')}</p>`) as string;
+    return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': mailCsp(remote), 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' } });
+  }
+  return new Response('', { status: 404 });
+}
+
+// ---- windows ------------------------------------------------------------------------------------
+const boundsFile = path.join(base, 'window.json');
+function savedBounds(): { width: number; height: number; x?: number; y?: number; maximized?: boolean } {
+  try { return JSON.parse(readFileSync(boundsFile, 'utf8')); } catch { return { width: 1440, height: 900 }; }
+}
+
+function createWindow(view: string, params: Record<string, string>, opts: Electron.BrowserWindowConstructorOptions): BrowserWindow {
+  const w = new BrowserWindow({
+    show: false, backgroundColor: '#F0F0F0', title: APP_NAME,
+    icon: mac ? undefined : path.join(__dirname, 'icon.png'),
+    titleBarStyle: mac ? 'hiddenInset' : 'hidden',
+    ...(mac ? { trafficLightPosition: { x: 14, y: 14 } } : { titleBarOverlay: { color: titleColors.bg, symbolColor: titleColors.fg, height: 40 } }),
+    ...opts,
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false, spellcheck: true },
+  });
+  const q = new URLSearchParams({ view, ...params });
+  void w.loadURL(`${APP_ORIGIN}/index.html?${q}`);
+  w.once('ready-to-show', () => { if (arg('hidden') === undefined) w.show(); });
+  return w;
+}
+
+function createMain() {
+  const b = savedBounds();
+  main = createWindow('main', {}, { width: b.width, height: b.height, x: b.x, y: b.y, minWidth: 820, minHeight: 520 });
+  if (b.maximized) main.maximize();
+  const w = main;
+  w.on('close', () => { try { writeFileSync(boundsFile, JSON.stringify({ ...w.getNormalBounds(), maximized: w.isMaximized() })); } catch { /* cosmetic only */ } });
+  w.on('closed', () => { main = null; });
+}
+
+/** Lock every page down: nothing navigates away, nothing opens inside the app, no permissions. */
+function harden(contents: WebContents) {
+  contents.on('will-attach-webview', e => e.preventDefault());
+  contents.on('will-frame-navigate', e => {
+    // Message bodies may load their own first page and nothing else.
+    if (e.url.startsWith(`${APP_ORIGIN}/index.html?`) || (!e.isMainFrame && e.url.startsWith('lookout://mail/'))) return;
+    e.preventDefault();
+  });
+  contents.setWindowOpenHandler(({ url }) => { void openLink(url); return { action: 'deny' }; });
+  contents.on('update-target-url', (_e, url) => { contents.send('event', { type: 'link-hover', url: url.startsWith('lookout://') ? '' : url } satisfies LookoutEvent); });
+  contents.on('context-menu', (_e, p) => {
+    const items: Electron.MenuItemConstructorOptions[] = [];
+    for (const s of p.dictionarySuggestions) items.push({ label: s, click: () => contents.replaceMisspelling(s) });
+    if (items.length) items.push({ type: 'separator' });
+    if (p.isEditable) items.push({ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'pasteAndMatchStyle', label: 'Paste as plain text' }, { type: 'separator' }, { role: 'selectAll' });
+    else if (p.selectionText) items.push({ role: 'copy' });
+    if (/^(https?|mailto):/i.test(p.linkURL)) items.push({ label: 'Open link', click: () => void openLink(p.linkURL) }, { label: 'Copy link', click: () => { void import('electron').then(({ clipboard }) => clipboard.writeText(p.linkURL)); } });
+    if (items.length) Menu.buildFromTemplate(items).popup();
+  });
+}
+
+async function openLink(raw: string) {
+  let url: URL;
+  try { url = new URL(raw); } catch { return; }
+  if (url.protocol === 'mailto:') return openMailto(url.href);
+  if (url.protocol === 'https:' || url.protocol === 'http:') await shell.openExternal(url.href);
+}
+
+// ---- things only the main process may do ------------------------------------------------------
+const UNSAFE = /\.(ade|adp|apk|appx|appxbundle|bat|cab|chm|cmd|com|cpl|diagcab|dll|dmg|ex|ex_|exe|hta|img|ins|iso|isp|jar|jnlp|js|jse|lib|lnk|mde|msc|msi|msix|msixbundle|msp|mst|nsh|pif|pkg|ps1|ps1xml|psc1|scr|sct|settingcontent-ms|shb|sys|url|vb|vbe|vbs|vhd|vhdx|vxd|wsc|wsf|wsh|xll|command|scpt|workflow|terminal)$/i;
+const safeName = (n: string) => (path.basename(n.replace(/[\\/:*?"<>|\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g, '_')).replace(/^\.+|[. ]+$/g, '') || 'attachment').slice(-180);
+const tempDir = path.join(os.tmpdir(), `lookout-${process.pid}`);
+const MIME: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.pdf': 'application/pdf', '.txt': 'text/plain', '.csv': 'text/csv', '.html': 'text/html', '.zip': 'application/zip', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
+
+/** Mark a file as coming from the internet, so Windows and macOS apply their own protections to it. */
+async function markFromInternet(file: string) {
+  if (win) await writeFile(`${file}:Zone.Identifier`, '[ZoneTransfer]\r\nZoneId=3\r\n').catch(() => {});
+  else if (mac) await new Promise<void>(r => execFile('xattr', ['-w', 'com.apple.quarantine', `0081;${Math.floor(Date.now() / 1000).toString(16)};${APP_NAME};`, file], () => r()));
+}
+async function writeUnique(dir: string, name: string, data: Uint8Array) {
+  const ext = path.extname(name), stem = name.slice(0, name.length - ext.length);
+  let file = path.join(dir, name);
+  for (let i = 1; existsSync(file); i++) file = path.join(dir, `${stem} (${i})${ext}`);
+  await writeFile(file, data, { flag: 'wx' });
+  await markFromInternet(file);
+  return file;
+}
+type Part = Awaited<ReturnType<EngineApi['attachments.read']>>;
+const sender = (): BrowserWindow | undefined => BrowserWindow.getFocusedWindow() ?? main ?? undefined;
+const ask = <T>(fn: (w: BrowserWindow | undefined) => Promise<T>) => fn(sender());
+
+const host: Handlers<HostApi> = {
+  'host.info': () => ({ platform: process.platform as 'darwin' | 'win32' | 'linux', version: app.getVersion(), dataDir, demo }),
+  'host.openCompose': id => {
+    const key = `compose:${id}`, open = windows.get(key);
+    if (open) { open.focus(); return; }
+    const w = createWindow('compose', { id: String(id) }, { width: 960, height: 760, minWidth: 620, minHeight: 420 });
+    windows.set(key, w);
+    w.on('closed', () => { windows.delete(key); void engine.call('compose.close', [id]).catch(() => {}); });
+  },
+  'host.openMessage': id => {
+    const key = `message:${id}`, open = windows.get(key);
+    if (open) { open.focus(); return; }
+    const w = createWindow('message', { id: String(id) }, { width: 900, height: 740, minWidth: 520, minHeight: 360 });
+    windows.set(key, w);
+    w.on('closed', () => windows.delete(key));
+  },
+  'host.compose': async input => { const d = await engine.call('compose.create', [input]) as { id: number }; await host['host.openCompose'](d.id); },
+  'host.closeWindow': () => { sender()?.close(); },
+  'host.openLink': url => openLink(url),
+  'host.openAttachment': async (messageId, index) => {
+    const a = await engine.call('attachments.read', [messageId, index]) as Part;
+    const name = safeName(a.name);
+    if (UNSAFE.test(name)) throw new Error(`${name} can run programs on this computer, so ${APP_NAME} won't open it directly. Save it first if you're sure it's safe.`);
+    await mkdir(tempDir, { recursive: true });
+    const problem = await shell.openPath(await writeUnique(tempDir, name, a.data));
+    if (problem) throw new Error(problem);
+  },
+  'host.saveAttachment': async (messageId, index) => {
+    if (index === null) {
+      const r = await ask(w => w ? dialog.showOpenDialog(w, { properties: ['openDirectory', 'createDirectory'], buttonLabel: 'Save here' }) : dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] }));
+      if (r.canceled || !r.filePaths[0]) return null;
+      const m = await engine.call('messages.get', [messageId]) as Awaited<ReturnType<EngineApi['messages.get']>>;
+      for (const a of m?.attachments ?? []) if (!a.inline) { const f = await engine.call('attachments.read', [messageId, a.index]) as Part; await writeUnique(r.filePaths[0], safeName(f.name), f.data); }
+      return r.filePaths[0];
+    }
+    const a = await engine.call('attachments.read', [messageId, index]) as Part;
+    const opts = { defaultPath: path.join(app.getPath('downloads'), safeName(a.name)) };
+    const r = await ask(w => w ? dialog.showSaveDialog(w, opts) : dialog.showSaveDialog(opts));
+    if (r.canceled || !r.filePath) return null;
+    await writeFile(r.filePath, a.data);
+    await markFromInternet(r.filePath);
+    return r.filePath;
+  },
+  'host.pickFiles': async kind => {
+    const filters: Record<string, Electron.FileFilter[]> = {
+      image: [{ name: 'Pictures', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp'] }], pst: [{ name: 'Outlook data files', extensions: ['pst', 'ost'] }],
+      mbox: [{ name: 'Mailbox files', extensions: ['mbox', 'mbx', '*'] }], eml: [{ name: 'Email messages', extensions: ['eml'] }], theme: [{ name: 'Themes', extensions: ['json'] }],
+    };
+    const opts: Electron.OpenDialogOptions = { properties: ['openFile', 'multiSelections'], filters: filters[kind] };
+    const r = await ask(w => w ? dialog.showOpenDialog(w, opts) : dialog.showOpenDialog(opts));
+    if (r.canceled) return [];
+    const withData = kind === 'attach' || kind === 'image' || kind === 'theme';
+    return Promise.all(r.filePaths.map(async p => ({ path: p, name: path.basename(p), mime: MIME[path.extname(p).toLowerCase()] ?? 'application/octet-stream', data: withData ? new Uint8Array(await readFile(p)) : undefined })));
+  },
+  'host.pickSave': async (suggested, kind) => {
+    if (kind === 'folder') { const r = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'], buttonLabel: 'Save here' }); return r.filePaths[0] ?? null; }
+    const r = await dialog.showSaveDialog({ defaultPath: path.join(app.getPath('downloads'), safeName(suggested)) });
+    return r.filePath || null;
+  },
+  'host.saveText': async (suggested, text) => {
+    const r = await dialog.showSaveDialog({ defaultPath: path.join(app.getPath('downloads'), safeName(suggested)) });
+    if (r.canceled || !r.filePath) return null;
+    await writeFile(r.filePath, text);
+    return r.filePath;
+  },
+  'host.print': async messageId => {
+    const w = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true } });
+    try {
+      await w.loadURL(`${APP_ORIGIN}/index.html?view=print&id=${messageId}`).catch(() => {});
+      await new Promise(r => setTimeout(r, 600));
+      await new Promise<void>(r => w.webContents.print({}, () => r()));
+    } finally { w.destroy(); }
+  },
+  'host.showDataFolder': () => { void shell.openPath(dataDir); },
+  'host.setTitleColors': (bg, fg) => {
+    if (!/^#[0-9a-f]{6}$/i.test(bg) || !/^#[0-9a-f]{6}$/i.test(fg)) return;
+    titleColors = { bg, fg };
+    if (!mac) for (const w of BrowserWindow.getAllWindows()) try { w.setTitleBarOverlay({ color: bg, symbolColor: fg, height: 40 }); } catch { /* window without an overlay */ }
+  },
+  'host.setDefaultMailApp': () => app.setAsDefaultProtocolClient('mailto'),
+  'host.setBadge': n => { app.setBadgeCount(n); },
+  'host.confirm': async o => {
+    const opts: Electron.MessageBoxOptions = { type: o.danger ? 'warning' : 'question', message: o.message, detail: o.detail, buttons: [o.ok, o.cancel ?? 'Cancel'], defaultId: o.danger ? 1 : 0, cancelId: 1 };
+    const r = await ask(w => w ? dialog.showMessageBox(w, opts) : dialog.showMessageBox(opts));
+    return r.response === 0;
+  },
+};
+
+// ---- startup -----------------------------------------------------------------------------------
+function start() {
+  protocol.handle('lookout', serve);
+  session.defaultSession.setPermissionRequestHandler((_c, _p, cb) => cb(false));
+  session.defaultSession.setPermissionCheckHandler(() => false);
+  app.on('web-contents-created', (_e, c) => harden(c));
+  nativeTheme.themeSource = 'system';
+  buildMenu();
+
+  ipcMain.handle('call', async (e, method: Method, args: unknown[]) => {
+    // Only our own top-level pages may call in; a message body never can.
+    if (!e.senderFrame || e.senderFrame.parent || !e.senderFrame.url.startsWith(`${APP_ORIGIN}/`)) throw new Error('Not allowed');
+    if (!Array.isArray(args)) throw new Error('Bad request');
+    const fn = Object.hasOwn(host, method) ? (host as Record<string, (...a: unknown[]) => unknown>)[method] : undefined;
+    return fn ? fn(...args) : engine.call(method, args);
+  });
+
+  engine.on('event', (event: LookoutEvent) => {
+    for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('event', event);
+    if (event.type === 'new-mail') notify(event);
+    if (event.type === 'reminder' && Notification.isSupported()) {
+      const n = new Notification({ title: event.event.subject || 'Reminder', body: `${new Date(event.event.start).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}${event.event.location ? ` · ${event.event.location}` : ''}` });
+      n.on('click', focusMain); n.show();
+    }
+  });
+  engine.start();
+  createMain();
+  powerMonitor.on('resume', () => { void engine.call('sync.now', []).catch(() => {}); });
+  setInterval(() => { if (net.isOnline() !== online) { online = !online; if (online) void engine.call('sync.now', []).catch(() => {}); } }, 5000);
+  const mailto = process.argv.find(a => a.startsWith('mailto:'));
+  if (mailto) void openMailto(mailto);
+}
+let online = true;
+
+function notify(event: Extract<LookoutEvent, { type: 'new-mail' }>) {
+  if (!Notification.isSupported() || !event.messages.length) return;
+  const [first] = event.messages;
+  const many = event.messages.length > 3;
+  for (const m of many ? [first!] : event.messages) {
+    const n = many ? new Notification({ title: `${event.messages.length} new messages`, body: event.messages.slice(0, 3).map(x => x.fromName || x.fromAddr).join(', ') })
+      : new Notification({ title: m.fromName || m.fromAddr, body: `${m.subject}\n${m.preview.slice(0, 120)}` });
+    n.on('click', () => { focusMain(); main?.webContents.send('event', { type: 'show-message', id: m.id } satisfies LookoutEvent); });
+    n.show();
+  }
+}
+
+function buildMenu() {
+  if (!mac) { Menu.setApplicationMenu(null); return; }
+  const cmd = (label: string, command: string, accelerator?: string): Electron.MenuItemConstructorOptions => ({ label, accelerator, click: () => (BrowserWindow.getFocusedWindow() ?? main)?.webContents.send('event', { type: 'command', command } satisfies LookoutEvent) });
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { label: APP_NAME, submenu: [{ role: 'about' }, { type: 'separator' }, cmd('Settings…', 'options', 'Cmd+,'), { type: 'separator' }, { role: 'services' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
+    { label: 'File', submenu: [cmd('New Email', 'new-mail', 'Cmd+N'), cmd('Send / Receive', 'sync'), cmd('Print…', 'print', 'Cmd+P'), { type: 'separator' }, { role: 'close' }] },
+    { role: 'editMenu' },
+    { label: 'View', submenu: [cmd('Mail', 'go-mail', 'Cmd+1'), cmd('Calendar', 'go-calendar', 'Cmd+2'), cmd('People', 'go-people', 'Cmd+3'), cmd('Tasks', 'go-tasks', 'Cmd+4'), { type: 'separator' }, { role: 'togglefullscreen' }, ...(process.env.LOOKOUT_DEV ? [{ role: 'reload' as const }, { role: 'toggleDevTools' as const }] : [])] },
+    { role: 'windowMenu' },
+  ]));
+}
+
+app.on('activate', focusMain);
+app.on('window-all-closed', () => { if (!mac) app.quit(); });
+app.on('before-quit', e => {
+  if (quitting) return;
+  e.preventDefault(); quitting = true;
+  void (async () => {
+    // Give compose windows the chance to save, then let the engine close its files properly.
+    for (const w of BrowserWindow.getAllWindows()) w.close();
+    await engine.stop();
+    await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    app.quit();
+  })();
+});

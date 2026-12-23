@@ -1,0 +1,196 @@
+export type AccountKind = 'graph' | 'imap' | 'local';
+export type FolderRole = 'inbox' | 'drafts' | 'sent' | 'trash' | 'junk' | 'archive' | 'outbox';
+
+export interface Address { name: string; address: string }
+
+export interface AccountStatus {
+  state: 'idle' | 'syncing' | 'offline' | 'auth' | 'error';
+  /** Plain-language text, shown in the status bar as is. */
+  message?: string;
+  progress?: { done: number; total: number };
+  lastSync?: number;
+}
+
+export interface ServerConfig { host: string; port: number; security: 'tls' | 'starttls' | 'none'; username: string }
+
+export interface AccountConfig {
+  imap?: ServerConfig;
+  smtp?: ServerConfig;
+  /** How imap/smtp sign in. Graph accounts are always microsoft. */
+  auth?: 'password' | 'microsoft' | 'google';
+}
+
+export interface Account {
+  id: string; kind: AccountKind; email: string; name: string;
+  config: AccountConfig; status: AccountStatus; position: number;
+}
+
+export interface Folder {
+  id: number; accountId: string; parentId: number | null; name: string; role: FolderRole | null;
+  total: number; unread: number; favorite: boolean; position: number;
+}
+
+export type FlagState = 0 | 1 | 2; // none, flagged, complete
+export type Importance = 0 | 1 | 2; // low, normal, high
+
+export interface MessageRow {
+  id: number; accountId: string; folderId: number;
+  subject: string; fromName: string; fromAddr: string; to: string;
+  received: number; size: number; preview: string;
+  isRead: boolean; flag: FlagState; isAnswered: boolean; isForwarded: boolean; isDraft: boolean;
+  importance: Importance; hasAttachments: boolean; categories: string[];
+}
+
+export interface AttachmentInfo { index: number; name: string; mime: string; size: number; inline: boolean; blocked: boolean }
+
+export interface MessageDetail extends MessageRow {
+  toList: Address[]; ccList: Address[]; bccList: Address[]; replyTo: Address[];
+  attachments: AttachmentInfo[];
+  /** ready: body can be shown at lookout://mail/<id>. pending: being downloaded, wait for a body-ready event. */
+  body: 'ready' | 'pending' | 'unavailable';
+  bodyError?: string;
+  hasRemoteImages: boolean;
+  invite: InviteInfo | null;
+  /** Set for messages waiting in the Outbox. */
+  outbox?: { state: 'queued' | 'sending' | 'failed' | 'uncertain'; error?: string; sendAfter: number };
+}
+
+export type MessageFilter = 'all' | 'unread' | 'flagged' | 'attachments' | 'important';
+export type MessageSort = 'date' | 'from' | 'subject' | 'size';
+
+export interface MessageQuery {
+  /** folder id, or 'inboxes' for every account's inbox together. */
+  folder: number | 'inboxes';
+  filter: MessageFilter; sort: MessageSort; desc: boolean;
+  /** Outlook search syntax: from: to: subject: hasattachment:yes is:unread received:today category:"Blue category" */
+  search?: string;
+  scope?: 'folder' | 'account' | 'all';
+}
+
+export interface ListGroup { key: string; label: string; count: number }
+export interface ListLayout { total: number; groups: ListGroup[] }
+
+export type ComposeMode = 'new' | 'reply' | 'replyAll' | 'forward';
+
+export interface DraftAttachment { id: number; name: string; mime: string; size: number; cid?: string }
+
+export interface Draft {
+  id: number; accountId: string; mode: ComposeMode; sourceId: number | null;
+  to: Address[]; cc: Address[]; bcc: Address[];
+  subject: string; html: string; importance: Importance; readReceipt: boolean;
+  attachments: DraftAttachment[]; savedAt: number;
+}
+
+export interface Contact {
+  id: number; accountId: string; name: string; company: string; title: string;
+  emails: string[]; phones: { label: string; number: string }[]; address: string; notes: string;
+}
+export type ContactInput = Omit<Contact, 'id'> & { id?: number };
+
+export interface Attendee { name: string; address: string; response: 'none' | 'accepted' | 'tentative' | 'declined' | 'organizer' }
+
+export interface CalendarEvent {
+  id: number; accountId: string; subject: string; location: string; notes: string;
+  start: number; end: number; allDay: boolean;
+  showAs: 'free' | 'tentative' | 'busy' | 'oof' | 'elsewhere';
+  category: string; reminderMinutes: number | null; attendees: Attendee[]; organizer: string;
+  recurring: boolean; isMeeting: boolean;
+}
+export type EventInput = Omit<CalendarEvent, 'id' | 'recurring' | 'isMeeting' | 'organizer'> & { id?: number };
+
+export interface InviteInfo {
+  uid: string; method: 'REQUEST' | 'CANCEL' | 'REPLY' | 'PUBLISH'; subject: string; location: string;
+  start: number; end: number; allDay: boolean; organizer: string; recurring: boolean;
+}
+
+export interface Task {
+  id: number; accountId: string; subject: string; notes: string; due: number | null;
+  done: boolean; importance: Importance;
+  /** Set when this row is a flagged email shown in the to-do list. */
+  messageId: number | null;
+}
+export type TaskInput = Omit<Task, 'id' | 'messageId'> & { id?: number };
+
+export interface Category { name: string; color: string }
+
+export interface Rule {
+  id: number; name: string; enabled: boolean; position: number; stop: boolean;
+  conditions: { from?: string; to?: string; subject?: string; body?: string; hasAttachment?: boolean };
+  actions: { moveTo?: number; markRead?: boolean; flag?: boolean; category?: string; delete?: boolean };
+}
+export type RuleInput = Omit<Rule, 'id' | 'position'> & { id?: number };
+
+export interface Signature { id: string; name: string; html: string }
+
+export interface Settings {
+  /** id of a built-in theme, or of an entry in customThemes. */
+  theme: string;
+  customThemes: Theme[];
+  skin: SkinId;
+  density: 'compact' | 'normal' | 'roomy';
+  ribbon: 'classic' | 'simplified';
+  readingPane: 'right' | 'bottom' | 'off';
+  folderPaneWidth: number; listWidth: number; listHeight: number; zoom: number;
+  folderPaneOpen: boolean;
+  remoteImages: 'ask' | 'always';
+  markReadSeconds: number;
+  undoSendSeconds: number;
+  notifications: boolean;
+  signatures: Signature[]; signatureNew: string | null; signatureReply: string | null;
+  replyFont: string; replySize: number;
+  weekStart: 0 | 1; workStart: number; workEnd: number;
+  microsoftClientId: string; googleClientId: string; googleClientSecret: string;
+}
+
+// ---- appearance -------------------------------------------------------------------------------
+
+export type SkinId = 'modern' | 'classic' | 'soft';
+
+/** Every colour the interface uses. Skins change shape and spacing; themes change only these. */
+export interface ThemeColors {
+  titleBg: string; titleFg: string; searchBg: string; searchFg: string;
+  accent: string; accentHover: string; accentFg: string; link: string;
+  appBg: string; paneBg: string; listBg: string; readingBg: string;
+  ribbonBg: string; railBg: string; railFg: string; railActive: string;
+  text: string; text2: string; text3: string; border: string;
+  hover: string; selected: string; selectedInactive: string; unread: string;
+  flag: string; danger: string; infoBg: string; infoBorder: string;
+}
+export interface Theme { id: string; name: string; base: 'light' | 'dark'; colors: ThemeColors; font?: string }
+
+// ---- mailbox health ---------------------------------------------------------------------------
+
+export interface HealthEvent { at: number; level: 'ok' | 'info' | 'repair' | 'problem'; text: string }
+export interface HealthStatus {
+  dataDir: string; indexBytes: number; contentBytes: number; searchBytes: number;
+  messages: number; bodies: number; indexed: number;
+  contentFiles: { n: number; bytes: number; ok: boolean }[];
+  backups: { file: string; at: number; bytes: number; verified: boolean }[];
+  lastCheck: number | null; checking: boolean; events: HealthEvent[];
+}
+
+export interface JobProgress {
+  id: string; kind: 'import' | 'export'; label: string;
+  done: number; total: number | null; state: 'running' | 'done' | 'failed' | 'cancelled'; message?: string;
+}
+
+export interface Detected {
+  kind: 'microsoft' | 'google' | 'imap' | 'unknown'; provider: string;
+  config: AccountConfig; note?: string;
+}
+
+export type LookoutEvent =
+  | { type: 'folders' }
+  | { type: 'accounts' }
+  | { type: 'messages'; folderIds: number[] }
+  | { type: 'body-ready'; id: number }
+  | { type: 'new-mail'; messages: MessageRow[] }
+  | { type: 'settings'; settings: Settings }
+  | { type: 'calendar' } | { type: 'contacts' } | { type: 'tasks' }
+  | { type: 'job'; job: JobProgress }
+  | { type: 'health' }
+  | { type: 'reminder'; event: CalendarEvent }
+  | { type: 'engine'; state: 'ready' | 'restarting' | 'repairing'; message?: string }
+  | { type: 'link-hover'; url: string }
+  | { type: 'command'; command: string }
+  | { type: 'show-message'; id: number };

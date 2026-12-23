@@ -1,0 +1,62 @@
+import { useSyncExternalStore } from 'react';
+import type { Account, Category, Folder, MessageQuery, Settings } from '../../shared/types.ts';
+import { call, on } from './api.ts';
+import { applyTheme } from './theme.ts';
+
+export type Module = 'mail' | 'calendar' | 'people' | 'tasks';
+export interface State {
+  ready: boolean; module: Module;
+  settings: Settings; accounts: Account[]; folders: Folder[]; categories: Category[];
+  /** What the message list shows. */
+  query: MessageQuery;
+  selection: number[]; focused: number | null;
+  dialog: { name: string; props?: Record<string, unknown> } | null;
+  toasts: { id: number; text: string; action?: { label: string; run: () => void }; error?: boolean }[];
+  engine: { state: 'ready' | 'restarting' | 'repairing'; message?: string };
+  linkHover: string;
+}
+let state = {
+  ready: false, module: 'mail', accounts: [], folders: [], categories: [],
+  query: { folder: 'inboxes', filter: 'all', sort: 'date', desc: true }, selection: [], focused: null,
+  dialog: null, toasts: [], engine: { state: 'ready' }, linkHover: '',
+} as unknown as State;
+const listeners = new Set<() => void>();
+
+export const get = () => state;
+export function set(patch: Partial<State> | ((s: State) => Partial<State>)) {
+  state = { ...state, ...(typeof patch === 'function' ? patch(state) : patch) };
+  for (const l of listeners) l();
+}
+const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
+/** Read part of the state. The selector must return a stored value, not a new object each time. */
+export function useStore<T>(select: (s: State) => T): T { return useSyncExternalStore(subscribe, () => select(state)); }
+
+let toastId = 1;
+export function toast(text: string, opts: { action?: { label: string; run: () => void }; error?: boolean; ms?: number } = {}) {
+  const id = toastId++;
+  set(s => ({ toasts: [...s.toasts.slice(-2), { id, text, action: opts.action, error: opts.error }] }));
+  setTimeout(() => dismissToast(id), opts.ms ?? (opts.error ? 8000 : 5000));
+  return id;
+}
+export const dismissToast = (id: number) => set(s => ({ toasts: s.toasts.filter(t => t.id !== id) }));
+/** Run something and show its failure as a toast instead of losing it. */
+export function attempt<T>(p: Promise<T>): Promise<T | undefined> { return p.catch(e => { toast((e as Error).message, { error: true }); return undefined; }); }
+
+export const openDialog = (name: string, props?: Record<string, unknown>) => set({ dialog: { name, props } });
+export const closeDialog = () => set({ dialog: null });
+export async function saveSettings(patch: Partial<Settings>) {
+  const settings = { ...state.settings, ...patch };
+  set({ settings }); applyTheme(settings);
+  await attempt(call('settings.set', patch));
+}
+
+export async function boot() {
+  const [settings, accounts, folders, categories] = await Promise.all([call('settings.get'), call('accounts.list'), call('folders.list'), call('categories.list')]);
+  applyTheme(settings);
+  set({ ready: true, settings, accounts, folders, categories });
+}
+on('settings', e => { applyTheme(e.settings); set({ settings: e.settings }); });
+on('accounts', () => { void call('accounts.list').then(accounts => set({ accounts })); });
+on('folders', () => { void call('folders.list').then(folders => set({ folders })); });
+on('engine', e => { set({ engine: e }); if (e.state === 'ready' && state.ready) void boot(); });
+on('link-hover', e => set({ linkHover: e.url }));
