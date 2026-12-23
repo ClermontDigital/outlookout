@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { Address, Draft, Importance, MessageDetail } from '../../shared/types.ts';
+import type { Account, Address, Draft, Importance, MessageDetail } from '../../shared/types.ts';
 import { call, isMac, isWindows, mod, on, shortcut } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { attempt, boot, openDialog, toast, useStore } from '../lib/store.ts';
@@ -42,10 +42,16 @@ export default function ComposeWindow({ id }: { id: number }) {
 interface Fields { accountId: string; to: Token[]; cc: Token[]; bcc: Token[]; subject: string; importance: Importance; readReceipt: boolean }
 type Panel = { kind: 'table' | 'emoji'; at: DOMRect } | { kind: 'link'; text: string; href: string } | null;
 
+/** Imported mail belongs to this computer, which has no address to send from: use the account it was sent to, or the first one. */
+function senderFor(d: Draft, source: MessageDetail | null, all: Account[]) {
+  const able = all.filter(a => a.email), got = [...source?.toList ?? [], ...source?.ccList ?? []];
+  return (able.find(a => a.id === d.accountId) ?? able.find(a => got.some(x => same(x, { name: '', address: a.email }))) ?? able[0])?.id ?? d.accountId;
+}
+
 function Compose({ draft, source }: { draft: Draft; source: MessageDetail | null }) {
   const id = draft.id;
   const settings = useStore(s => s.settings), accounts = useStore(s => s.accounts);
-  const [f, setFields] = useState<Fields>(() => ({ accountId: draft.accountId, to: draft.to.map(token), cc: draft.cc.map(token), bcc: draft.bcc.map(token), subject: draft.subject, importance: draft.importance, readReceipt: draft.readReceipt }));
+  const [f, setFields] = useState<Fields>(() => ({ accountId: senderFor(draft, source, accounts), to: draft.to.map(token), cc: draft.cc.map(token), bcc: draft.bcc.map(token), subject: draft.subject, importance: draft.importance, readReceipt: draft.readReceipt }));
   const now = useRef(f);
   const [files, setFilesState] = useState(draft.attachments);
   const filesNow = useRef(files);
@@ -285,7 +291,7 @@ function Compose({ draft, source }: { draft: Draft; source: MessageDetail | null
       <div className="cw-head">
         <button type="button" className="cw-send" onClick={() => void send()} disabled={sending} title={`Send (${isMac ? '⌘↩' : 'Ctrl+Enter or Alt+S'})`}><Icon name="send" size={26} /><span>Send</span></button>
         <div className="cw-fields">
-          {manyFrom && <div className="cw-row"><span className="cw-label flat" id="from">From</span><select aria-labelledby="from" className="bare" value={f.accountId} onChange={e => update({ accountId: e.target.value })}>{senders.map(a => <option key={a.id} value={a.id}>{a.name && a.name !== a.email ? `${a.name} <${a.email}>` : a.email}</option>)}</select></div>}
+          {manyFrom && <div className="cw-row"><span className="cw-label flat" id="from">From</span><select aria-labelledby="from" className="bare" value={f.accountId} onChange={e => update({ accountId: e.target.value })}>{senders.map(a => <option key={a.id} value={a.id}>{a.name && a.email && a.name !== a.email ? `${a.name} <${a.email}>` : a.email || a.name}</option>)}</select></div>}
           {field('to', () => fields.cc.current?.focus())}
           {field('cc', () => (showBcc ? fields.bcc.current?.focus() : subject.current?.focus()))}
           {showBcc && field('bcc', () => subject.current?.focus())}

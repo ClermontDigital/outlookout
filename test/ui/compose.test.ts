@@ -285,6 +285,7 @@ test('a reply that goes somewhere other than the sender says so, and shows the r
   assert.deepEqual(await a.w.locator('.cw-token > span').allInnerTexts(), ['service@paypal.com', '<drop@evil.example>']);
   assert.deepEqual(await said(a.w), ['Replies to this message go to drop@evil.example, not to the sender.']);
   assert.equal(await a.w.locator('.cw-notice.bad').count(), 0);
+  assert.match(await a.w.getByRole('combobox', { name: 'From' }).locator('option:checked').innerText(), /<you@harrowfinch\.example>/, 'imported mail is answered from the account it was sent to');
   await a.w.getByRole('combobox', { name: 'To', exact: true }).fill('service@paypal.com;'); await a.w.keyboard.press(`${MOD}+s`);
   await a.w.getByRole('combobox', { name: 'To', exact: true }).press('Enter');
   assert.deepEqual(await said(a.w), ['Replies to this message go to drop@evil.example, as well as to the sender.']);
