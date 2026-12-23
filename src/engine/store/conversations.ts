@@ -142,12 +142,13 @@ export class Conversations {
       return heads.flatMap(h => members.get(h.t)!.here.map(m => m.id));
     }))];
   }
-  /** The line a message is on. head: the one of its conversation, also when that is open. */
-  locate(q: T.MessageQuery, id: number, head = false): number {
+  /** The line a message is on. head: the one of its conversation, also when that is open. 'around': and also when the message is in another folder and only shown with it. */
+  locate(q: T.MessageQuery, id: number, head: boolean | 'around' = false): number {
     const opened = this.opened(q); let line = 0;
     for (const o of opened) { const i = head ? -1 : o.all.findIndex(m => m.id === id); if (i >= 0) return o.at + line + 1 + i; line += o.all.length; }
-    const folders = this.folders(q), k = this.kept(q), m = this.db.get<{ f: number; t: number }>(`SELECT m.folder_id f, ${CONV} t FROM messages m WHERE m.id=? AND ${this.fits(q)}`, id); if (!m || !folders.includes(m.f)) return -1;
-    const c = m.t === k?.t ? k : this.db.get<Head>('SELECT received, id FROM conversations WHERE folder_id=? AND filter=? AND thread=?', m.f, FILTERS[q.filter], m.t)!;
+    const folders = this.folders(q), k = this.kept(q), m = this.db.get<{ f: number; t: number }>(`SELECT m.folder_id f, ${CONV} t FROM messages m WHERE m.id=? AND ${this.fits(q)}`, id); if (!m) return -1;
+    const near = folders.includes(m.f) ? [m.f] : head === 'around' && q.others && !this.binned().includes(m.f) ? folders : [];
+    const c = m.t === k?.t ? k : near.map(f => this.db.get<Head>('SELECT received, id FROM conversations WHERE folder_id=? AND filter=? AND thread=?', f, FILTERS[q.filter], m.t)).find(Boolean); if (!c || !near.length) return -1;
     const before = this.newer(q, folders, c.received, c.id), at = q.desc ? before : this.total(q) - 1 - before;
     return at + opened.reduce((n, o) => o.at < at ? n + o.all.length : n, 0);
   }

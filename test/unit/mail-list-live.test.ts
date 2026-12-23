@@ -31,6 +31,13 @@ function deliver(to = inbox, answers = rnd(3) > 0) {
   const m: RemoteMessage = { remoteId: `r${made}`, messageId: key, inReplyTo: before === undefined ? null : ids.get(before), subject: before === undefined ? about : `RE: ${about}`, from: { name: `Person ${made % 7}`, address: `p${made % 7}@contoso.com` }, to: [], received: START + made * 60_000 - rnd(3) * 90_000, size: 100, isRead: rnd(2) > 0, flag: 0, hasAttachments: false, preview: '' };
   const [id] = engine.store.upsert(to, [m]); ids.set(id!, key); return id!;
 }
+/** Answers to a message that isn't here, and a moment later that message, which itself answers this one. So two conversations turn out to be one, and as the new one is the larger, the other gets its number. */
+function link(id: number) {
+  const n = ++made, about = `RE: ${engine.store.message(id)!.subject.replace('RE: ', '')}`, more = engine.store.db.get<{ n: number }>('SELECT COUNT(*) n FROM messages WHERE ifnull(thread,id)=?', engine.store.threads.of(id)!)!.n + 1; if (more > 12) return;
+  const mail = (k: number | string, inReplyTo: string): RemoteMessage => ({ remoteId: `r${n}-${k}`, messageId: `<m${n}-${k}@contoso.com>`, inReplyTo, subject: about, from: { name: 'Lee', address: 'lee@contoso.com' }, to: [], received: START + n * 60_000, size: 100, isRead: true, flag: 0, hasAttachments: false, preview: '' });
+  engine.store.upsert(rnd(2) ? inbox : folder('sent'), Array.from({ length: more }, (_, k) => mail(k, `<m${n}-lost@contoso.com>`)));
+  waiting++; setTimeout(() => { engine.store.upsert(folder('sent'), [mail('lost', ids.get(id)!)]); waiting--; }, rnd(150));
+}
 for (let i = 0; i < 200; i++) deliver(rnd(6) ? inbox : folder('sent'));
 set({ settings: await engine.call('settings.get', []) as Settings, folders: engine.store.folders(), accounts: [] }); list.resize(600, 62, 30, 26);
 /** Everything has been answered and nothing more is on its way. */
@@ -66,14 +73,18 @@ for (const conversations of [false, true]) test(`whatever is clicked and whateve
   const choose = (r: MessageRow) => { chosen = rowsOf(r).length ? rowsOf(r) : [r.id]; whole = !!r.conversation; };
   /** The conversation that was clicked can have other messages by now, or in the list that was on its way. */
   const meant = (id: number) => chosen!.includes(id) || whole && engine.store.page({ ...list.q, open: [] }, 0, 1000).some(r => r.conversation?.ids.includes(id) && chosen!.some(x => inside(r, x)));
+  /** What is selected and shouldn't be. The list may move on by itself, but not while what was chosen is still there. */
+  const strays = () => chosen && (!list.auto || engine.store.locate({ ...list.q, open: [] }, chosen[0]!, true) >= 0) ? get().selection.filter(x => !meant(x)) : [];
   const steps: [string, () => unknown][] = [
     ['click', () => { const s = some(seen()); if (!s) return; choose(s.r); void list.pick({ row: s.i }, 'only', s.r.id).then(() => list.reveal()); }], ['click', () => { const s = some(seen()); if (!s) return; choose(s.r); void list.pick({ row: s.i }, 'only', s.r.id); }],
+    ['click in an open one', () => { const s = some(seen().filter(s => s.r.within)); if (!s) return; choose(s.r); void list.pick({ row: s.i }, 'only', s.r.id); }],
     ['arrow', () => { chosen = null; void list.go(some(['up', 'down', 'down', 'pagedown', 'home', 'end'] as const)!, rnd(4) ? 'only' : 'range'); }],
     ['keys', () => { chosen = null; for (let n = 1 + rnd(3); n; n--) press(some(['Right', 'Right', 'Left', 'Down', 'Up'] as const)!); }],
     ['add', () => { const s = some(seen()); chosen = null; if (s) void list.pick({ row: s.i }, some(['toggle', 'range'] as const), s.r.id); }],
     ['open or close', () => { const c = some(seen().flatMap(s => s.r.conversation ?? [])); if (c) { chosen = null; list.expand(c.id, !list.isOpen(c.id)); } }], ['open or close', () => { const c = some(seen().flatMap(s => s.r.conversation ?? [])); if (c) { chosen = null; list.expand(c.id, !list.isOpen(c.id)); } }],
     ['delete', () => { if (get().selection.length > 12) return; chosen = null; void act.remove(act.selected()); }], ['undo', () => { chosen = null; void act.undo(); }],
     ['read', () => { act.toggleRead(act.selected()); }], ['flag', () => { act.cycleFlag(act.selected()); }], ['category', () => { void act.categorize(act.selected(), some(['Red category', 'Blue category'])!); }],
+    ['a missing link', () => { const f = get().focused, id = f !== null && ids.has(f) && rnd(4) ? f : some([...ids.keys()].filter(i => engine.store.message(i)))!; if (engine.store.message(id)) link(id); }],
     ['mail', () => { deliver(); }], ['a sent answer', () => { deliver(folder('sent'), true); }],
     ['elsewhere it goes', () => { const id = some([...ids.keys()].filter(i => engine.store.message(i)?.folderId === inbox)); if (id) void engine.call('messages.move', [[id], folder('archive')]); }],
     ['elsewhere it is read', () => { const id = some([...ids.keys()].filter(i => engine.store.message(i)?.folderId === inbox)); if (id) void engine.call('messages.setRead', [[id], true]); }],
@@ -89,10 +100,10 @@ for (const conversations of [false, true]) test(`whatever is clicked and whateve
       for (let i = 2 + rnd(9); i; i--) {
         const [name, step] = some(steps)!; done += ` ${name},`; step(); await pause(some([0, 0, 2, 8, 30])!);
         if (asked) chosen = null; // A message asked for by name comes first, whatever is clicked until it is there.
-        if (chosen) assert.deepEqual(get().selection.filter(x => !list.auto && !meant(x)), [], 'only what was clicked is selected');
+        assert.deepEqual(strays(), [], 'only what was clicked is selected');
       }
       await rest(); await check(done);
-      if (chosen && !list.auto) assert.deepEqual(get().selection.filter(x => !meant(x)), [], `${done} only what was clicked is selected`);
+      assert.deepEqual(strays(), [], `${done} only what was clicked is selected`);
     } catch (e) { t.diagnostic(`${done} ${get().selection} at ${JSON.stringify(list.cursor)}`); throw e; }
   }
 });

@@ -261,7 +261,7 @@ class MailList {
     try {
       let focused = get().focused, head = this.onHead, anchor = this.anchor;
       const elsewhere = () => get().focused !== focused || this.onHead !== head;
-      const find = (id: number | null | undefined, head: boolean) => id === null || id === undefined ? Promise.resolve(-1) : call('messages.locate', q, id, head);
+      const find = (id: number | null | undefined, head: boolean | 'around') => id === null || id === undefined ? Promise.resolve(-1) : call('messages.locate', q, id, head);
       const picked = () => Promise.all([find(focused, head), anchor && (anchor.id !== focused || anchor.head !== head) ? find(anchor.id, anchor.head) : -1]);
       const read = async () => {
         const at = before.at(this.top), edgeRow = at && 'row' in at && this.top > 0 ? this.row(at.row) : undefined;
@@ -284,6 +284,15 @@ class MailList {
       // The rows just read know best: a place that was looked up later can be from after another change.
       const seen = (id: number | null | undefined, found: number, head = true) => { if (id !== null && id !== undefined) for (const [p, rows] of pages) { const i = rows.findIndex(r => holds(r, id, head)); if (i >= 0) return p * PAGE + i; } return found; };
       cur = seen(focused, cur, head); anc = seen(anchor?.id, anc, anchor?.head);
+      // What is selected was shown below its conversation, or is about to be, and that turns out to be part of another one. So that one opens around it:
+      // only closing it is asking for all of it. Until then the list stays as it was.
+      if (q.conversations && focused !== null && (!head || this.ahead)) {
+        const at = cur >= 0 ? cur : await find(focused, 'around'), c = at < 0 ? undefined : (pages.get(Math.floor(at / PAGE))?.[at % PAGE] ?? (await call('messages.page', q, at, 1))[0])?.conversation;
+        if (c && !c.open && !was.open?.includes(c.id) && !this.want.includes(c.id) && epoch === this.epoch && !elsewhere()) {
+          if (this.ahead) this.ahead.id = c.id;
+          this.want = this.wanting(c.id); this.again = true; return;
+        }
+      }
       if (epoch !== this.epoch) return;
       // Another list took its place meanwhile, and may have been read before this change.
       if (was !== this.q) { this.again = true; return; }
@@ -292,7 +301,7 @@ class MailList {
       this.clamp();
       if (!elsewhere() && focused !== null) {
         const old = this.cursor && 'row' in this.cursor ? this.cursor.row : 0;
-        if (cur >= 0) { this.cursor = { row: cur }; if (!this.arrive(cur)) this.settle(cur); }
+        if (cur >= 0) { this.cursor = { row: cur }; if (!this.arrive(cur)) this.settle(cur, was.open); }
         else if (layout.total && q.filter === 'all' && !q.search) void this.pick(this.geo.at(this.geo.yOf(Math.min(old, layout.total - 1)) + this.headH) ?? { row: 0 }, 'only', undefined, true);
         else if (!layout.total && q.filter === 'all') { this.cursor = null; set({ selection: [], focused: null }); }
         else this.cursor = layout.total ? { row: Math.min(old, layout.total - 1) } : null;
@@ -325,16 +334,26 @@ class MailList {
     if (there) for (let n = a.steps; n; n--) to = this.geo.step(to, 1) ?? to;
     void this.pick(to, 'only', undefined, !there).then(() => { if (there) this.reveal(); }); return true;
   }
-  /** The row of what is selected, as it is now. */
-  private settle(row: number) {
+  /** The row of what is selected, as it is now. shown: the conversations that were open until now. */
+  private settle(row: number, shown: number[] = []) {
     const r = this.row(row), { selection, focused } = get(); if (!r || !this.q.conversations) return;
-    const from = this.onHead, now = standsFor(r); this.onHead = !r.within;
-    // Closed around the message that was selected: now that is the conversation. The person didn't ask to read the newest one.
-    if (!from && r.conversation && !r.conversation.open && selection.every(i => now.includes(i))) { void this.pick({ row }, 'only', undefined, true); return; }
+    const from = this.onHead, now = standsFor(r);
+    if (!from && r.conversation && !r.conversation.open) {
+      // It's still to be opened around the message that is selected.
+      if (!shown.includes(r.conversation.id) || this.isOpen(r.conversation.id)) return;
+      // Closed around it: now that is the conversation. The person didn't ask to read the newest one.
+      if (selection.every(i => now.includes(i))) { void this.pick({ row }, 'only', undefined, true); return; }
+    }
+    this.onHead = !r.within;
     // What has left the conversation, perhaps on another device, is no longer selected with it. What has come isn't either: nobody has chosen that.
     if (this.whole?.ids !== selection || focused === null) return;
     const left = selection.filter(i => now.includes(i)); if (left.length === selection.length || !left.length) return;
     this.whole = left.length > 1 ? { ids: left, id: focused } : null; set({ selection: left });
+  }
+  /** Those to be open with this one. When it gets too many the first one closes, but never around the message that is selected. */
+  private wanting(conversation: number) {
+    const c = this.cursor && 'row' in this.cursor ? this.row(this.cursor.row)?.within?.id : undefined, all = [...this.want, conversation];
+    return all.length > OPEN ? all.toSpliced(all.findIndex(x => x !== c), 1) : all;
   }
   /** Open or close a conversation. The arrow turns at once, its messages come with the next answer, and the list stays where it is. */
   expand(conversation: number, open: boolean) {
@@ -342,7 +361,7 @@ class MailList {
     // The message that is selected goes out of sight, so what is selected from now on is the conversation it's in.
     const c = this.cursor && 'row' in this.cursor ? this.cursor.row : -1, on = this.row(c), h = !open && on?.within?.id === conversation ? this.headAbove(c) : -1, head = this.row(h), ids = head ? standsFor(head) : [];
     if (h >= 0 && (on!.within!.elsewhere || get().selection.every(i => ids.includes(i)))) void this.pick({ row: h }, 'only', undefined, true);
-    this.want = open ? [...this.want, conversation].slice(-OPEN) : this.want.filter(c => c !== conversation);
+    this.want = open ? this.wanting(conversation) : this.want.filter(c => c !== conversation);
     this.emit(); void this.refresh();
   }
 
@@ -398,6 +417,8 @@ class MailList {
     } else this.anchor = { index: to.row, id, head };
     // Whichever way it came about: one whole conversation is shown by its newest message.
     const one = !many || selection.length < 2 ? undefined : row?.conversation && how === 'only' ? row : [...this.heads.values()].find(h => { const c = h.conversation!; return c.ids.length === selection.length && c.ids.every(i => selection.includes(i)); });
+    // It was closing, but someone has just chosen a message in it.
+    if (row?.within && !this.isOpen(row.within.id)) { this.want = this.wanting(row.within.id); void this.refresh(); }
     this.onHead = head; this.whole = one ? { ids: selection, id: one.id } : null;
     if (this.keepUnread !== (one?.id ?? id)) this.keepUnread = null;
     set({ selection, focused: id });

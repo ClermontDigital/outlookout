@@ -41,7 +41,7 @@ export interface EngineApi {
   /** The folders these messages are in, each once. */
   'messages.folders': (ids: number[]) => number[];
   /** Position of a message inside a query's result, or -1. head: of its conversation's own row, also when that is open. */
-  'messages.locate': (q: T.MessageQuery, id: number, head?: boolean) => number;
+  'messages.locate': (q: T.MessageQuery, id: number, head?: boolean | 'around') => number;
   /** Ids for a contiguous range (shift-click, select all). A conversation's row stands for all its messages in this list. */
   'messages.ids': (q: T.MessageQuery, offset: number, limit: number) => number[];
   'messages.get': (id: number) => Promise<T.MessageDetail | null>;

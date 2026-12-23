@@ -493,7 +493,7 @@ export class MailStore {
     const w = this.where(q);
     return this.db.all<{ id: number }>(`SELECT m.id FROM messages m WHERE ${w.sql} ORDER BY ${this.order(q)} LIMIT ? OFFSET ?`, ...w.params, limit, offset).map(r => r.id);
   }
-  locate(q: T.MessageQuery, id: number, head = false): number {
+  locate(q: T.MessageQuery, id: number, head: boolean | 'around' = false): number {
     if (grouped(q)) return this.conversations.locate(q, id, head);
     const w = this.where(q), m = this.db.get<{ received: number }>(`SELECT m.received FROM messages m WHERE m.id=? AND ${w.sql}`, id, ...w.params);
     if (!m) return -1;
