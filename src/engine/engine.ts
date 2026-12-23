@@ -1,0 +1,248 @@
+import type { EngineApi, Handlers } from '../shared/api.ts';
+import type { HealthStatus, LookoutEvent, MessageDetail } from '../shared/types.ts';
+import { Composer } from './compose.ts';
+import { buildReply, readInvite } from './ics.ts';
+import { Jobs } from './importers/index.ts';
+import { runVerify } from './importers/worker-client.ts';
+import { Manager } from './manager.ts';
+import { bodyDocument, buildMail, esc, hasRemoteImages, newMessageId, parseMail, previewOf, summarize, textOf, type Parsed } from './mime.ts';
+import { isDamage, type Row } from './store/db.ts';
+import { MailStore, type Change, type Secret } from './store/mailstore.ts';
+import { Pim } from './store/pim.ts';
+import { checkLogin, detect } from './sync/detect.ts';
+import { GRAPH_SCOPES, GraphProvider } from './sync/graph.ts';
+import { ImapProvider } from './sync/imap.ts';
+import { freshToken, GOOGLE_SCOPES, MICROSOFT_MAIL_SCOPES, signIn } from './sync/oauth.ts';
+
+export interface EngineOptions {
+  dataDir: string; demo?: boolean; emit: (e: LookoutEvent) => void;
+  encrypt: (s: string) => Promise<string>; decrypt: (s: string) => Promise<string>; openUrl: (url: string) => Promise<void>;
+  /** The mail store itself is damaged: stop now and start again, which repairs it. */
+  onFatal: (e: unknown) => void;
+}
+const HOUR = 3_600_000;
+const BLOCKED = /\.(ade|adp|apk|app|appx|bat|chm|cmd|com|cpl|dll|exe|hta|inf|ins|iso|jar|jnlp|js|jse|lnk|mde|msc|msi|msp|mst|pif|pkg|ps1|reg|scr|sct|shb|sys|url|vb|vbe|vbs|wsc|wsf|wsh|xll|command)$/i;
+const tick = (ms = 0) => new Promise<void>(r => ms ? setTimeout(r, ms) : setImmediate(r));
+
+export function createEngine(o: EngineOptions) {
+  const store = new MailStore(o.dataDir), composer = new Composer(store), pim = new Pim(store);
+  let stopping = false, checking = false;
+  const fatal = (e: unknown) => { if (isDamage(e)) o.onFatal(e); else console.error('background problem', (e as Error)?.stack ?? e); };
+
+  // ---- tell the windows what changed, at most a few times a second ---------------------------------
+  let pending: Change & { messages: number[] } = { messages: [] }, timer: NodeJS.Timeout | null = null;
+  const send = () => {
+    timer = null; const c = pending; pending = { messages: [] };
+    if (c.messages.length) o.emit({ type: 'messages', folderIds: [...new Set(c.messages)] });
+    if (c.folders) o.emit({ type: 'folders' });
+    if (c.accounts) o.emit({ type: 'accounts' });
+    if (c.calendar) o.emit({ type: 'calendar' });
+    if (c.contacts) o.emit({ type: 'contacts' });
+    if (c.tasks) o.emit({ type: 'tasks' });
+  };
+  store.onChange = c => {
+    if (c.body) o.emit({ type: 'body-ready', id: c.body });
+    pending = { ...pending, ...Object.fromEntries(Object.entries(c).filter(([, v]) => v)), messages: [...pending.messages, ...(c.messages ?? [])] };
+    timer ??= setTimeout(send, 120);
+  };
+  store.vault.onEvent = () => o.emit({ type: 'health' });
+
+  const oauth = (provider: 'microsoft' | 'google') => {
+    const s = store.settings();
+    const clientId = provider === 'microsoft' ? s.microsoftClientId || process.env.LOOKOUT_MS_CLIENT_ID : s.googleClientId || process.env.LOOKOUT_GOOGLE_CLIENT_ID;
+    if (!clientId) throw new Error(`Signing in with ${provider === 'microsoft' ? 'Microsoft' : 'Google'} needs to be set up once for this copy of Lookout. Add the application ID under Options, Advanced.`);
+    return { provider, clientId, clientSecret: provider === 'google' ? s.googleClientSecret || undefined : undefined };
+  };
+  const manager = new Manager({
+    store, emit: o.emit, encrypt: o.encrypt, decrypt: o.decrypt, onFatal: fatal,
+    makeProvider: async ctx => {
+      const a = store.account(ctx.accountId);
+      if (a.kind === 'graph') return new GraphProvider(ctx, { clientId: oauth('microsoft').clientId });
+      const auth = a.config.auth;
+      return new ImapProvider(ctx, auth && auth !== 'password' ? { token: () => freshToken(ctx, { ...oauth(auth), scopes: auth === 'google' ? GOOGLE_SCOPES : MICROSOFT_MAIL_SCOPES }) } : {});
+    },
+  });
+  store.onOp = id => manager.wake('ops', id);
+  const jobs = new Jobs(store, job => o.emit({ type: 'job', job }));
+
+  // ---- background upkeep ----------------------------------------------------------------------------
+  const every = (ms: number, fn: () => unknown, first = ms) => { void (async () => { await tick(first); while (!stopping) { try { await fn(); } catch (e) { fatal(e); } await tick(ms); } })(); };
+  async function indexSome(): Promise<boolean> {
+    const rows = store.db.all<Row>('SELECT id, subject, from_name, from_addr, recipients, body_state, content_hash FROM messages WHERE index_state=0 ORDER BY received DESC LIMIT 40');
+    if (!rows.length) return store.search.sweep() > 0;
+    const docs = [], done: { id: number; state: number; preview?: string; files?: boolean; hash: string | null }[] = [];
+    for (const r of rows) {
+      const to = Object.values(JSON.parse(r.recipients) as Record<string, { name: string; address: string }[]>).flat().map(a => `${a.name} ${a.address}`).join(' ');
+      let body = '', files = '', extra: { preview?: string; files?: boolean } = {};
+      if (r.body_state === 1 && r.content_hash) {
+        const raw = store.raw(r.id);
+        if (raw) try { const p = await parseMail(raw); body = textOf(p).slice(0, 400_000); files = p.parts.map(x => x.name).join(' '); extra = { preview: previewOf(p), files: p.parts.some(x => !x.inline && !/^text\/calendar/.test(x.mime)) }; } catch { /* unreadable mail is still findable by its headers */ }
+      }
+      docs.push({ id: r.id as number, subject: r.subject as string, sender: `${r.from_name} ${r.from_addr}`, recipients: to, body, files });
+      done.push({ id: r.id, state: body ? 2 : 1, hash: r.content_hash, ...extra });
+      await tick();
+    }
+    if (stopping) return false;
+    store.search.add(docs);
+    // Only if its content is still what was just indexed; otherwise it goes round again.
+    store.db.tx(() => { for (const d of done) { store.db.run('UPDATE messages SET index_state=? WHERE id=? AND content_hash IS ?', d.state, d.id, d.hash); if (d.preview !== undefined) store.setDerived(d.id, { preview: d.preview, hasAttachments: d.files }); } });
+    const f = [...new Set(store.messages(done.filter(d => d.preview).map(d => d.id)).map(m => m.folderId))];
+    if (f.length) store.onChange({ messages: f });
+    return true;
+  }
+  async function backup() {
+    const r = await store.backup(runVerify);
+    if (r === 'damaged') o.onFatal(Object.assign(new Error('damaged'), { errcode: 11 }));
+    if (r === 'ok') store.vault.checked();
+    o.emit({ type: 'health' });
+    return r;
+  }
+  function begin() {
+    every(1500, async () => { while (!stopping && await indexSome()) await tick(5); }, 500);
+    every(HOUR, async () => { if (Date.now() - (store.vault.backups()[0]?.at ?? 0) > 6 * HOUR && store.stats().messages) await backup(); }, 3 * 60_000);
+    every(24 * HOUR, () => store.tidy(), 20 * 60_000);
+    every(30_000, () => { for (const event of pim.dueReminders(Date.now())) o.emit({ type: 'reminder', event }); }, 5000);
+    store.finishRemovals();
+    if (!o.demo) manager.start();
+  }
+
+  async function status(): Promise<HealthStatus> {
+    const s = store.stats(), files = store.content.sizes();
+    return { dataDir: o.dataDir, ...s, contentBytes: files.reduce((n, f) => n + f.bytes, 0), contentFiles: files.map(f => ({ ...f, ok: true })), backups: store.vault.backups(), lastCheck: store.vault.lastCheck, checking, events: store.vault.events };
+  }
+  const parsed = async (id: number): Promise<Parsed | null> => { const raw = store.raw(id); return raw ? parseMail(raw, store.message(id)!.content!.hash) : null; };
+  const need = async (id: number) => { const p = await parsed(id); if (!p) throw new Error('This message is still downloading. Try again in a moment.'); return p; };
+
+  const api: Handlers<EngineApi> = {
+    'accounts.list': () => store.accounts().map(a => ({ ...a, status: manager.status(a.id) })),
+    'accounts.detect': email => detect(email),
+    'accounts.addImap': async input => {
+      const email = input.email.trim();
+      if (store.accounts().some(a => a.email.toLowerCase() === email.toLowerCase())) throw new Error('That account is already set up.');
+      await checkLogin(input.config, input.password);
+      const id = store.addAccount({ kind: 'imap', email, name: input.name.trim() || email, config: { ...input.config, auth: 'password' }, secret: await o.encrypt(JSON.stringify({ password: input.password } satisfies Secret)) });
+      manager.add(id);
+      return { ...store.account(id), status: manager.status(id) };
+    },
+    'accounts.addOAuth': async ({ provider, email, name }) => {
+      const app = oauth(provider);
+      const r = await signIn({ ...app, scopes: provider === 'microsoft' ? GRAPH_SCOPES : GOOGLE_SCOPES, loginHint: email, openUrl: o.openUrl, signal: AbortSignal.timeout(5 * 60_000) });
+      if (store.accounts().some(a => a.email.toLowerCase() === r.email.toLowerCase())) throw new Error('That account is already set up.');
+      const secret = await o.encrypt(JSON.stringify(r.secret));
+      const google = { auth: 'google' as const, imap: { host: 'imap.gmail.com', port: 993, security: 'tls' as const, username: r.email }, smtp: { host: 'smtp.gmail.com', port: 465, security: 'tls' as const, username: r.email } };
+      const id = store.addAccount({ kind: provider === 'microsoft' ? 'graph' : 'imap', email: r.email, name: name || r.name || r.email, config: provider === 'microsoft' ? { auth: 'microsoft' } : google, secret });
+      manager.add(id);
+      return { ...store.account(id), status: manager.status(id) };
+    },
+    'accounts.reauth': async (id, password) => {
+      const a = store.account(id);
+      if (a.kind === 'imap' && (a.config.auth ?? 'password') === 'password') {
+        if (!password) throw new Error('Enter your password.');
+        await checkLogin(a.config, password);
+        store.updateAccount(id, { secret: await o.encrypt(JSON.stringify({ password } satisfies Secret)) });
+      } else {
+        const provider = a.kind === 'graph' || a.config.auth === 'microsoft' ? 'microsoft' as const : 'google' as const;
+        const r = await signIn({ ...oauth(provider), scopes: a.kind === 'graph' ? GRAPH_SCOPES : provider === 'google' ? GOOGLE_SCOPES : MICROSOFT_MAIL_SCOPES, loginHint: a.email, openUrl: o.openUrl, signal: AbortSignal.timeout(5 * 60_000) });
+        if (r.email.toLowerCase() !== a.email.toLowerCase()) throw new Error(`You signed in as ${r.email}, but this account is ${a.email}.`);
+        store.updateAccount(id, { secret: await o.encrypt(JSON.stringify(r.secret)) });
+      }
+      manager.signedIn(id);
+    },
+    'accounts.update': (id, p) => store.updateAccount(id, { name: p.name?.trim() || undefined, position: p.position }),
+    'accounts.remove': async id => { if (store.account(id).kind === 'local') throw new Error('Mail stored on this computer can\'t be removed as an account.'); await manager.remove(id); await store.removeAccount(id); },
+
+    'folders.list': () => store.folders().map(({ id, accountId, parentId, name, role, total, unread, favorite, position }) => ({ id, accountId, parentId, name, role, total, unread, favorite, position })),
+    'folders.create': (a, p, n) => store.createFolder(a, p, n), 'folders.rename': (id, n) => store.renameFolder(id, n), 'folders.delete': id => store.deleteFolder(id),
+    'folders.favorite': (id, on) => store.setFavorite(id, on), 'folders.markAllRead': id => store.markAllRead(id), 'folders.empty': id => store.emptyFolder(id),
+
+    'messages.layout': q => store.search.guard(() => store.layout(q)) ?? { total: 0, groups: [] },
+    'messages.page': (q, off, n) => store.search.guard(() => store.page(q, off, n)) ?? [],
+    'messages.locate': (q, id) => store.search.guard(() => store.locate(q, id)) ?? -1,
+    'messages.ids': (q, off, n) => store.search.guard(() => store.ids(q, off, n)) ?? [],
+    'messages.get': async id => {
+      const m = store.message(id); if (!m) return null;
+      const r = store.recipients(id), ob = store.db.get<Row>('SELECT state, error, send_after FROM outbox WHERE message_id=?', id);
+      const p = m.bodyState === 1 ? await parsed(id) : null;
+      if (!p && m.bodyState !== 2) manager.fetchSoon(m.accountId, id);
+      const { remoteId: _r, uid: _u, messageId: _m, bodyState: _b, content: _c, ...row } = m;
+      const invite = p?.calendar ? readInvite(p.calendar) : null;
+      return { ...row, toList: r.to, ccList: r.cc, bccList: r.bcc, replyTo: r.replyTo,
+        attachments: p ? p.parts.map((x, index) => ({ index, name: x.name, mime: x.mime, size: x.size, inline: x.inline || (invite !== null && /^text\/calendar/i.test(x.mime)), blocked: BLOCKED.test(x.name) })) : [],
+        body: p ? 'ready' : m.bodyState === 2 ? 'unavailable' : 'pending', bodyError: store.db.get<Row>('SELECT body_error e FROM messages WHERE id=?', id)?.e ?? undefined,
+        hasRemoteImages: p ? hasRemoteImages(p) : false, invite, outbox: ob ? { state: ob.state, error: ob.error ?? undefined, sendAfter: ob.send_after } : undefined } satisfies MessageDetail;
+    },
+    'messages.setRead': (ids, v, quiet) => store.setRead(ids, v, !quiet), 'messages.setFlag': (ids, f) => store.setFlag(ids, f), 'messages.setCategories': (ids, c) => store.setCategoriesOf(ids, c),
+    'messages.move': (ids, f) => store.move(ids, f), 'messages.archive': ids => store.archive(ids), 'messages.junk': (ids, j) => store.junk(ids, j), 'messages.delete': (ids, p) => store.remove(ids, p),
+    'messages.undo': () => store.undo(), 'messages.related': id => store.related(id),
+    'messages.source': async id => { await need(id); return store.raw(id)!.toString('utf8').slice(0, 5e6); },
+
+    'compose.create': i => composer.create(i), 'compose.load': id => composer.load(id), 'compose.save': d => composer.save(d), 'compose.attach': (id, f) => composer.attach(id, f), 'compose.detach': (id, f) => composer.detach(id, f),
+    'compose.send': id => composer.send(id), 'compose.recall': id => composer.recall(id), 'compose.close': id => { void composer.close(id).catch(fatal); }, 'compose.discard': id => composer.discard(id),
+    'compose.retry': id => { store.db.run("UPDATE outbox SET state='queued', error=NULL, attempts=0, send_after=? WHERE message_id=? AND state<>'sending'", Date.now(), id); store.onChange({ body: id }); },
+
+    'attachments.read': async (id, i) => { const p = (await need(id)).parts[i]; if (!p) throw new Error('That attachment could not be found.'); return { name: p.name, mime: p.mime, data: p.data }; },
+    'body.html': async (id, opts) => {
+      const p = await need(id), who = (a: { name: string; address: string }[]) => a.map(x => esc(x.name ? `${x.name} <${x.address}>` : x.address)).join('; ');
+      const header = opts.print ? `<div class="lk-head"><h1>${esc(p.subject || '(no subject)')}</h1><b>From:</b> ${who([p.from])}<br><b>Sent:</b> ${esc(new Date(store.message(id)!.received).toLocaleString())}<br><b>To:</b> ${who(p.to)}${p.cc.length ? `<br><b>Cc:</b> ${who(p.cc)}` : ''}</div>` : undefined;
+      return bodyDocument(p, id, { ...opts, header });
+    },
+    'body.part': async (id, cid) => { const f = composer.file(id, cid); if (f) return f; const p = (await parsed(id))?.parts.find(x => x.cid === cid); return p ? { mime: p.mime, data: p.data } : null; },
+
+    'contacts.list': s => pim.contacts(s), 'contacts.save': c => pim.saveContact(c), 'contacts.delete': id => pim.deleteContact(id), 'contacts.suggest': p => pim.suggest(p),
+    'events.range': (a, b) => pim.events(a, b), 'events.save': e => pim.saveEvent(e), 'events.delete': id => pim.deleteEvent(id),
+    'invites.respond': async (messageId, response) => {
+      const m = store.message(messageId)!, p = await need(messageId), invite = p.calendar && readInvite(p.calendar), a = store.account(m.accountId);
+      if (!p.calendar || !invite) throw new Error('This message has no meeting invitation.');
+      if (a.kind === 'graph') store.queue(a.id, 'event-respond', null, null, { uid: invite.uid, response });
+      else {
+        if (response !== 'declined') pim.saveEvent({ accountId: a.id, subject: invite.subject, location: invite.location, notes: '', start: invite.start, end: invite.end, allDay: invite.allDay, showAs: response === 'tentative' ? 'tentative' : 'busy', category: '', reminderMinutes: 15, attendees: [] });
+        const word = { accepted: 'Accepted', tentative: 'Tentative', declined: 'Declined' }[response];
+        if (a.kind === 'imap' && invite.organizer) {
+          const raw = await buildMail({ from: { name: a.name, address: a.email }, to: [{ name: '', address: invite.organizer }], cc: [], bcc: [], subject: `${word}: ${invite.subject}`, html: `<p>${word}: ${esc(invite.subject)}</p>`, importance: 1, readReceipt: false, messageId: newMessageId(a.email), files: [{ name: 'invite.ics', mime: 'text/calendar; method=REPLY; charset=utf-8', data: Buffer.from(buildReply(p.calendar, { name: a.name, address: a.email }, response)) }] });
+          const out = store.role(a.id, 'outbox'), s = await summarize(raw), id = store.insert(a.id, out.id, { ...s, isRead: true, flag: 0, received: Date.now() });
+          store.saveBodies([{ id, raw }]);
+          store.db.run('INSERT INTO outbox(message_id,account_id,state,send_after,envelope) VALUES(?,?,?,?,?)', id, a.id, 'queued', Date.now(), JSON.stringify({ from: a.email, to: [invite.organizer], mode: 'new', sourceId: null }));
+          store.onChange({ messages: [out.id], folders: true });
+        }
+      }
+      store.setAnswered(messageId, 'answered');
+    },
+    'tasks.list': () => pim.tasks(), 'tasks.save': t => pim.saveTask(t), 'tasks.delete': id => pim.deleteTask(id),
+    'rules.list': () => manager.rules.list(), 'rules.save': r => manager.rules.save(r), 'rules.delete': id => manager.rules.delete(id), 'rules.run': (id, f) => manager.rules.run(id, f),
+    'categories.list': () => store.categories(), 'categories.save': c => store.setCategories(c),
+    'settings.get': () => store.settings(), 'settings.set': p => { const s = store.setSettings(p); o.emit({ type: 'settings', settings: s }); return s; },
+
+    'health.status': status,
+    'health.check': async () => {
+      if (checking) return status();
+      checking = true; o.emit({ type: 'health' });
+      try {
+        if (await backup() === 'damaged') return await status();
+        let bad = 0;
+        for (const f of store.content.list()) if (!await store.content.verify(f)) { bad++; await store.repairContent(f); }
+        store.vault.checked();
+        if (!bad) store.vault.note('ok', `Checked ${store.stats().messages.toLocaleString()} messages and everything is in order.`);
+      } finally { checking = false; o.emit({ type: 'health' }); }
+      return status();
+    },
+    'health.backup': async () => { if (await backup() === 'ok') store.vault.note('ok', 'Backed up the mail index.'); return status(); },
+    'import.start': (k, p) => jobs.startImport(k, p), 'export.start': (f, k, p) => jobs.startExport(f, k, p), 'jobs.cancel': id => jobs.cancel(id),
+    'sync.now': id => manager.wake('full', id),
+  };
+
+  return {
+    store, manager, api,
+    /** Put back anything a restored index is missing, then start work. */
+    async start() {
+      if (store.vault.restored) { o.emit({ type: 'engine', state: 'repairing', message: 'Repairing your mailbox. Your mail is safe.' }); await store.reconcile(summarize); }
+      if (o.demo && !store.kv('demo')) { const { seedDemo } = await import('./demo.ts'); await seedDemo(store); store.setKv('demo', '1'); }
+      begin();
+    },
+    async call(method: string, args: unknown[]): Promise<unknown> {
+      const fn = Object.hasOwn(api, method) ? (api as Record<string, (...a: unknown[]) => unknown>)[method] : undefined;
+      if (!fn) throw new Error(`Unknown request ${method}`);
+      try { return await fn(...args); } catch (e) { if (isDamage(e)) o.onFatal(e); throw e; }
+    },
+    async stop() { stopping = true; if (timer) clearTimeout(timer); await manager.stop(); store.close(); },
+  };
+}

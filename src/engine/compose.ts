@@ -1,0 +1,195 @@
+import type { Address, ComposeMode, Draft, DraftAttachment } from '../shared/types.ts';
+import { buildMail, esc, innerHtml, newMessageId, parseMail, previewOf, type Parsed } from './mime.ts';
+import type { MailStore } from './store/mailstore.ts';
+import type { Row } from './store/db.ts';
+import type { Envelope } from './provider.ts';
+
+type Data = Pick<Draft, 'mode' | 'sourceId' | 'to' | 'cc' | 'bcc' | 'subject' | 'html' | 'importance' | 'readReceipt'> & { savedAt: number };
+export type CreateInput = { mode: ComposeMode; sourceId?: number; accountId?: string; mailto?: string; to?: Address[] };
+
+/** Drafts are saved like any other mail: on disk before the call returns, and in the Drafts folder from the first save. */
+export class Composer {
+  private store: MailStore;
+  constructor(store: MailStore) { this.store = store; }
+
+  private mine() { return new Set(this.store.accounts().map(a => a.email.toLowerCase()).filter(Boolean)); }
+  private async source(id: number) {
+    const m = this.store.message(id), raw = m && this.store.raw(id);
+    if (!m || !raw) throw new Error('This message is still downloading. Try again in a moment.');
+    return { m, p: await parseMail(raw, m.content!.hash) };
+  }
+
+  async create(input: CreateInput): Promise<Draft> {
+    const { store } = this, s = store.settings();
+    const src = input.sourceId !== undefined && input.mode !== 'new' ? await this.source(input.sourceId) : null;
+    const accounts = store.accounts();
+    const accountId = input.accountId ?? src?.m.accountId ?? (accounts.find(a => a.kind !== 'local') ?? accounts[0]!).id;
+    const d: Data = { mode: input.mode, sourceId: input.sourceId ?? null, to: input.to ?? [], cc: [], bcc: [], subject: '', html: '', importance: 1, readReceipt: false, savedAt: Date.now() };
+    if (input.mailto) Object.assign(d, readMailto(input.mailto));
+    const sigId = src ? s.signatureReply : s.signatureNew, sig = s.signatures.find(x => x.id === sigId)?.html;
+    d.html = `${d.html || '<p><br></p>'}${sig ? `<div id="lookout-signature">${sig}</div>` : ''}`;
+    if (src) {
+      const { p } = src, mine = this.mine(), not = (a: Address) => !mine.has(a.address.toLowerCase());
+      if (input.mode === 'forward') d.subject = `FW: ${strip(p.subject)}`;
+      else {
+        d.subject = `RE: ${strip(p.subject)}`;
+        // Replying to something you sent carries on with the people you sent it to.
+        d.to = not(p.from) ? (p.replyTo.length ? p.replyTo : [p.from]) : p.to;
+        if (input.mode === 'replyAll') { const have = new Set(d.to.map(a => a.address.toLowerCase())); d.cc = [...p.to, ...p.cc].filter(a => not(a) && !have.has(a.address.toLowerCase()) && have.add(a.address.toLowerCase())); }
+      }
+      d.html += `<div id="lookout-quote">${quoteHead(p)}${innerHtml(p).body}</div>`;
+    }
+    const drafts = store.role(accountId, 'drafts'), account = store.account(accountId);
+    const files = src ? src.p.parts.filter(x => x.inline || input.mode === 'forward') : [];
+    const refs = files.length ? store.content.put(files.map(f => ({ raw: f.data, origin: { account: accountId, folder: '', role: null, remoteId: null, received: Date.now(), isRead: true, flag: 0, kind: 'file' as const } }))) : [];
+    const id = store.db.tx(() => {
+      const id = store.insert(accountId, drafts.id, { subject: d.subject, from: { name: account.name, address: account.email }, to: d.to, cc: d.cc, received: Date.now(), size: 0, isRead: true, flag: 0, isDraft: true, hasAttachments: files.some(f => !f.inline) });
+      store.db.run('UPDATE messages SET body_state=1 WHERE id=?', id);
+      store.db.run('INSERT INTO drafts VALUES(?,?)', id, JSON.stringify(d));
+      files.forEach((f, i) => store.db.run('INSERT INTO draft_files(message_id,name,mime,size,cid,content_hash,content_shard) VALUES(?,?,?,?,?,?,?)', id, f.name, f.mime, f.size, f.inline ? f.cid : null, refs[i]!.hash, refs[i]!.shard));
+      return id;
+    });
+    store.onChange({ messages: [drafts.id], folders: true });
+    return this.load(id);
+  }
+
+  private files(id: number): DraftAttachment[] { return this.store.db.all<Row>('SELECT id, name, mime, size, cid FROM draft_files WHERE message_id=? ORDER BY id', id).map(f => ({ id: f.id, name: f.name, mime: f.mime, size: f.size, cid: f.cid ?? undefined })); }
+  private data(id: number): Data | null { const r = this.store.db.get<{ data: string }>('SELECT data FROM drafts WHERE message_id=?', id); return r ? JSON.parse(r.data) : null; }
+  private draft(id: number, d: Data): Draft { return { id, accountId: this.store.message(id)!.accountId, ...d, attachments: this.files(id) }; }
+
+  async load(id: number): Promise<Draft> {
+    const { store } = this, m = store.message(id);
+    if (!m) throw new Error('This draft no longer exists.');
+    let d = this.data(id);
+    if (!d) {
+      // Written on another device, or closed earlier: open it from the message itself.
+      const { p } = await this.source(id);
+      const saved = JSON.parse(p.header('x-lookout-draft') ?? '{}') as { mode?: ComposeMode; sourceId?: number };
+      d = { mode: saved.mode ?? 'new', sourceId: saved.sourceId ?? null, to: p.to, cc: p.cc, bcc: p.bcc, subject: p.subject, html: innerHtml(p).body, importance: p.importance, readReceipt: Boolean(p.header('disposition-notification-to')), savedAt: m.received };
+      const refs = p.parts.length ? store.content.put(p.parts.map(f => ({ raw: f.data, origin: { account: m.accountId, folder: '', role: null, remoteId: null, received: Date.now(), isRead: true, flag: 0, kind: 'file' as const } }))) : [];
+      store.db.tx(() => {
+        store.db.run('INSERT INTO drafts VALUES(?,?)', id, JSON.stringify(d));
+        p.parts.forEach((f, i) => store.db.run('INSERT INTO draft_files(message_id,name,mime,size,cid,content_hash,content_shard) VALUES(?,?,?,?,?,?,?)', id, f.name, f.mime, f.size, f.inline ? f.cid : null, refs[i]!.hash, refs[i]!.shard));
+      });
+    }
+    return this.draft(id, d);
+  }
+
+  save(input: Omit<Draft, 'attachments' | 'savedAt'>): Draft {
+    const { store } = this, m = store.message(input.id), old = this.data(input.id);
+    if (!m || !old) throw new Error('This draft no longer exists.');
+    const d: Data = { mode: old.mode, sourceId: old.sourceId, to: input.to, cc: input.cc, bcc: input.bcc, subject: input.subject, html: input.html, importance: input.importance, readReceipt: input.readReceipt, savedAt: Date.now() };
+    const account = store.account(input.accountId), files = this.files(input.id);
+    store.db.tx(() => {
+      store.db.run('UPDATE drafts SET data=? WHERE message_id=?', JSON.stringify(d), input.id);
+      if (account.id !== m.accountId) {
+        // The From account changed, so the draft belongs in that account's Drafts folder now.
+        if (m.remoteId) store.queue(m.accountId, 'draft-delete', null, m.remoteId, { from: m.folderId, uid: m.uid });
+        store.db.run('UPDATE messages SET account_id=?, folder_id=?, remote_id=NULL, uid=NULL WHERE id=?', account.id, store.role(account.id, 'drafts').id, input.id);
+      }
+      store.db.run('UPDATE messages SET subject=?, from_name=?, from_addr=?, to_text=?, recipients=?, received=?, preview=?, importance=?, has_attachments=?, size=?, index_state=0 WHERE id=?', d.subject, account.name, account.email,
+        d.to.map(a => a.name || a.address).join('; '), JSON.stringify({ to: d.to, cc: d.cc, bcc: d.bcc, replyTo: [] }), d.savedAt, previewOf({ html: d.html } as Parsed), d.importance, Number(files.some(f => !f.cid)), d.html.length + files.reduce((n, f) => n + f.size, 0), input.id);
+    });
+    store.onChange({ messages: [m.folderId, store.message(input.id)!.folderId] });
+    return this.draft(input.id, d);
+  }
+
+  attach(id: number, files: { name: string; mime: string; data: Uint8Array; cid?: string }[]): Draft {
+    const { store } = this, d = this.data(id), m = store.message(id);
+    if (!d || !m) throw new Error('This draft no longer exists.');
+    const total = this.files(id).reduce((n, f) => n + f.size, 0) + files.reduce((n, f) => n + f.data.length, 0);
+    if (total > 150 * 2 ** 20) throw new Error('Attachments can\'t add up to more than 150 MB. Share large files with a link instead.');
+    const refs = store.content.put(files.map(f => ({ raw: f.data, origin: { account: m.accountId, folder: '', role: null, remoteId: null, received: Date.now(), isRead: true, flag: 0, kind: 'file' as const } })));
+    store.db.tx(() => { files.forEach((f, i) => store.db.run('INSERT INTO draft_files(message_id,name,mime,size,cid,content_hash,content_shard) VALUES(?,?,?,?,?,?,?)', id, f.name, f.mime, f.data.length, f.cid ?? null, refs[i]!.hash, refs[i]!.shard)); });
+    return this.draft(id, d);
+  }
+  detach(id: number, fileId: number): Draft {
+    const f = this.store.db.get<Row>('SELECT content_hash, content_shard FROM draft_files WHERE id=? AND message_id=?', fileId, id);
+    this.store.db.run('DELETE FROM draft_files WHERE id=? AND message_id=?', fileId, id);
+    if (f) this.store.dropContent([{ hash: f.content_hash, shard: f.content_shard }]);
+    return this.draft(id, this.data(id)!);
+  }
+  file(id: number, cid: string) { const f = this.store.db.get<Row>('SELECT mime, content_hash, content_shard FROM draft_files WHERE message_id=? AND cid=?', id, cid); return f ? { mime: f.mime as string, data: this.store.content.get({ hash: f.content_hash, shard: f.content_shard }) } : null; }
+
+  private async build(id: number, d: Data, final: boolean): Promise<Buffer> {
+    const { store } = this, m = store.message(id)!, account = store.account(m.accountId);
+    const files = store.db.all<Row>('SELECT * FROM draft_files WHERE message_id=? ORDER BY id', id).map(f => ({ name: f.name, mime: f.mime, cid: f.cid, data: store.content.get({ hash: f.content_hash, shard: f.content_shard }) }));
+    let thread: { inReplyTo: string; references: string[] } | null = null;
+    if (d.sourceId && d.mode !== 'new') try { const { p } = await this.source(d.sourceId); if (p.messageId) thread = { inReplyTo: p.messageId, references: [...p.references, p.messageId].slice(-30) }; } catch { /* the original is gone; the reply still goes */ }
+    return buildMail({ ...d, from: { name: account.name, address: account.email }, files, messageId: newMessageId(account.email), ...(thread ?? {}), headers: final ? {} : { 'X-Lookout-Draft': JSON.stringify({ mode: d.mode, sourceId: d.sourceId }) } });
+  }
+  /** Replace the working copy with the finished message, in one step. */
+  private settle(id: number, raw: Buffer, messageId: string | null, more: () => void) {
+    const { store } = this;
+    store.saveBodies([{ id, raw }]);
+    const files = store.db.all<Row>('SELECT content_hash h, content_shard s FROM draft_files WHERE message_id=?', id);
+    store.db.tx(() => { store.db.run('UPDATE messages SET message_id=? WHERE id=?', messageId, id); store.db.run('DELETE FROM drafts WHERE message_id=?', id); store.db.run('DELETE FROM draft_files WHERE message_id=?', id); more(); });
+    store.dropContent(files.map(f => ({ hash: f.h, shard: f.s })));
+  }
+
+  async close(id: number): Promise<void> {
+    const { store } = this, d = this.data(id), m = store.message(id);
+    if (!d || !m || store.db.get('SELECT 1 FROM outbox WHERE message_id=?', id)) return;
+    const untouched = !d.to.length && !d.cc.length && !d.bcc.length && !d.subject && !this.files(id).length && !previewOf({ html: d.html.replace(/<div id="lookout-signature">[\s\S]*?<\/div>/, '') } as Parsed);
+    if (untouched) { this.discard(id); return; }
+    const raw = await this.build(id, d, false), p = await parseMail(raw);
+    if (!this.data(id)) return; // sent or discarded while this was being built
+    this.settle(id, raw, p.messageId, () => { if (store.account(m.accountId).kind !== 'local') store.queue(m.accountId, 'draft', id, m.remoteId, { from: m.folderId, uid: m.uid }); });
+    store.onChange({ messages: [m.folderId] });
+  }
+  discard(id: number) {
+    const { store } = this, m = store.message(id);
+    if (!m) return;
+    const files = store.db.all<Row>('SELECT content_hash h, content_shard s FROM draft_files WHERE message_id=?', id);
+    store.db.tx(() => { if (m.remoteId) store.queue(m.accountId, 'draft-delete', null, m.remoteId, { from: m.folderId, uid: m.uid }); store.db.run('DELETE FROM messages WHERE id=?', id); });
+    store.dropContent([...files.map(f => ({ hash: f.h as string, shard: f.s as number })), ...(m.content ? [m.content] : [])]);
+    store.onChange({ messages: [m.folderId], folders: true });
+  }
+
+  async send(id: number): Promise<{ outboxId: number; sendAfter: number }> {
+    const { store } = this, d = this.data(id), m = store.message(id);
+    if (!d || !m) throw new Error('This draft no longer exists.');
+    const everyone = [...d.to, ...d.cc, ...d.bcc];
+    if (!everyone.length) throw new Error('Add at least one person to send this to.');
+    const bad = everyone.find(a => !/^[^\s@<>,;]+@[^\s@<>,;]+$/.test(a.address));
+    if (bad) throw new Error(`"${bad.address || bad.name}" isn't a complete email address.`);
+    const account = store.account(m.accountId);
+    if (account.kind === 'local' && !store.kv('demo')) throw new Error('Add an email account before sending.');
+    const raw = await this.build(id, d, true), p = await parseMail(raw);
+    const sendAfter = Date.now() + store.settings().undoSendSeconds * 1000, outbox = store.role(m.accountId, 'outbox');
+    const envelope: Envelope = { from: account.email, to: [...new Set(everyone.map(a => a.address))] };
+    this.settle(id, raw, p.messageId, () => {
+      if (m.remoteId) store.queue(m.accountId, 'draft-delete', null, m.remoteId, { from: m.folderId, uid: m.uid });
+      store.db.run('UPDATE messages SET folder_id=?, remote_id=NULL, uid=NULL, is_draft=0, is_read=1, received=?, thread_key=? WHERE id=?', outbox.id, Date.now(), p.references[0] ?? p.inReplyTo ?? p.messageId, id);
+      store.db.run('INSERT INTO outbox(message_id,account_id,state,send_after,envelope) VALUES(?,?,?,?,?)', id, m.accountId, 'queued', sendAfter, JSON.stringify({ ...envelope, mode: d.mode, sourceId: d.sourceId }));
+    });
+    for (const a of everyone) store.remember(a);
+    store.onChange({ messages: [m.folderId, outbox.id], folders: true });
+    return { outboxId: id, sendAfter };
+  }
+  async recall(id: number): Promise<Draft | null> {
+    const { store } = this, o = store.db.get<Row>('SELECT * FROM outbox WHERE message_id=?', id), m = store.message(id);
+    if (!o || !m || o.state === 'sending') return null;
+    const e = JSON.parse(o.envelope), drafts = store.role(m.accountId, 'drafts');
+    store.db.tx(() => { store.db.run('DELETE FROM outbox WHERE message_id=?', id); store.db.run('UPDATE messages SET folder_id=?, is_draft=1 WHERE id=?', drafts.id, id); });
+    store.onChange({ messages: [m.folderId, drafts.id], folders: true });
+    const d = await this.load(id);
+    store.db.run("UPDATE drafts SET data=json_set(data,'$.mode',?,'$.sourceId',?) WHERE message_id=?", e.mode, e.sourceId, id);
+    return { ...d, mode: e.mode, sourceId: e.sourceId };
+  }
+}
+
+const strip = (s: string) => s.replace(/^\s*((re|fw|fwd|aw|wg|sv|vs|tr|rv)\s*(\[\d+\])?:\s*)+/i, '');
+function quoteHead(p: Parsed) {
+  const who = (a: Address[]) => a.map(x => x.name && x.name !== x.address ? `${esc(x.name)} &lt;${esc(x.address)}&gt;` : esc(x.address)).join('; ');
+  const sent = new Date(p.date).toLocaleString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+  return `<div style="border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0 0 0;margin-top:12pt"><p style="margin:0 0 12pt"><b>From:</b> ${who([p.from])}<br><b>Sent:</b> ${esc(sent)}<br><b>To:</b> ${who(p.to)}${p.cc.length ? `<br><b>Cc:</b> ${who(p.cc)}` : ''}<br><b>Subject:</b> ${esc(p.subject)}</p></div>`;
+}
+/** mailto: links can fill in the message, but never attach a file. */
+export function readMailto(url: string): Partial<Data> {
+  try {
+    const u = new URL(url), q = u.searchParams;
+    const people = (s: string | null) => (s ?? '').split(/[,;]/).map(a => a.trim()).filter(Boolean).map(address => ({ name: '', address }));
+    return { to: [...people(decodeURIComponent(u.pathname)), ...people(q.get('to'))], cc: people(q.get('cc')), bcc: people(q.get('bcc')), subject: (q.get('subject') ?? '').slice(0, 1000), html: q.get('body') ? `<p>${esc(q.get('body')!.slice(0, 100_000)).replace(/&#13;|\r/g, '').replace(/\n/g, '<br>')}</p>` : '' };
+  } catch { return {}; }
+}
