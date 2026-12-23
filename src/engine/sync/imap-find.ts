@@ -13,14 +13,17 @@ export type Rule = (known: Traits, there: Traits) => boolean;
 export const searchable = (id: string | null | undefined): id is string => typeof id === 'string' && id.length <= 998 && /^<[\x21-\x3b\x3d\x3f-\x7e]+>$/.test(id);
 
 const flat = (s: string) => s.normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase(), second = (ms: number) => Math.floor(ms / 1000);
-const facts: Rule = (a, b) => (!a.size || a.size === b.size) && (!a.received || second(a.received) === second(b.received ?? 0));
+// Some servers understate the size, and the one kept here is the real one once a message has been downloaded.
+const facts: Rule = (a, b) => (!a.size || b.size! <= a.size) && (!a.received || second(a.received) === second(b.received ?? 0));
 const words: Rule = (a, b) => (a.subject === undefined || flat(a.subject) === flat(b.subject ?? '')) && (a.from === undefined || flat(a.from) === flat(b.from ?? ''));
 /** Agrees in everything that is known. The rule wherever a mistake could move or delete someone else's message. */
 export const certain: Rule = (a, b) => a.id !== null && a.id === b.id && facts(a, b) && words(a, b);
+/** The better match where two messages would do, such as the same one received directly and through a mailing list. */
+export const exact: Rule = (a, b) => certain(a, b) && (!a.size || a.size === b.size);
 /** For what this computer wrote itself, in folders nobody else can put mail in. A server may file its own copy, with another size and time. */
 export const ours: Rule = (a, b) => a.id !== null && a.id === b.id && words(a, b);
 /** Good enough to keep showing a message the server has renumbered, when nothing else lays claim to it. */
-export const likely: Rule = (a, b) => ours(a, b) || a.id !== null && a.id === b.id && Boolean(a.size && a.received) && facts(a, b);
+export const likely: Rule = (a, b) => ours(a, b) || a.id !== null && a.id === b.id && Boolean(a.size && a.received) && a.size === b.size && facts(a, b);
 
 export const ofRow = (m: MessageRec): Traits => ({ id: m.messageId, size: m.size, received: m.received, subject: m.subject, from: m.fromAddr });
 export const ofRemote = (m: RemoteMessage): Traits => ({ id: m.messageId ?? null, size: m.size, received: m.received, subject: m.subject, from: m.from.address });

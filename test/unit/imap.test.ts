@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { MessageStructureObject } from 'imapflow';
 import { imapProblem } from '../../src/engine/sync/imap-errors.ts';
-import { certain, likely, ours, searchable, type Traits } from '../../src/engine/sync/imap-find.ts';
+import { certain, exact, likely, ours, searchable, type Traits } from '../../src/engine/sync/imap-find.ts';
 import { importance, planFolders, type Listed } from '../../src/engine/sync/imap-folders.ts';
 import { clientOptions, LARGEST } from '../../src/engine/sync/imap-line.ts';
 import { fromKeyword, hasAttachments, importanceOf, ranges, toKeyword, toMessage, toState } from '../../src/engine/sync/imap-messages.ts';
@@ -41,7 +41,7 @@ test('only a complete Message-ID is looked for, and it takes more than that to b
   for (const id of ['<a@b>', '<CAF+x=1_2.3%$!@mail.example.com>', '<no-at-sign>']) assert.equal(searchable(id), true, id);
   for (const id of [null, undefined, '', '@', '<', '>', '<>', '@example.com', 'a@b', '<a@b', 'a@b>', '<a@b> <c@d>', '<a b@c>', '<a<b@c>', '<a@b>\r\nX', '<é@b>', ' <a@b>', `<${'a'.repeat(1000)}@b>`]) assert.equal(searchable(id), false, String(id));
   const real: Traits = { id: '<a@b>', size: 900, received: 1_700_000_000_500, subject: 'Signed  order', from: 'Bob@b.example' }, there = { ...real, received: 1_700_000_000_000, subject: 'Signed order ', from: 'bob@b.example' };
-  assert.deepEqual([certain, ours, likely].map(f => f(real, there)), [true, true, true]);
+  assert.deepEqual([certain, exact, ours, likely].map(f => f(real, there)), [true, true, true, true]); assert.deepEqual([certain, exact].map(f => f(real, { ...there, size: 890 })), [true, false], 'some servers understate the size');
   for (const [other, ...want] of [[{ id: '<A@b>' }, false, false, false], [{ size: 901 }, false, true, true], [{ received: 1_700_000_001_000 }, false, true, true], [{ subject: 'Cheap watches' }, false, false, true], [{ from: 'eve@evil.example', size: 1 }, false, false, false]] as const) assert.deepEqual([certain, ours, likely].map(f => f(real, { ...there, ...other })), want, JSON.stringify(other));
   assert.equal(certain({ id: '<a@b>' }, there), true, 'nothing else known'); assert.equal(certain({ id: null, size: 900 }, { ...there, id: null }), false);
 });

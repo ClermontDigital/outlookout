@@ -4,7 +4,7 @@ import type { ServerConfig } from '../../shared/types.ts';
 import { MailError, type Context, type Envelope, type Provider } from '../provider.ts';
 import { parseMail } from '../mime.ts';
 import { imapKey, type FolderRec, type MessageRec, type Op, type RemoteMessage, type RemoteState } from '../store/mailstore.ts';
-import { certain, likely, ofRemote, ours, type Traits } from './imap-find.ts';
+import { certain, exact, likely, ofRemote, ours, type Traits } from './imap-find.ts';
 import { importance, planFolders, type FolderPlan } from './imap-folders.ts';
 import { LARGEST, Line, pause } from './imap-line.ts';
 import { HEADERS, isDeleted, ranges, toMessage, toState } from './imap-messages.ts';
@@ -308,7 +308,7 @@ export class ImapProvider implements Provider {
     for (const m of list) {
       const same = (m.messageId ? rows.get(m.messageId) ?? [] : []).filter(w => !w.taken), is = ofRemote(m);
       if (!same.length || store.db.get('SELECT 1 FROM messages WHERE account_id=? AND remote_id=? UNION ALL SELECT 1 FROM ops WHERE account_id=? AND remote_key=?', accountId, m.remoteId, accountId, m.remoteId)) { sure.push(m); continue; }
-      const maybe = same.filter(w => own ? ours(w.is, is) : likely(w.is, is)), row = same.find(w => certain(w.is, is)) ?? (accept?.(m) ? maybe.find(w => own || !w.moving) : undefined);
+      const maybe = same.filter(w => own ? ours(w.is, is) : likely(w.is, is)), row = same.find(w => exact(w.is, is)) ?? (accept?.(m) ? maybe.find(w => own || !w.moving || certain(w.is, is)) : undefined);
       if (row) { row.taken = true; store.setRemoteId(row.id, m.remoteId, m.uid); }
       (row || !maybe.length ? sure : doubt).push(m);
     }

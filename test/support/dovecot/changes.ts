@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import { rmSync } from 'node:fs';
+import path from 'node:path';
 import { after, test } from 'node:test';
+import type { ImapFlow } from 'imapflow';
 import { Composer } from '../../../src/engine/compose.ts';
+import { summarize } from '../../../src/engine/mime.ts';
 import { app, matches, newUser, truth, type App } from './app.ts';
 import { startDovecot, type Flavour, type Seed } from './server.ts';
 
@@ -13,6 +17,8 @@ const ids = (a: App, folder: string, ...subjects: string[]) => subjects.map(s =>
 export async function changes(flavour: Flavour) {
   const s = await startDovecot(flavour), skip = typeof s === 'string' ? s : false, server = s as Exclude<typeof s, string>, top = flavour === 'basic' ? 'INBOX.' : '';
   after(() => skip || server.stop());
+  /** A folder made anew, so everything in it gets other numbers. A server being put back from a backup drops its connections first; without that it may still take a change for the old folder. */
+  const replace = async (c: ImapFlow, folder: string) => { server.wire.cut(); await c.mailboxDelete(folder); await c.mailboxCreate(folder); };
   const begin = async (t: { after(fn: () => unknown): void }, n = 12, folders: Record<string, number | Seed[]> = { Work: 0 }, over?: (i: number) => Seed) => {
     const u = newUser(); await server.seed(u, 'INBOX', many(n, over));
     for (const [f, k] of Object.entries(folders)) await server.seed(u, f, typeof k !== 'number' ? k : many(k, i => ({ subject: `${f}${i + 1}`, id: `${f}${i + 1}` })));
@@ -95,7 +101,7 @@ export async function changes(flavour: Flavour) {
     const { a, c, u, real, settle } = await begin(t, 3, { Work: 10, Other: 0 }), other = a.folder('Other').id;
     // Deleted for good, moved, flagged: all by number, and every number is about to mean a different message.
     a.store.remove(ids(a, 'Work', 'Work1'), true); a.store.move(ids(a, 'Work', 'Work2'), other); a.store.setFlag(ids(a, 'Work', 'Work3'), 1); a.store.setRead(ids(a, 'Work', 'Work4'), true);
-    await c.mailboxDelete(`${top}Work`); await c.mailboxCreate(`${top}Work`); await server.seed(u, 'Work', many(10, i => ({ subject: `Work${10 - i}`, id: `Work${10 - i}` })));
+    await replace(c, `${top}Work`); await server.seed(u, 'Work', many(10, i => ({ subject: `Work${10 - i}`, id: `Work${10 - i}` })));
     await settle();
     assert.deepEqual((await real('Work')).sort(), ['Work10 unread', 'Work3 unread flagged', 'Work4 read', ...[5, 6, 7, 8, 9].map(n => `Work${n} unread`)]); assert.deepEqual(await real('Other'), ['Work2 unread']);
   });
@@ -103,12 +109,12 @@ export async function changes(flavour: Flavour) {
     const { a, c, u, real, settle } = await begin(t, 3, { Work: 6, Other: 6 }), other = a.folder('Other').id;
     a.store.move(ids(a, 'Work', 'Work1'), other); a.store.remove([a.find('Other', 'Work1').id], true); a.store.remove(ids(a, 'Other', 'Other6'), true); a.store.db.run('UPDATE ops SET created=created+86400000');
     await a.provider.execute(a.store.nextOp(a.id)!); a.store.opDone(a.store.nextOp(a.id)!.id); // moved, not yet deleted
-    await c.mailboxDelete(`${top}Other`); await c.mailboxCreate(`${top}Other`); await server.seed(u, 'Other', many(8, i => { const x = ['Work1', 'x2', 'x3', 'x4', 'x5', 'x6', 'x7', 'Other6'][i]!; return { subject: x, id: x }; }));
+    await replace(c, `${top}Other`); await server.seed(u, 'Other', many(8, i => { const x = ['Work1', 'x2', 'x3', 'x4', 'x5', 'x6', 'x7', 'Other6'][i]!; return { subject: x, id: x }; }));
     await settle(); assert.deepEqual((await real('Other')).sort(), ['x2', 'x3', 'x4', 'x5', 'x6', 'x7'].map(x => `${x} unread`)); assert.equal((await real('Work')).length, 5);
   });
   test('if the message to delete has gone after renumbering, nothing is deleted in its place', { skip }, async t => {
     const { a, c, u, real, settle } = await begin(t, 3, { Work: 6 }); a.store.remove(ids(a, 'Work', 'Work1', 'Work2'), true);
-    await c.mailboxDelete(`${top}Work`); await c.mailboxCreate(`${top}Work`); await server.seed(u, 'Work', many(4, i => { const x = ['Work5', 'Work6', 'new1', 'new2'][i]!; return { subject: x, id: x }; }));
+    await replace(c, `${top}Work`); await server.seed(u, 'Work', many(4, i => { const x = ['Work5', 'Work6', 'new1', 'new2'][i]!; return { subject: x, id: x }; }));
     await settle(); assert.deepEqual((await real('Work')).sort(), ['Work5 unread', 'Work6 unread', 'new1 unread', 'new2 unread']);
   });
 
@@ -120,7 +126,7 @@ export async function changes(flavour: Flavour) {
     for (const f of ['Work', 'Inbox']) x.a.store.saveBodies(await Promise.all(x.a.rows(f).map(async m => ({ id: m.id, raw: await x.a.provider.fetchBody(x.a.store.message(m.id)!) }))));
     const at = (body: string) => x.a.store.messages(x.a.rows('Work').map(r => r.id)).find(m => x.a.store.raw(m.id)?.toString().includes(body))!.id;
     /** The server puts the folder back from a backup, and every message gets another number. */
-    const renumber = async (list: Seed[]) => { await x.c.mailboxDelete(`${top}Work`); await x.c.mailboxCreate(`${top}Work`); await server.seed(x.u, 'Work', list); };
+    const renumber = async (list: Seed[]) => { await replace(x.c, `${top}Work`); await server.seed(x.u, 'Work', list); };
     const bodies = async (f: string) => { const out: string[] = [], box = await x.c.mailboxOpen(top + f); if (box.exists) for await (const m of x.c.fetch('1:*', { source: true })) out.push(m.source!.toString().split('\r\n\r\n')[1]!.trim()); return out.sort(); };
     return { ...x, all, at, renumber, bodies };
   };
@@ -137,6 +143,7 @@ export async function changes(flavour: Flavour) {
   });
   test('of two messages with the same Message-ID, sender and subject, the one meant is deleted, or none', { skip }, async t => {
     const one = await strangers(t, real1, copied); one.a.store.remove([one.at('Not the real order')], true); await one.renumber([copied, ...one.all.slice(0, 5)]); await one.settle(); assert.deepEqual((await one.bodies('Work')).filter(x => /order/.test(x)), ['The real order.']);
+    const less = await strangers(t, real1, copied); less.a.store.db.run("UPDATE messages SET size=size+9 WHERE subject='Signed order'"); less.a.store.remove([less.at('The real order')], true); await less.renumber([...less.all].reverse()); await less.settle(); assert.deepEqual((await less.bodies('Work')).filter(x => /order/.test(x)), ['Not the real order, but a copy of its headers.'], 'on a server that understates sizes');
     const two = await strangers(t, real1, copied); two.a.store.remove([two.at('Not the real order')], true); await two.renumber(two.all.slice(0, 5)); await two.settle(); assert.deepEqual((await two.bodies('Work')).filter(x => /order/.test(x)), ['The real order.'], 'the copy is gone already');
     const three = await strangers(t, real1); three.a.store.remove([three.at('The real order')], true); await three.renumber([real1, real1]); await three.settle(); assert.equal((await three.bodies('Work')).length, 2, 'nothing tells them apart');
   });
@@ -162,6 +169,22 @@ export async function changes(flavour: Flavour) {
   test('a renumbered folder doesn\'t hold up later changes until the next full look at the server', { skip }, async t => {
     const { a, real, all, renumber } = await strangers(t); await a.sync(true); await renumber([...all].reverse()); a.store.setRead(ids(a, 'Work', 'Work1'), true); a.store.setRead(ids(a, 'Inbox', 'm1'), true);
     await a.sync(true); await a.sync(true); assert.equal(a.store.pendingOps(a.id), 0); assert.ok((await real('Work')).includes('Work1 read')); assert.ok((await real('INBOX')).includes('m1 read'));
+  });
+
+  test('with the index and its backups lost, everything is matched with the server again: nothing gone, nothing twice', { skip }, async t => {
+    const { a, c, real, settle } = await begin(t, 12, { Work: 5 }), sent = a.role('sent').id, composer = new Composer(a.store);
+    const draft = async (subject: string) => { const d = await composer.create({ mode: 'new' }); composer.save({ ...d, subject, html: `<p>${subject}</p>` }); await composer.close(d.id); };
+    const file = (subject: string) => { const raw = Buffer.from(`From: Me <me@example.com>\r\nTo: Bob <bob@example.com>\r\nSubject: ${subject}\r\nMessage-ID: <${subject}@example.com>\r\n\r\nDear Bob.\r\n`), id = a.store.insert(a.id, sent, { subject, from: { name: 'Me', address: 'me@example.com' }, to: [], messageId: `<${subject}@example.com>`, received: Date.now(), size: raw.length, isRead: true, flag: 0, hasAttachments: false }); a.store.saveBodies([{ id, raw }]); a.store.queue(a.id, 'append', id, null, { to: sent }); };
+    await draft('Plan'); file('Report'); a.store.setFlag(ids(a, 'Work', 'Work2'), 1); await settle(); // on the server by now
+    const rows = ['Inbox', 'Work', 'Drafts', 'Sent'].flatMap(f => a.rows(f)).filter(m => !a.store.raw(m.id)); a.store.saveBodies(await Promise.all(rows.map(async m => ({ id: m.id, raw: await a.provider.fetchBody(a.store.message(m.id)!) }))));
+    await draft('Idea'); file('Letter'); a.store.move(ids(a, 'Inbox', 'm3'), a.folder('Work').id); await a.close(); // only here when it happens
+    await c.mailboxOpen('INBOX'); await c.messageDelete('5', { uid: true }); await c.append('INBOX', 'Subject: meanwhile\r\nMessage-ID: <mw@example.com>\r\n\r\nx');
+    for (const f of ['mail.db', 'mail.db-wal', 'mail.db-shm', 'search.db', 'search.db-wal', 'search.db-shm', 'backup']) rmSync(path.join(a.dir, f), { recursive: true, force: true });
+    a.open(); assert.equal(a.store.vault.restored, true); assert.ok(await a.store.reconcile(summarize) >= 20); await settle();
+    assert.deepEqual([(await real('Drafts')).map(x => x.split(' ')[0]).sort(), (await real('Sent')).map(x => x.split(' ')[0]).sort()], [['Idea', 'Plan'], ['Letter', 'Report']]);
+    assert.deepEqual(a.subjects('Inbox').sort(), ['m1', 'm10', 'm11', 'm12', 'm2', 'm3', 'm4', 'm6', 'm7', 'm8', 'm9', 'meanwhile']); assert.equal(a.find('Work', 'Work2').flag, 1); assert.equal(a.store.pendingOps(a.id), 0);
+    for (const f of ['Inbox', 'Work', 'Drafts', 'Sent']) for (const m of a.rows(f)) { const here = a.store.raw(m.id)?.toString(); if (f !== 'Drafts' && !['m3', 'meanwhile'].includes(m.subject)) assert.ok(here, `${m.subject} would be downloaded again`); if (here) assert.equal(here, (await a.provider.fetchBody(a.store.message(m.id)!)).toString()); }
+    await a.reopen(); assert.equal(a.store.vault.restored, false); await settle();
   });
 
   test('messages without a Message-ID can be moved and deleted too', { skip }, async t => {

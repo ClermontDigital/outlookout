@@ -2,7 +2,7 @@ import type { ImapFlow } from 'imapflow';
 import { MailError } from '../provider.ts';
 import type { Row } from '../store/db.ts';
 import { imapKey, type FolderRec, type MailStore, type MessageRec, type Op, type OpKind } from '../store/mailstore.ts';
-import { certain, ofRow, ofServer, ours, searchable, TRAITS, type Rule, type Traits } from './imap-find.ts';
+import { certain, exact, ofRow, ofServer, ours, searchable, TRAITS, type Rule, type Traits } from './imap-find.ts';
 import { NEW_NAMES } from './imap-folders.ts';
 import type { Line } from './imap-line.ts';
 import { COMPLETE, FORWARDED, fromKeyword, ranges, toKeyword } from './imap-messages.ts';
@@ -86,7 +86,8 @@ export class Changes {
     const { c } = await this.h.line.open(path), id = look.id;
     const hits = await this.h.line.must(c, () => c.search({ header: { 'message-id': id }, deleted: false }, { uid: true }));
     if (!hits.length || hits.length > MANY) return [];
-    return (await this.h.line.must(c, () => c.fetchAll(ranges(hits), TRAITS, { uid: true }))).filter(m => hits.includes(m.uid) && rule(look, ofServer(m))).map(m => m.uid);
+    const fit = (await this.h.line.must(c, () => c.fetchAll(ranges(hits), TRAITS, { uid: true }))).filter(m => hits.includes(m.uid) && rule(look, ofServer(m))), best = fit.filter(m => exact(look, ofServer(m)));
+    return (best.length ? best : fit).map(m => m.uid);
   }
   /** The one message that fits. With two there is no telling which was meant, so then it's none. */
   private async one(path: string, look: Traits, rule?: Rule): Promise<number | null> { const r = await this.find(path, look, rule); return r.length === 1 ? r[0]! : null; }
