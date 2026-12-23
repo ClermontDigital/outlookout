@@ -37,7 +37,7 @@ export async function remove(t: Target, permanent = false) {
   const roles = (t.rows.length ? t.rows.map(r => folderById(r.folderId)?.role) : [folderOf(t)?.role]), unsent = roles.includes('outbox'), some = permanent || unsent || roles.includes('trash'), forGood = permanent || some && roles.every(r => r === 'trash' || r === 'outbox');
   const one = t.ids.length === 1, lost = unsent ? one ? "It hasn't been sent, and you" : 'Some of it hasn\'t been sent, and you' : 'You';
   const keep = unsent && one ? ' To keep it, open it and choose Stop and edit.' : '';
-  if (some && !await call('host.confirm', { message: `${forGood ? 'Permanently delete' : 'Delete'} ${one ? 'this message' : items(t)}?`, detail: forGood ? `${lost} won't be able to get ${one ? 'it' : 'them'} back.${keep}` : `${lost} won't be able to get back what is in ${unsent ? 'the Outbox or Deleted Items' : 'Deleted Items'} now.`, ok: 'Delete', danger: true })) return;
+  if (some && !await call('host.confirm', { message: `${forGood && !unsent ? 'Permanently delete' : 'Delete'} ${one ? 'this message' : items(t)}${roles.every(r => r === 'outbox') ? ' without sending' : ''}?`, detail: forGood ? `${lost} won't be able to get ${one ? 'it' : 'them'} back.${keep}` : `${lost} won't be able to get back what is in ${unsent ? 'the Outbox or Deleted Items' : 'Deleted Items'} now.`, ok: 'Delete', danger: true })) return;
   await leave(t, () => call('messages.delete', t.ids, forGood), forGood ? `${items(t)} permanently deleted` : some ? `${items(t)} deleted` : `${items(t)} moved to Deleted Items`);
 }
 export const archive = (t: Target) => leave(t, () => call('messages.archive', t.ids), `${items(t)} archived`);

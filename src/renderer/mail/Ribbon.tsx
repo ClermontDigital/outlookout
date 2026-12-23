@@ -68,6 +68,10 @@ function Group({ group, folded }: { group: RibbonGroup; folded: boolean }) {
   return <div className="rb-group" role="group" aria-label={group.label}><div className="rb-items">{cols}</div><div className="rb-group-label" aria-hidden="true">{group.label}</div></div>;
 }
 
+/** The room there is for buttons, and what things take up, to the fraction: with bigger text those add up. */
+const room = (e: HTMLElement) => { const s = getComputedStyle(e); return e.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight); };
+const widths = (all: Element[]) => all.map(e => parseFloat(getComputedStyle(e).width)); // the same while something around it is still moving
+
 /** Big buttons in named groups. Groups that don't fit fold into a single button, starting from the right. */
 function Classic({ groups }: { groups: RibbonGroup[] }) {
   const bar = useToolbar(), measure = useRef<HTMLDivElement>(null);
@@ -75,9 +79,9 @@ function Classic({ groups }: { groups: RibbonGroup[] }) {
   useLayoutEffect(() => {
     const fit = () => {
       const kids = [...measure.current!.children] as HTMLElement[], n = groups.length;
-      const full = kids.slice(0, n).map(k => k.offsetWidth), small = kids.slice(n).map(k => k.offsetWidth);
+      const full = widths(kids.slice(0, n)), small = widths(kids.slice(n)), all = room(bar.ref.current!);
       let width = full.reduce((a, b) => a + b, 0), count = 0;
-      while (width > bar.ref.current!.clientWidth && count < n) { count++; width += small[n - count]! - full[n - count]!; }
+      while (width > all && count < n) { count++; width += small[n - count]! - full[n - count]!; }
       setFolded(count);
     };
     fit();
@@ -97,13 +101,13 @@ function Simplified({ groups }: { groups: RibbonGroup[] }) {
   const flat = groups.flatMap((g, gi) => g.items.map((item, i) => ({ item, first: gi > 0 && i === 0, keep: item.size === 'large' })));
   useLayoutEffect(() => {
     const run = () => {
-      const w = bar.ref.current!.clientWidth - 44, kids = [...measure.current!.children] as HTMLElement[];
-      const wide = kids.slice(0, flat.length).map(k => k.offsetWidth), slim = kids.slice(flat.length).map((k, i) => flat[i]!.keep ? wide[i]! : k.offsetWidth);
+      const all = room(bar.ref.current!), w = all - 34, kids = [...measure.current!.children] as HTMLElement[];
+      const wide = widths(kids.slice(0, flat.length)), slim = widths(kids.slice(flat.length)).map((x, i) => flat[i]!.keep ? wide[i]! : x);
       const sum = (a: number[]) => a.reduce((x, y) => x + y, 0);
-      const labels = sum(wide) <= w + 44;
+      const labels = sum(wide) <= all;
       let used = 0, count = 0;
       while (count < slim.length && used + slim[count]! <= w) used += slim[count++]!;
-      if (labels || sum(slim) <= w + 44) count = Infinity;
+      if (labels || sum(slim) <= all) count = Infinity;
       setFit(f => f.labels === labels && f.count === count ? f : { labels, count });
     };
     run();

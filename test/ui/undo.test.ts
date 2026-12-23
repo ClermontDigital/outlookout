@@ -55,6 +55,6 @@ test('deleting from the Outbox is for good, so it asks first and doesn\'t offer 
   const outbox = (await folders()).find(f => f.role === 'outbox')!; await call('settings.set', { undoSendSeconds: 60 });
   const d = await call<{ id: number }>('compose.create', { mode: 'new', accountId: outbox.accountId, to: [{ name: '', address: 'someone@example.com' }] }); await call('compose.save', { ...d, subject: 'Not yet', html: '<p>x</p>' }); await call('compose.send', d.id);
   await page.locator('.mw-line').filter({ has: page.getByText('Outbox', { exact: true }) }).first().click(); await page.locator(`#m-${d.id}`).click();
-  await answer(1); await page.keyboard.press('Delete'); await until('the question', said); assert.match(await said(), /^Permanently delete this message\? It hasn't been sent, and you won't be able to get it back\. To keep it, open it and choose Stop and edit\.$/); assert.ok(await message(d.id), 'cancelled');
+  await answer(1); await page.keyboard.press('Delete'); await until('the question', said); assert.match(await said(), /^Delete this message without sending\? It hasn't been sent, and you won't be able to get it back\. To keep it, open it and choose Stop and edit\.$/); assert.ok(await message(d.id), 'cancelled');
   await answer(0); await page.keyboard.press('Delete'); await toast('permanently deleted').waitFor(); assert.equal(await toast('permanently deleted').getByRole('button', { name: 'Undo' }).count(), 0); assert.equal(await message(d.id), null);
 });
