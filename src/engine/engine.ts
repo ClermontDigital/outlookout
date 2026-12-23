@@ -266,7 +266,7 @@ export function createEngine(o: EngineOptions) {
       manager.signedIn(id);
     },
     'accounts.can': async (id, what) => {
-      const a = store.account(id); if (a.kind !== 'graph' || (what !== 'replies' && isPersonal(a.email)) || (what === 'shared' && a.config.sharedFrom)) return 'no';
+      const a = store.account(id); if (a.kind !== 'graph' || (what !== 'replies' && isPersonal(a.email)) || (what !== 'directory' && a.config.sharedFrom)) return 'no'; // Microsoft lets nobody but an administrator set another mailbox's replies
       return await widen(manager.secrets(id), microsoft(), PERMISSIONS[what]) ? 'yes' : 'ask';
     },
     'accounts.allow': async (id, what) => {

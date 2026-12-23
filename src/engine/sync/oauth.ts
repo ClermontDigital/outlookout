@@ -16,7 +16,7 @@ export interface SecretHolder { secret(): Promise<Secret>; saveSecret(s: Secret)
 const IDENTITY = 'offline_access openid profile email', FIRST = ['User.Read', 'Mail.ReadWrite', 'Mail.Send', 'Calendars.ReadWrite', 'Contacts.ReadWrite', 'Tasks.ReadWrite'];
 /** What each extra needs. None of these needs an administrator, unless an organisation has decided that everything does. */
 export const PERMISSIONS: Record<Permission, string[]> = {
-  replies: ['MailboxSettings.ReadWrite'], directory: ['People.Read', 'User.ReadBasic.All'],
+  replies: ['MailboxSettings.ReadWrite'], directory: ['User.ReadBasic.All'],
   /** Asked for only when somebody opens a shared mailbox, as it covers every mailbox they have been let into. Personal accounts can't have these. */
   shared: ['Mail.ReadWrite.Shared', 'Mail.Send.Shared', 'Calendars.ReadWrite.Shared'],
 };
@@ -24,7 +24,7 @@ const PERSONAL = /@(outlook|hotmail|live|msn|passport)\.[a-z]{2,3}(\.[a-z]{2})?$
 /** An address of Microsoft's own mail service for private people: no organisation, no shared mailboxes. */
 export const isPersonal = (email: string) => PERSONAL.test(email);
 /** What signing in asks for. There is no organisation to look people up in behind a personal address. */
-export const graphScopes = (email = '') => [IDENTITY, ...FIRST, ...PERMISSIONS.replies, ...(isPersonal(email) ? ['People.Read'] : PERMISSIONS.directory)].join(' ');
+export const graphScopes = (email = '') => [IDENTITY, ...FIRST, ...PERMISSIONS.replies, ...(isPersonal(email) ? [] : PERMISSIONS.directory)].join(' ');
 export const GRAPH_SCOPES = graphScopes();
 /** What version 0.1 asked for. A sign-in that doesn't say what it covers is one of those. */
 export const GRAPH_SCOPES_BEFORE = [IDENTITY, ...FIRST, 'MailboxSettings.Read'].join(' ');
