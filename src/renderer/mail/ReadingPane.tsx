@@ -141,8 +141,8 @@ export function Message({ id, row, onGone }: { id: number; row?: MessageRow; onG
       {m.categories.length > 0 && <div className="mw-msg-cats">{m.categories.map(n => <Chip key={n} name={n} c={cats.find(c => c.name === n)} />)}</div>}
       <div className="mw-msg-who">
         <Avatar name={senderOf(m)} address={m.fromAddr} size={40} />
-        <div className="msg-people">
-          <div className="mw-msg-from selectable"><b>{senderOf(m)}</b>{m.fromName && m.fromAddr && <span> &lt;{m.fromAddr}&gt;</span>}</div>
+        <div className="mw-msg-people">
+          <div className="mw-msg-from selectable" title={m.fromAddr || undefined}><b>{senderOf(m)}</b>{m.fromName && m.fromAddr && <span> &lt;{m.fromAddr}&gt;</span>}</div>
           {d ? <><People label="To" all={d.toList} /><People label="Cc" all={d.ccList} /><People label="Bcc" all={d.bccList} /></> : <div className="mw-people"><span className="mw-people-label">To</span><span>{m.to}</span></div>}
         </div>
         <div className="mw-msg-side">
