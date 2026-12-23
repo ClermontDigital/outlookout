@@ -539,7 +539,7 @@ test('every dialog opens, takes the focus, and closes with Escape', async () => 
   for (const [name, props] of all) {
     await app.evaluate(({ BrowserWindow }, c) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('event', { type: 'command', command: c }); }, `dialog:${name}${props ? ` ${JSON.stringify(props)}` : ''}`);
     const d = main.locator('dialog[open]'); await d.waitFor();
-    assert.ok(await d.evaluate(e => e.contains(document.activeElement) && document.activeElement?.getAttribute('aria-label') !== 'Close'), `${name}: focus starts on something useful`);
+    await until(`${name}: focus to start on something useful`, () => d.evaluate(e => e.contains(document.activeElement) && document.activeElement?.getAttribute('aria-label') !== 'Close'));
     await main.keyboard.press('Escape'); await until(`${name} to close`, async () => !await d.count());
   }
 });
