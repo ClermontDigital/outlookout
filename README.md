@@ -11,7 +11,7 @@ It exists because people with busy mailboxes keep losing days to damaged `.ost` 
   <img src="docs/images/mail.webp" alt="Lookout's mail window: the ribbon along the top, then folders, the message list and an open message side by side">
 </picture>
 
-> **Status: early (0.1).** Try it with sample mail first, and keep your existing mail program until you're comfortable. See [what isn't done yet](#not-done-yet).
+> **Status: early (0.1).** Try it with sample mail first, and keep your existing mail program until you're comfortable. See [what isn't done yet](#not-done-yet). Until the first release, the code is on the [`v0.1` branch](https://github.com/ClermontDigital/lookout/tree/v0.1).
 
 ## Why the mail store is different
 
