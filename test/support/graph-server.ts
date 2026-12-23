@@ -39,7 +39,7 @@ const KNOWN: [string, string][] = [['inbox', 'Inbox'], ['drafts', 'Drafts'], ['s
 const ZONES: Record<string, number> = { UTC: 0, 'AUS Eastern Standard Time': 10, 'Pacific Standard Time': -8 };
 const DAY = 86_400_000, WEEK = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 /** Where clocks change, for series: a moment from a clock reading there. */
-const PLACES: Record<string, string> = { UTC: 'UTC', 'AUS Eastern Standard Time': 'Australia/Sydney', 'Pacific Standard Time': 'America/Los_Angeles', 'Eastern Standard Time': 'America/New_York' };
+const PLACES: Record<string, string> = { UTC: 'UTC', 'AUS Eastern Standard Time': 'Australia/Sydney', 'Pacific Standard Time': 'America/Los_Angeles', 'Eastern Standard Time': 'America/New_York', 'Europe/London': 'Europe/London' };
 const clocks = new Map<string, Intl.DateTimeFormat>();
 const clock = (zone: string, t: number) => { let f = clocks.get(zone); if (!f) clocks.set(zone, f = new Intl.DateTimeFormat('en-US', { timeZone: PLACES[zone] ?? no(400, 'TimeZoneNotSupportedException', zone), year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric', hourCycle: 'h23' })); const p = Object.fromEntries(f.formatToParts(t).map(x => [x.type, Number(x.value)])); return Date.UTC(p.year!, p.month! - 1, p.day, p.hour, p.minute, p.second); };
 const when = (d: any) => { const wall = Date.parse(`${String(d.dateTime).slice(0, 19)}Z`); for (const h of [-14, -12, -11, -10, -9, -8, -7, -5, -4, 0, 4, 5, 7, 8, 9, 10, 11, 12]) if (clock(d.timeZone, wall + h * 3_600_000) === wall) return wall + h * 3_600_000; return no(400, 'ErrorInvalidRequest'); };
@@ -72,6 +72,9 @@ export class GraphServer {
   access = 'access-0'; refresh = `refresh-${randomUUID()}`; revoked = false; noPermanentDelete = false; noExtended = false; noAnswered = false; namedContacts = false; sameTransaction: 'return' | 'refuse' = 'return';
   /** Repeat items between pages and slip in empty pages, as the documentation warns can happen. */
   untidy = false; latency = 0; zone = 'AUS Eastern Standard Time'; me = 'me@contoso.com';
+  /** What the sign-in may do with the mailbox's settings, whose clock its answers go by, and whether a time range may have begun already: the documentation leaves that open. */
+  settings: 'write' | 'read' | 'none' = 'write'; repliesZone = 'UTC'; begun: 'taken' | 'refused' = 'taken';
+  replies: Json = { status: 'disabled', externalAudience: 'all', start: Date.UTC(2026, 0, 1), end: Date.UTC(2026, 0, 2), internalReplyMessage: '', externalReplyMessage: '' };
   private seq = 0; private n = 0; private active = 0; private quiet = [0, 0];
   private tokens = new Map<string, Token>();
   private uploads = new Map<string, { msg: string; file: Omit<File, 'data'>; size: number; got: Buffer[]; at: number }>();
@@ -214,7 +217,7 @@ export class GraphServer {
       case 'mailFolders': return this.mailFolders(method, path, s.slice(1), query, headers, body);
       case 'messages': return this.mail(method, path, s.slice(1), query, headers, body, null);
       case 'sendMail': { if (!Buffer.isBuffer(body)) no(400, 'BadRequest'); const m = await this.create(body, this.folder('drafts').id); this.dispatch(m); return { status: 202 }; }
-      case 'mailboxSettings': return s[1] === 'timeZone' ? { status: 200, body: { value: this.zone } } : no(404, 'NotFound');
+      case 'mailboxSettings': return this.mailboxSettings(method, s.slice(1), body);
       case 'calendarView': case 'events': return this.diary(method, path, s, query, headers, body);
       case 'contactFolders': case 'contacts': return this.people(method, path, s, query, headers, body);
       case 'todo': return this.todo(method, path, s.slice(1), query, headers, body);
@@ -225,6 +228,36 @@ export class GraphServer {
     const top = Math.min(Number(q.get('$top') ?? 10), 1000), skip = Number(q.get('$skip') ?? 0), next = new URLSearchParams(q);
     next.set('$skip', String(skip + top));
     return { status: 200, body: { value: all.slice(skip, skip + top), ...(skip + top < all.length ? { '@odata.nextLink': `${this.url}${path}?${next}` } : {}) } };
+  }
+
+  // ---- settings: automatic replies ------------------------------------------------------------------------
+  private repliesJson(): Json {
+    const { start, end, ...r } = this.replies, on = (t: number) => ({ dateTime: `${new Date(clock(this.repliesZone, t)).toISOString().slice(0, 19)}.0000000`, timeZone: this.repliesZone });
+    return { ...r, scheduledStartDateTime: on(start), scheduledEndDateTime: on(end) };
+  }
+  private mailboxSettings(method: string, s: string[], body: any): Reply {
+    const denied = () => no(403, 'ErrorAccessDenied', 'Access is denied. Check credentials and try again.');
+    if (this.settings === 'none') denied();
+    if (method === 'GET') {
+      if (s[0] === 'timeZone') return { status: 200, body: { value: this.zone } };
+      return { status: 200, body: s[0] === 'automaticRepliesSetting' ? this.repliesJson() : s[0] ? no(404, 'NotFound') : { automaticRepliesSetting: this.repliesJson(), timeZone: this.zone } };
+    }
+    if (method !== 'PATCH' || s.length) no(405, 'MethodNotAllowed');
+    if (this.settings === 'read') denied();
+    const r = body?.automaticRepliesSetting, next = { ...this.replies }, bad = (m: string) => no(400, 'RequestBodyRead', m);
+    if (!r || Object.keys(body).length > 1) return bad('Only automatic replies can be changed here.');
+    // "Existing properties that are not included in the request body will maintain their previous values." The names of values may be written with or without capitals.
+    const value = (k: string, all: string[]) => { if (k in r) next[k] = all.find(x => x.toLowerCase() === String(r[k]).toLowerCase()) ?? bad(`Requested value '${r[k]}' was not found.`); };
+    const time = (k: string, to: string) => { if (!(k in r)) return; if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?$/.test(r[k]?.dateTime ?? '')) bad(`Cannot convert the literal '${r[k]?.dateTime}'.`); if (!(r[k].timeZone in PLACES)) no(400, 'InvalidTimeZone', 'Time Zone settings provided are invalid.'); next[to] = when(r[k]); };
+    for (const k of Object.keys(r)) if (!['status', 'externalAudience', 'scheduledStartDateTime', 'scheduledEndDateTime', 'internalReplyMessage', 'externalReplyMessage'].includes(k)) bad(`The property '${k}' does not exist.`);
+    value('status', ['disabled', 'alwaysEnabled', 'scheduled']); value('externalAudience', ['none', 'contactsOnly', 'all']);
+    time('scheduledStartDateTime', 'start'); time('scheduledEndDateTime', 'end');
+    for (const k of ['internalReplyMessage', 'externalReplyMessage']) if (k in r) next[k] = typeof r[k] === 'string' ? r[k] : bad(`${k} is not a string.`);
+    // What Exchange says about the same settings elsewhere: the end is after the start and still to come, and replies that go out have a text.
+    if (next.status === 'scheduled' && (next.end <= next.start || next.end <= Date.now() || (this.begun === 'refused' && next.start <= Date.now()))) no(400, 'ErrorInvalidScheduledOofDuration', 'The specified duration for scheduled OOF is invalid.');
+    if (next.status !== 'disabled' && (!next.internalReplyMessage || (next.externalAudience !== 'none' && !next.externalReplyMessage))) no(400, 'ErrorInvalidUserOofSettings', 'An internal or external reply is missing.');
+    this.replies = next;
+    return { status: 200, body: { automaticRepliesSetting: this.repliesJson() } };
   }
 
   // ---- mail -----------------------------------------------------------------------------------------------

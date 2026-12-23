@@ -123,11 +123,14 @@ export interface DirectoryPerson {
 
 /** Out of office. */
 export interface AutomaticReplies {
+  /** scheduled: from start to end, and off again after that. Whether they go out right now: shared/replies.ts. */
   status: 'off' | 'on' | 'scheduled'; start: number | null; end: number | null;
   /** Who outside the organisation gets an answer. */
   outsiders: 'none' | 'contacts' | 'all';
   /** HTML. */
   inside: string; outside: string;
+  /** Somebody's own account, with no organisation around it. There is one text, in inside, and everybody gets it. */
+  personal?: boolean;
 }
 
 /** Where a newer version of Outlookout stands. */
@@ -305,7 +308,7 @@ export type OutlookoutEvent =
   | { type: 'calendar' } | { type: 'contacts' } | { type: 'tasks' }
   | { type: 'job'; job: JobProgress }
   | { type: 'health' }
-  /** Whether an account answers mail by itself at the moment. */
+  /** An account's automatic replies are different now. on: whether they go out at the moment. */
   | { type: 'replies'; accountId: string; on: boolean }
   | { type: 'update'; update: UpdateStatus }
   /** What is due now, soonest first. fresh: the keys of those that have only just come up. */

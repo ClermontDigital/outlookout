@@ -101,8 +101,12 @@ export interface EngineApi {
   'directory.search': (text: string, accountId?: string) => Promise<T.DirectoryPerson[]>;
   /** The one with this address, or null. */
   'directory.person': (address: string) => Promise<T.DirectoryPerson | null>;
+  /** As the server has them now. */
   'replies.get': (accountId: string) => Promise<T.AutomaticReplies>;
+  /** Resolves to what the server made of it, and only once it has: nothing is saved for later. Switching off keeps the texts there. */
   'replies.set': (accountId: string, r: T.AutomaticReplies) => Promise<T.AutomaticReplies>;
+  /** As they were when the server was last asked, without asking it now. null: never yet. */
+  'replies.known': (accountId: string) => T.AutomaticReplies | null;
   /** The accounts that answer mail by themselves at the moment, as far as is known. */
   'replies.on': () => string[];
   'groups.list': () => T.ContactGroup[];
