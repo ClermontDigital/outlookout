@@ -128,10 +128,6 @@ function parents(host: string): string[] {
   const p = host.split('.'), base = p.slice(p.length > 2 && p.at(-1)!.length === 2 && p.at(-2)!.length <= 3 ? -3 : -2).join('.');
   return [...new Set([p.length > 2 ? p.slice(1).join('.') : base, base])].filter(d => d.length >= base.length);
 }
-const first = (list: (Found | null)[]): Found => {
-  const main = list.find(f => f?.imap);
-  return main ? { imap: main.imap, smtp: main.smtp ?? list.find(f => f?.smtp)?.smtp, provider: main.provider } : {};
-};
 
 /** Work out an account's servers from its email address. Only the part after the @ ever leaves this computer. */
 export async function detect(address: string, opts: { lookup?: Lookup; ms?: number } = {}): Promise<Detected> {
@@ -163,8 +159,14 @@ export async function detect(address: string, opts: { lookup?: Lookup; ms?: numb
   const mx = await soon(mxJob, 0.4, [] as string[]);
   if (mx.some(h => HOSTS.microsoft.test(h))) return microsoft();
   if (mx.some(h => HOSTS.google.test(h))) return google(email, 'Google');
-  if (mx.some(h => /(^|\.)messagingengine\.com$/.test(h))) return fromTable(KNOWN.find(k => k.name === 'Fastmail')!, email);
-  if (mx.some(h => /(^|\.)mail\.icloud\.com$/.test(h))) return { ...fromTable(KNOWN[0]!, email), note: `${passwordHint('imap.mail.me.com')} The user name is your iCloud address, which may be different from ${email}.` };
+  // DNS answers aren't protected against tampering, so say where they lead before a password goes there. Either server gets the password.
+  const elsewhere = (f: Found, trusted: Found = {}): string | undefined => {
+    const [from, to] = [f.imap, f.smtp].map(s => s && !under(s.host, domain) && ![trusted.imap?.host, trusted.smtp?.host].includes(s.host) ? s.host : '');
+    return from || to ? `Mail for ${domain} appears to be ${[from && `kept at ${from}`, to && to !== from && `sent through ${to}`].filter(Boolean).join(' and ')}. Check that this is your email provider before entering your password.` : undefined;
+  };
+  const byMail = (k: Known): Detected => { const d = fromTable(k, email); return { ...d, note: [elsewhere(d.config), d.note].filter(Boolean).join(' ') }; };
+  if (mx.some(h => /(^|\.)messagingengine\.com$/.test(h))) return byMail(KNOWN.find(k => k.name === 'Fastmail')!);
+  if (mx.some(h => /(^|\.)mail\.icloud\.com$/.test(h))) { const d = byMail(KNOWN[0]!); return { ...d, note: `${d.note} The user name is your iCloud address, which may be different from ${email}.` }; }
   const shut = CLOSED.find(([re]) => mx.some(h => re.test(h)));
   if (shut) return nothing(shut[2], shut[1]);
 
@@ -174,27 +176,28 @@ export async function detect(address: string, opts: { lookup?: Lookup; ms?: numb
     if (HOSTS.google.test(f.imap.host)) return google(email, 'Google');
     return { kind: 'imap', provider, config: { auth: 'password', imap: f.imap, ...(f.smtp ? { smtp: f.smtp } : {}) }, note: [note, passwordHint(f.imap.host)].filter(Boolean).join(' ') || undefined };
   };
-  // DNS answers aren't protected against tampering, so say where they lead before a password goes there.
-  const elsewhere = (f: Found) => f.imap && !under(f.imap.host, domain) ? `Mail for ${domain} appears to be kept at ${f.imap.host}. Check that this is your email provider before entering your password.` : undefined;
-
-  const [mine, theirs, dns] = await Promise.all([own, listed, records]);
-  const published = first([mine, theirs, dns]);
-  if (published.imap) return settle(published, published.provider ?? domain, published.imap === dns?.imap ? elsewhere(published) : undefined)!;
-  // Mail that passes through a filtering company first still ends up at Microsoft for most businesses.
-  if (await autodiscover) return microsoft();
-  const hosts = [...new Set(mx.flatMap(parents))].filter(d => d !== domain).slice(0, 4), hosted = first(hosts.length ? await Promise.all(hosts.map(mozilla)) : []);
-  if (hosted.imap) return settle(hosted, hosted.provider ?? domain, elsewhere(hosted))!;
-
-  // Nothing is published, so knock on the usual doors.
+  /** Knock on the usual doors. */
   const find = async (kind: Kind, names: string[], doors: [number, Security][]) => {
-    const tries = names.flatMap(host => doors.map(([port, security]) => ({ host, port, security }))).sort((a, b) => Number(a.security !== 'tls') - Number(b.security !== 'tls'));
+    const tries = [...new Set(names)].flatMap(host => doors.map(([port, security]) => ({ host, port, security }))).sort((a, b) => Number(a.security !== 'tls') - Number(b.security !== 'tls'));
     const signal = AbortSignal.any([all, AbortSignal.timeout(ms * 0.35)]), up = await Promise.all(tries.map(t => net.probe(kind, t.host, t.port, t.security, signal).catch(() => false))), hit = tries[up.indexOf(true)];
     return hit && server(hit.host, hit.port, hit.security, email);
   };
+  const outgoing = (...also: string[]) => find('smtp', [`smtp.${domain}`, `mail.${domain}`, ...also, domain], [[465, 'tls'], [587, 'starttls']]);
+  /** Settings that name only the incoming server aren't completed from a source that's easier to forge, except with one of the domain's own names. */
+  const complete = async (f: Found): Promise<Found> => f.smtp || !f.imap ? f : { ...f, smtp: await outgoing(...[f.imap.host.replace(/^imap\./, 'smtp.'), f.imap.host].filter(h => h !== domain)) };
+
+  const [mine, theirs, dns] = await Promise.all([own, listed, records]), filed = [mine, theirs].find(f => f?.imap);
+  const trusted: Found | undefined = filed ? { ...filed, smtp: filed.smtp ?? theirs?.smtp } : undefined, local = dns?.smtp && under(dns.smtp.host, domain) ? dns.smtp : undefined;
+  if (trusted || dns?.imap) { const f = await complete(trusted ? { ...trusted, smtp: trusted.smtp ?? local } : dns!); return settle(f, f.provider ?? domain, elsewhere(f, trusted))!; }
+  // Mail that passes through a filtering company first still ends up at Microsoft for most businesses.
+  if (await autodiscover) return microsoft();
+  const hosts = [...new Set(mx.flatMap(parents))].filter(d => d !== domain).slice(0, 4), hosted = (await Promise.all(hosts.map(mozilla))).find(f => f?.imap);
+  if (hosted) { const f = await complete(hosted); return settle(f, f.provider ?? domain, elsewhere(f))!; }
+
+  // Nothing is published at all.
   if (!all.aborted && !(trouble && !NOTHING.test(trouble))) {
-    const also = mx.filter(h => isHost(h)).slice(0, 1);
-    const [imap, smtp] = await Promise.all([find('imap', [...new Set([`imap.${domain}`, `mail.${domain}`, ...also, domain])], [[993, 'tls'], [143, 'starttls']]), find('smtp', [...new Set([`smtp.${domain}`, `mail.${domain}`, ...also, domain])], [[465, 'tls'], [587, 'starttls']])]);
-    const guess = settle({ imap, smtp }, domain, elsewhere({ imap }));
+    const also = mx.filter(h => isHost(h)).slice(0, 1), [imap, smtp] = await Promise.all([find('imap', [`imap.${domain}`, `mail.${domain}`, ...also, domain], [[993, 'tls'], [143, 'starttls']]), outgoing(...also)]);
+    const guess = settle({ imap, smtp }, domain, elsewhere({ imap, smtp }));
     if (guess) return guess;
   }
   if (trouble === 'ENOTFOUND') return nothing(`There's no such address on the internet as ${domain}. Check the spelling, or enter the settings yourself.`);

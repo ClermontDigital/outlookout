@@ -62,6 +62,24 @@ test('DNS records name the servers, and the person is told when those are somewh
   assert.equal((await world({ srv: { '_imaps._tcp.acme.com': ['mail.acme.com', 993] } }).find('a@acme.com')).note, undefined);
 });
 
+test('forged DNS can\'t slip in a stranger\'s server for sending while the one for receiving looks right', async () => {
+  const imaps = '_imaps._tcp.acme.com', submissions = '_submissions._tcp.acme.com', file = xml('imap.acme.com', 'x').replace(/<outgoingServer[\s\S]*<\/outgoingServer>/, ''), own = { 'https://autoconfig.acme.com/mail/config-v1.1.xml': file };
+  const srv = await world({ srv: { [imaps]: ['imap.acme.com', 993], [submissions]: ['smtp.evil.example', 465] } }).find('a@acme.com');
+  assert.equal(srv.config.imap!.host, 'imap.acme.com'); assert.match(srv.note!, /^Mail for acme\.com appears to be sent through smtp\.evil\.example\. Check that this is your email provider before entering your password\.$/);
+  const mx = await world({ mx: { 'acme.com': ['mx.evil.example'] }, open: ['imap.acme.com:993', 'mx.evil.example:465'] }).find('a@acme.com');
+  assert.deepEqual([mx.config.imap!.host, mx.config.smtp!.host], ['imap.acme.com', 'mx.evil.example']); assert.match(mx.note!, /sent through mx\.evil\.example\. Check/);
+  const both = await world({ srv: { [imaps]: ['imap.evil.example', 993], [submissions]: ['smtp.evil.example', 465] } }).find('a@acme.com'); assert.match(both.note!, /kept at imap\.evil\.example and sent through smtp\.evil\.example\. Check/);
+  // A settings file that names only the incoming server is completed by looking, never from DNS that points elsewhere.
+  const half = world({ files: own, srv: { [submissions]: ['smtp.evil.example', 465] }, mx: { 'acme.com': ['mx.evil.example'] }, open: ['smtp.evil.example:465', 'mx.evil.example:465', 'smtp.acme.com:587'] }), h = await half.find('a@acme.com');
+  assert.deepEqual([h.config.imap!.host, h.config.smtp!.host, h.note], ['imap.acme.com', 'smtp.acme.com', undefined]); assert.ok(!half.tried.some(x => x.includes('evil')), half.tried.join());
+  assert.equal((await world({ files: own, srv: { [submissions]: ['smtp.evil.example', 465] } }).find('a@acme.com')).config.smtp, undefined);
+  assert.equal((await world({ files: own, srv: { [submissions]: ['out7.acme.com', 465] } }).find('a@acme.com')).config.smtp!.host, 'out7.acme.com', 'a name of its own is fine');
+  // The domain's own file may point anywhere: it came over a checked connection.
+  const away = { 'https://autoconfig.acme.com/mail/config-v1.1.xml': file.replace('imap.acme.com', 'imap.host.net') }; assert.equal((await world({ files: { 'https://autoconfig.acme.com/mail/config-v1.1.xml': xml('imap.host.net', 'smtp.host.net') } }).find('a@acme.com')).note, undefined);
+  const guessed = await world({ files: away, open: ['smtp.host.net:465'] }).find('a@acme.com'); assert.equal(guessed.config.smtp!.host, 'smtp.host.net'); assert.match(guessed.note!, /appears to be sent through smtp\.host\.net\./);
+  const fast = await world({ mx: { 'acme.com': ['in1-smtp.messagingengine.com'] } }).find('a@acme.com'); assert.match(fast.note!, /kept at imap\.fastmail\.com and sent through smtp\.fastmail\.com\. Check.*app password/);
+});
+
 test('a hosting company\'s own settings are used for the domains it hosts', async () => {
   const d = await world({ mx: { 'acme.com.au': ['mx1.mail.bighost.com.au'] }, files: { 'https://autoconfig.thunderbird.net/v1.1/bighost.com.au': xml('imap.bighost.com.au', 'smtp.bighost.com.au') } }).find('a@acme.com.au');
   assert.equal(d.config.imap!.host, 'imap.bighost.com.au'); assert.match(d.note!, /imap\.bighost\.com\.au/);
