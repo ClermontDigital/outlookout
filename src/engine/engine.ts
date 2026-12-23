@@ -250,9 +250,9 @@ export function createEngine(o: EngineOptions) {
         body: p ? 'ready' : error || m.bodyState === 2 || why && !trying ? 'unavailable' : 'pending', bodyError: why,
         outbox: ob ? { state: ob.state, error: ob.error ?? undefined, sendAfter: ob.send_after } : undefined } satisfies MessageDetail;
     },
-    'messages.setRead': (ids, v, quiet) => store.setRead(ids, v, !quiet), 'messages.setFlag': (ids, f) => store.setFlag(ids, f), 'messages.setCategories': (ids, c) => store.setCategoriesOf(ids, c),
+    'messages.setRead': (ids, v, quiet) => store.setRead(ids, v, !quiet), 'messages.setFlag': (ids, f) => store.setFlag(ids, f), 'messages.setCategories': (ids, c) => store.setCategoriesOf(ids, c), 'messages.categorize': (ids, n) => store.categorize(ids, n),
     'messages.move': (ids, f) => store.move(ids, f), 'messages.archive': ids => store.archive(ids), 'messages.junk': (ids, j) => store.junk(ids, j), 'messages.delete': (ids, p) => store.remove(ids, p),
-    'messages.undo': () => store.undo(), 'messages.related': id => store.related(id),
+    'messages.undoable': () => store.undoable(), 'messages.undo': id => store.undo(id), 'messages.related': id => store.related(id),
     'messages.source': async id => { const raw = store.raw(id); if (!raw) throw new Error('This message is still downloading. Try again in a moment.'); return raw.toString('utf8').slice(0, 5e6); },
 
     'compose.create': i => composer.create(i), 'compose.load': id => composer.load(id), 'compose.save': d => composer.save(d), 'compose.attach': (id, f) => composer.attach(id, f), 'compose.detach': (id, f) => composer.detach(id, f),

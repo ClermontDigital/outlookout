@@ -2,6 +2,7 @@ import type { Task } from '../../shared/types.ts';
 import { call } from '../lib/api.ts';
 import { attempt, get as app, toast } from '../lib/store.ts';
 import type { MenuItem } from '../lib/ui.tsx';
+import { offerUndo } from '../lib/undo.ts';
 import { createRows, createStore } from '../lib/rows.ts';
 import * as L from '../calendar/layout.ts';
 
@@ -41,10 +42,16 @@ export async function complete(t: Task, done = !t.done) {
 }
 export async function remove(t: Task) {
   const { messageId, id: _, ...input } = t;
-  const undo = messageId === null ? () => void tasks.save({ ...t, id: 0 }, () => call('tasks.save', input)) : () => void attempt(call('messages.setFlag', [messageId], 1));
-  if (!await tasks.remove(t.id, () => messageId === null ? call('tasks.delete', t.id) : call('messages.setFlag', [messageId], 0))) return;
+  if (messageId !== null) {
+    let flag: number | null = null;
+    if (!await tasks.remove(t.id, async () => { flag = await call('messages.setFlag', [messageId], 0); })) return;
+    if (todo.get().selected === t.id) todo.set({ selected: null });
+    offerUndo('Flag removed. The message is still in your mailbox.', flag); return;
+  }
+  const undo = () => void tasks.save({ ...t, id: 0 }, () => call('tasks.save', input));
+  if (!await tasks.remove(t.id, () => call('tasks.delete', t.id))) return;
   if (todo.get().selected === t.id) todo.set({ selected: null });
-  toast(messageId === null ? `Deleted ${t.subject || 'the task'}` : 'Flag removed. The message is still in your mailbox.', { action: { label: 'Undo', run: undo } });
+  toast(`Deleted ${t.subject || 'the task'}`, { action: { label: 'Undo', run: undo } });
 }
 export const openMessage = (t: Task) => { if (t.messageId !== null) void attempt(call('host.openMessage', t.messageId)); };
 

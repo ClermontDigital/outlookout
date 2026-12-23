@@ -62,6 +62,8 @@ export const DEFAULT_SETTINGS: T.Settings = {
 };
 export const DEFAULT_CATEGORIES: T.Category[] = [['Blue', '#3A96DD'], ['Green', '#5FBE7D'], ['Orange', '#FF8C00'], ['Purple', '#8764B8'], ['Red', '#E74856'], ['Yellow', '#E8C500']].map(([n, color]) => ({ name: `${n} category`, color: color! }));
 
+/** Something someone did to messages. ids: those it still speaks for. */
+interface Undo { id: number; label: string; what: 'read' | 'flag' | 'categories' | 'place'; ids: Set<number>; run: (ids: Set<number>) => void }
 export type Change = { folders?: boolean; accounts?: boolean; messages?: number[]; body?: number; calendar?: boolean; contacts?: boolean; tasks?: boolean };
 
 export class MailStore {
@@ -74,7 +76,9 @@ export class MailStore {
   /** Set by the owner to hear about changes and about new queued work. */
   onChange: (c: Change) => void = () => {};
   onOp: (accountId: string) => void = () => {};
-  private undoStack: { label: string; run: () => void }[] = [];
+  private undoStack: Undo[] = [];
+  /** Never one from before a restart: a notice on screen can still hold that. */
+  private undoId = Date.now();
   private profileFile: string;
   private settingsCache: T.Settings | null = null;
 
@@ -751,27 +755,54 @@ export class MailStore {
   private queueRemote(accountId: string, kind: OpKind, messageId: number | null, remoteKey: string | null, payload: Row = {}) {
     if (this.db.get<{ kind: string }>('SELECT kind FROM accounts WHERE id=?', accountId)?.kind !== 'local') this.queue(accountId, kind, messageId, remoteKey, payload);
   }
-  private pushUndo(label: string, run: () => void) { this.undoStack = [...this.undoStack.slice(-19), { label, run }]; }
-  undo(): string | null { const u = this.undoStack.pop(); if (!u) return null; const keep = this.undoStack; u.run(); this.undoStack = keep; return u.label; }
+  /** label says what was done, as in "Delete 2 messages". Returns the number that undoes exactly this. */
+  private pushUndo(label: string, what: Undo['what'], ids: number[], run: Undo['run']): number { const id = this.undoId++; this.undoStack = [...this.undoStack.slice(-19), { id, label, what, ids: new Set(ids), run }]; return id; }
+  /** Undo is for what people did themselves. What a rule does meanwhile must not get in between. */
+  aside<X>(fn: () => X): X { const keep = this.undoStack; try { return fn(); } finally { this.undoStack = keep; } }
+  /** What Undo would take back now. Messages may have been deleted for good since, here or elsewhere. */
+  undoable(): string | null {
+    for (let u = this.undoStack.at(-1); u; u = this.undoStack.at(-1)) { if (chunk([...u.ids]).some(c => this.db.get(`SELECT 1 FROM messages WHERE id IN (${marks(c.length)})`, ...c))) return u.label; this.undoStack.pop(); }
+    return null;
+  }
+  /** Takes back the last thing, or the one with this number. Null if there is nothing (left) to take back. */
+  undo(id?: number): { id: number; label: string } | null {
+    if (id === undefined) this.undoable();
+    const u = id === undefined ? this.undoStack.at(-1) : this.undoStack.find(x => x.id === id);
+    if (!u) return null;
+    // Whatever was done to the same messages after it no longer has anything to go back to.
+    for (const x of this.undoStack.slice(this.undoStack.indexOf(u) + 1)) if (x.what === u.what) for (const i of u.ids) x.ids.delete(i);
+    this.undoStack = this.undoStack.filter(x => x !== u && x.ids.size);
+    this.aside(() => u.run(u.ids));
+    return { id: u.id, label: u.label };
+  }
   private changed(ms: { folderId: number }[], extra: number[] = []) { this.onChange({ messages: [...new Set([...ms.map(m => m.folderId), ...extra])], folders: true }); }
 
   setRead(ids: number[], read: boolean, undoable = true) {
     const ms = this.messages(ids).filter(m => m.isRead !== read);
     if (!ms.length) return;
     this.db.tx(() => { for (const m of ms) { this.db.run('UPDATE messages SET is_read=? WHERE id=?', Number(read), m.id); this.queueRemote(m.accountId, 'read', m.id, null, { value: read }); } });
-    if (undoable) this.pushUndo(read ? 'Marked as read' : 'Marked as unread', () => this.setRead(ms.map(m => m.id), !read));
+    if (undoable) this.pushUndo(`Mark ${messages(ms.length)} as ${read ? 'read' : 'unread'}`, 'read', ms.map(m => m.id), ids => this.setRead([...ids], !read));
     this.changed(ms);
   }
-  setFlag(ids: number[], flag: T.FlagState) {
+  setFlag(ids: number[], flag: T.FlagState): number | null {
     const ms = this.messages(ids).filter(m => m.flag !== flag);
-    if (!ms.length) return;
+    if (!ms.length) return null;
     this.db.tx(() => { for (const m of ms) { this.db.run('UPDATE messages SET flag=? WHERE id=?', flag, m.id); this.queueRemote(m.accountId, 'flag', m.id, null, { value: flag }); } });
-    this.pushUndo(flag === 1 ? 'Flagged' : flag === 2 ? 'Marked complete' : 'Flag cleared', () => { for (const f of [0, 1, 2] as const) this.setFlag(ms.filter(m => m.flag === f).map(m => m.id), f); });
+    const undo = this.pushUndo(flag === 1 ? `Flag ${messages(ms.length)}` : flag === 2 ? `Mark ${messages(ms.length)} complete` : `Clear the flag on ${messages(ms.length)}`, 'flag', ms.map(m => m.id), ids => { for (const f of [0, 1, 2] as const) this.setFlag(ms.filter(m => m.flag === f && ids.has(m.id)).map(m => m.id), f); });
     this.changed(ms); this.onChange({ tasks: true });
+    return undo;
   }
-  setCategoriesOf(ids: number[], categories: string[]) {
-    const ms = this.messages(ids), value = [...new Set(categories)];
-    this.db.tx(() => { for (const m of ms) { this.db.run('UPDATE messages SET categories=? WHERE id=?', JSON.stringify(value), m.id); this.queueRemote(m.accountId, 'categories', m.id, null, { value }); } });
+  setCategoriesOf(ids: number[], categories: string[]) { return this.putCategories(this.messages(ids), () => categories); }
+  /** Gives every message this category, or takes it off if they all have it. null takes off all categories. */
+  categorize(ids: number[], name: string | null) {
+    const ms = this.messages(ids), on = ms.some(m => name !== null && !m.categories.includes(name));
+    return this.putCategories(ms, m => name === null ? [] : on ? [...m.categories, name] : m.categories.filter(c => c !== name));
+  }
+  private putCategories(all: MessageRec[], next: (m: MessageRec) => string[]) {
+    const to = new Map(all.map(m => [m.id, [...new Set(next(m))]])), ms = all.filter(m => JSON.stringify(to.get(m.id)) !== JSON.stringify(m.categories)), was = new Map(ms.map(m => [m.id, m.categories]));
+    if (!ms.length) return;
+    this.db.tx(() => { for (const m of ms) { const value = to.get(m.id)!; this.db.run('UPDATE messages SET categories=? WHERE id=?', JSON.stringify(value), m.id); this.queueRemote(m.accountId, 'categories', m.id, null, { value }); } });
+    this.pushUndo(ms.every(m => !to.get(m.id)!.length) ? `Clear the categories on ${messages(ms.length)}` : `Categorize ${messages(ms.length)}`, 'categories', ms.map(m => m.id), ids => this.putCategories(this.messages([...ids]), m => was.get(m.id)!));
     this.changed(ms);
   }
   setAnswered(id: number, how: 'answered' | 'forwarded') {
@@ -779,11 +810,20 @@ export class MailStore {
     this.db.tx(() => { this.db.run(`UPDATE messages SET ${how === 'answered' ? 'is_answered' : 'is_forwarded'}=1 WHERE id=?`, id); this.queueRemote(m.accountId, 'answered', id, null, { how }); });
     this.changed([m]);
   }
-  move(ids: number[], folderId: number, label = 'Moved') {
-    const ms = this.messages(ids).filter(m => m.folderId !== folderId);
-    if (!ms.length) return;
-    const copies = this.moveNow(ms.map(m => m.id), folderId), back = Map.groupBy(ms, m => m.folderId);
-    this.pushUndo(`${label} ${ms.length === 1 ? '1 message' : `${ms.length.toLocaleString()} messages`}`, () => { for (const [f, g] of back) this.moveNow(g.map(m => m.id), f); this.destroy(this.messages(copies)); });
+  move(ids: number[], folderId: number): number | null { return this.moveAll(this.messages(ids), () => folderId, n => `Move ${messages(n)}`); }
+  /** One thing someone did is one thing to undo, however many accounts it touched. Returns its number, or null if nothing had to move. */
+  private moveAll(all: MessageRec[], where: (m: MessageRec) => number, label: (n: number) => string): number | null {
+    const ms = all.filter(m => m.folderId !== where(m)), back = Map.groupBy(ms, m => m.folderId);
+    if (!ms.length) return null;
+    const groups = (of: MessageRec[], to: (m: MessageRec) => number) => [...Map.groupBy(of, to)].map(([f, g]) => [g.map(m => m.id), f] as const);
+    let copies: number[];
+    try { copies = this.db.tx(() => groups(ms, where).flatMap(([ids, to]) => this.moveNow(ids, to))); } catch (e) { this.relabel(ms.map(m => m.id)); throw e; }
+    return this.pushUndo(label(ms.length), 'place', ms.map(m => m.id), ids => {
+      const gone = [...back.keys()].filter(f => !this.db.get('SELECT 1 FROM folders WHERE id=?', f)), some = ms.filter(m => ids.has(m.id) && !gone.includes(m.folderId));
+      this.db.tx(() => { for (const [i, f] of groups(some, m => m.folderId)) this.moveNow(i, f); });
+      if (gone.length) throw new Error(`The folder ${some.length ? 'some of these messages' : ms.length === 1 ? 'this message' : 'these messages'} came from has been deleted since, so ${some.length || ms.length > 1 ? 'they' : 'it'} can't be put back.`);
+      this.destroy(this.messages(copies));
+    });
   }
   /** Returns the copies it had to make, when mail goes from one account to another. */
   private moveNow(ids: number[], folderId: number): number[] {
@@ -830,8 +870,9 @@ export class MailStore {
   remove(ids: number[], permanent = false) {
     const ms = this.messages(ids), role = new Map(ms.map(m => [m.folderId, this.folder(m.folderId).role]));
     const forever = ms.filter(m => permanent || role.get(m.folderId) === 'trash' || this.db.get('SELECT 1 FROM outbox WHERE message_id=?', m.id));
-    for (const [acct, g] of Map.groupBy(ms.filter(m => !forever.includes(m)), m => m.accountId)) this.move(g.map(m => m.id), this.role(acct, 'trash').id, 'Deleted');
+    const undo = this.moveAll(ms.filter(m => !forever.includes(m)), this.own('trash'), n => `Delete ${messages(n)}`);
     this.destroy(forever);
+    return undo;
   }
   private destroy(ms: MessageRec[]) {
     if (!ms.length) return;
@@ -848,8 +889,10 @@ export class MailStore {
   async emptyFolder(id: number) {
     for (const ids of chunk(this.db.all<{ id: number }>('SELECT id FROM messages WHERE folder_id=?', id).map(m => m.id), 200)) { this.destroy(this.messages(ids).filter(m => m.folderId === id)); await tick(); }
   }
-  archive(ids: number[]) { for (const [acct, g] of Map.groupBy(this.messages(ids), m => m.accountId)) this.move(g.map(m => m.id), this.role(acct, 'archive').id, 'Archived'); }
-  junk(ids: number[], junk: boolean) { for (const [acct, g] of Map.groupBy(this.messages(ids), m => m.accountId)) this.move(g.map(m => m.id), this.role(acct, junk ? 'junk' : 'inbox').id, junk ? 'Moved to Junk' : 'Moved to Inbox'); }
+  /** The folder with this job in a message's own account. */
+  private own(role: T.FolderRole) { const of = new Map<string, number>(); return (m: MessageRec) => { if (!of.has(m.accountId)) of.set(m.accountId, this.role(m.accountId, role).id); return of.get(m.accountId)!; }; }
+  archive(ids: number[]) { return this.moveAll(this.messages(ids), this.own('archive'), n => `Archive ${messages(n)}`); }
+  junk(ids: number[], junk: boolean) { return this.moveAll(this.messages(ids), this.own(junk ? 'junk' : 'inbox'), n => `Mark ${messages(n)} as ${junk ? '' : 'not '}junk`); }
   async markAllRead(folderId: number) { for (const ids of chunk(this.db.all<{ id: number }>('SELECT id FROM messages WHERE folder_id=? AND is_read=0', folderId).map(m => m.id), 200)) { this.setRead(ids, true, false); await tick(); } }
 
   // ---- mail on its way out -------------------------------------------------------------------------

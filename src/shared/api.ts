@@ -32,15 +32,20 @@ export interface EngineApi {
   'messages.get': (id: number) => Promise<T.MessageDetail | null>;
   /** quiet: an automatic change (opened long enough), so Undo skips over it. */
   'messages.setRead': (ids: number[], read: boolean, quiet?: boolean) => void;
-  'messages.setFlag': (ids: number[], flag: T.FlagState) => void;
+  /** This and the four below return what to give messages.undo to take back exactly this, or null if there is nothing to take back. */
+  'messages.setFlag': (ids: number[], flag: T.FlagState) => number | null;
   'messages.setCategories': (ids: number[], categories: string[]) => void;
-  'messages.move': (ids: number[], folderId: number) => void;
-  'messages.archive': (ids: number[]) => void;
-  'messages.junk': (ids: number[], junk: boolean) => void;
+  /** Gives them all this category, or takes it off if they all have it. null takes off every category. */
+  'messages.categorize': (ids: number[], name: string | null) => void;
+  'messages.move': (ids: number[], folderId: number) => number | null;
+  'messages.archive': (ids: number[]) => number | null;
+  'messages.junk': (ids: number[], junk: boolean) => number | null;
   /** To Deleted Items, or for good when permanent or already there. */
-  'messages.delete': (ids: number[], permanent?: boolean) => void;
-  /** Reverts the last move, delete, read or flag change. Returns what was undone. */
-  'messages.undo': () => string | null;
+  'messages.delete': (ids: number[], permanent?: boolean) => number | null;
+  /** What undo would take back, as in "Delete 2 messages". */
+  'messages.undoable': () => string | null;
+  /** Takes back the last move, delete, read, flag or category change, or the one with this number. Returns what was undone. */
+  'messages.undo': (id?: number) => { id: number; label: string } | null;
   'messages.related': (id: number) => T.MessageRow[];
   'messages.source': (id: number) => Promise<string>;
 

@@ -21,7 +21,7 @@ export function messageGroups(t: act.Target, own = false): Record<'delete' | 're
       { id: 'delete', label: 'Delete', icon: 'delete', size, disabled: none, tip: key('Delete', 'Ctrl+D'), run: () => void act.remove(t) },
       { id: 'archive', label: 'Archive', icon: 'archive', size, tone: 'green', disabled: none, tip: 'Move to your Archive folder', run: () => void act.archive(t) },
       { id: 'junk', label: 'Junk', icon: 'mail_prohibited', disabled: none, menu: () => act.junkItems(t) },
-      ...(own ? [] : [{ id: 'undo', label: 'Undo', icon: 'arrow_undo', tip: key('Undo', 'Ctrl+Z'), run: () => void act.undo() }])] },
+      ...(own ? [] : [{ id: 'undo', label: 'Undo', icon: 'arrow_undo', disabled: !get().undo, tip: key(act.undoName(get().undo), 'Ctrl+Z'), run: () => void act.undo() }])] },
     respond: { label: 'Respond', items: [
       { id: 'reply', label: 'Reply', icon: 'arrow_reply', size, tone: 'purple', disabled: !one, tip: key('Reply', 'Ctrl+R'), run: () => act.compose('reply', t) },
       { id: 'reply-all', label: 'Reply All', icon: 'arrow_reply_all', size, tone: 'purple', disabled: !one, tip: key('Reply All', 'Ctrl+Shift+R'), run: () => act.compose('replyAll', t) },
@@ -46,7 +46,7 @@ const choice = <K extends keyof Settings>(k: K, options: [Settings[K], string, s
 export const themeItems = (): MenuItem[] => [...choice('theme', [...THEMES, ...get().settings.customThemes].map(t => [t.id, t.name, t.colors.titleBg])), 'separator', { label: 'More appearance options…', icon: 'paint_brush', run: () => openDialog('options', { page: 'appearance' }) }];
 
 export function useMailTabs(): RibbonTab[] {
-  const list = useMailList(), selection = useStore(s => s.selection), folders = useStore(s => s.folders), categories = useStore(s => s.categories), settings = useStore(s => s.settings), query = useStore(s => s.query), accounts = useStore(s => s.accounts);
+  const list = useMailList(), selection = useStore(s => s.selection), folders = useStore(s => s.folders), categories = useStore(s => s.categories), settings = useStore(s => s.settings), query = useStore(s => s.query), accounts = useStore(s => s.accounts), last = useStore(s => s.undo);
   const t = act.selected(), state = t.rows.map(r => `${r.id}${r.isRead ? 1 : 0}${r.flag}${r.categories.length}`).slice(0, 400).join();
   // Rebuilt only when something a button shows has changed, not on every scroll.
   return useMemo(() => {
@@ -82,7 +82,7 @@ export function useMailTabs(): RibbonTab[] {
       { id: 'help', label: 'Help', groups: [{ label: 'Help', items: [{ id: 'shortcuts', label: 'Keyboard Shortcuts', icon: 'keyboard', size, tone: 'blue', run: () => openDialog('shortcuts') },
         { id: 'health', label: 'Mailbox Health', icon: 'heart_pulse', size, tone: 'red', run: () => openDialog('health') }, { id: 'about', label: 'About Lookout', icon: 'info', size, run: () => openDialog('about') }] }] },
     ];
-  }, [selection, state, folders, categories, settings, query, accounts]);
+  }, [selection, state, folders, categories, settings, query, accounts, last]);
 }
 /** The other module loads on demand; give it a moment to start listening. */
 const later = () => setTimeout(() => command('new-item'), 400);

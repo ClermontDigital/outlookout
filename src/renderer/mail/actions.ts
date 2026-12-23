@@ -2,6 +2,7 @@ import type { ComposeMode, FlagState, Folder, MessageRow } from '../../shared/ty
 import { call, shortcut } from '../lib/api.ts';
 import { attempt, get, openDialog, set, toast } from '../lib/store.ts';
 import type { MenuItem } from '../lib/ui.tsx';
+import { offerUndo, undo, undoName } from '../lib/undo.ts';
 import { byRole, folderById, isMailbox, moveItems } from './folders.ts';
 import { plural, senderOf } from './format.ts';
 import { list, setQuery } from './list.ts';
@@ -16,28 +17,26 @@ const items = (t: Target) => plural(t.ids.length, 'message');
 const folderOf = (t: Target): Folder | undefined => folderById(t.rows[0]?.folderId ?? get().query.folder);
 export const accountOf = (t: Target) => t.rows[0]?.accountId ?? folderOf(t)?.accountId;
 
-export async function undo() {
-  const what = await attempt(call('messages.undo'));
-  if (what !== undefined) toast(what ? `Undone: ${what}` : 'There is nothing to undo.');
-}
-const undoable = (text: string) => toast(text, { action: { label: 'Undo', run: () => void undo() }, ms: 7000 });
+export { undo, undoName };
 
 /** Take messages out of the list: move on to the next one straight away, as Outlook does. */
-async function leave(t: Target, work: () => Promise<unknown>, done: string, canUndo = true) {
+async function leave(t: Target, work: () => Promise<number | null>, done: string) {
   if (!t.ids.length) return;
   const next = await list.after(t.ids).catch(() => undefined);
   if (next) { await list.pick({ row: next.row }, 'only', next.id); }
   else if (next === null) set({ selection: [], focused: null });
   else { const out = new Set(t.ids); set(s => s.selection.some(i => out.has(i)) ? { selection: s.selection.filter(i => !out.has(i)) } : {}); }
-  try { await work(); if (canUndo) undoable(done); else toast(done); t.gone?.(); }
+  try { offerUndo(done, await work()); t.gone?.(); }
   catch (e) { toast((e as Error).message, { error: true }); }
 }
 
 export async function remove(t: Target, permanent = false) {
   if (!t.ids.length) return;
-  const forGood = permanent || folderOf(t)?.role === 'trash';
-  if (forGood && !await call('host.confirm', { message: `Permanently delete ${t.ids.length === 1 ? 'this message' : items(t)}?`, detail: `You won't be able to get ${t.ids.length === 1 ? 'it' : 'them'} back.`, ok: 'Delete', danger: true })) return;
-  await leave(t, () => call('messages.delete', t.ids, forGood), forGood ? `${items(t)} permanently deleted` : `${items(t)} moved to Deleted Items`, !forGood);
+  // From the Outbox it's for good as well. Search results can hold some of each.
+  const roles = (t.rows.length ? t.rows.map(r => folderById(r.folderId)?.role) : [folderOf(t)?.role]), unsent = roles.includes('outbox'), some = permanent || unsent || roles.includes('trash'), forGood = permanent || some && roles.every(r => r === 'trash' || r === 'outbox');
+  const one = t.ids.length === 1, lost = unsent ? one ? "It hasn't been sent, and you" : 'Some of it hasn\'t been sent, and you' : 'You';
+  if (some && !await call('host.confirm', { message: `${forGood ? 'Permanently delete' : 'Delete'} ${one ? 'this message' : items(t)}?`, detail: forGood ? `${lost} won't be able to get ${one ? 'it' : 'them'} back.` : `${lost} won't be able to get back what is in ${unsent ? 'the Outbox or Deleted Items' : 'Deleted Items'} now.`, ok: 'Delete', danger: true })) return;
+  await leave(t, () => call('messages.delete', t.ids, forGood), forGood ? `${items(t)} permanently deleted` : some ? `${items(t)} deleted` : `${items(t)} moved to Deleted Items`);
 }
 export const archive = (t: Target) => leave(t, () => call('messages.archive', t.ids), `${items(t)} archived`);
 export const junk = (t: Target, on: boolean) => leave(t, () => call('messages.junk', t.ids, on), on ? `${items(t)} moved to Junk Email` : `${items(t)} moved to Inbox`);
@@ -52,15 +51,13 @@ export function setFlag(t: Target, flag: FlagState) { if (t.ids.length) { list.p
 export const cycleFlag = (t: Target) => setFlag(t, t.rows.some(r => r.flag !== 1) ? 1 : 2);
 
 export async function categorize(t: Target, name: string | null) {
-  // Messages can carry different sets, so work out each one's new set and send them in batches.
-  const known = new Map(t.rows.map(r => [r.id, r.categories]));
-  for (const id of t.ids.filter(i => !known.has(i)).slice(0, 500)) known.set(id, (await call('messages.get', id).catch(() => null))?.categories ?? []);
-  const on = name !== null && [...known.values()].some(c => !c.includes(name)), sets = new Map<string, { ids: number[]; next: string[] }>();
-  for (const [id, now] of known) {
-    const next = name === null ? [] : on ? [...new Set([...now, name])] : now.filter(c => c !== name), key = JSON.stringify(next);
-    const s = sets.get(key) ?? { ids: [], next }; s.ids.push(id); sets.set(key, s);
+  if (!t.ids.length) return;
+  // Shown straight away if everything it takes to know the outcome is here.
+  if (t.rows.length === t.ids.length) {
+    const on = t.rows.some(r => name !== null && !r.categories.includes(name));
+    for (const r of t.rows) list.patch([r.id], { categories: name === null ? [] : on ? [...new Set([...r.categories, name])] : r.categories.filter(c => c !== name) });
   }
-  for (const s of sets.values()) { list.patch(s.ids, { categories: s.next }); void attempt(call('messages.setCategories', s.ids, s.next)); }
+  await attempt(call('messages.categorize', t.ids, name));
 }
 
 export function compose(mode: ComposeMode, t?: Target) {
