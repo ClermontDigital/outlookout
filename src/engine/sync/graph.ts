@@ -340,22 +340,28 @@ export class GraphProvider implements Provider {
     return to ? { rid, call: { method: 'POST', url: `${url}/move`, body: { destinationId: to } } } : null; // folder deleted here since; a later change says where the message went
   }
   private async single(op: Op, rid: string, call: Call) {
+    if (op.kind === 'delete') return this.purge(rid);
     try { this.settled(op, rid, await this.http.call(call.method, call.url, { body: call.body, prefer: call.prefer })); }
     catch (e) {
       if (!(e instanceof GraphError)) throw e;
-      if (op.kind === 'delete') {
-        if (e.kind === 'gone' && (this.noPurge || /ItemNotFound/i.test(e.code))) return;
-        if (e.kind !== 'gone' && e.kind !== 'rejected' || this.noPurge) throw e;
-        // Not every Microsoft cloud can delete for good; the ordinary kind can still be recovered for a while.
-        try { await this.http.call('DELETE', `/me/messages/${enc(rid)}`); } catch (x) { if ((x as MailError).kind !== 'gone') throw x; }
-        if (e.status !== 403) this.noPurge = true;
-        return;
-      }
       if (e.kind === 'gone') this.lookAgain([rid]);
       if (e.kind === 'rejected' && op.kind === 'answered') return; // only the little arrow in other mail programs
       if (e.kind === 'rejected' && op.kind === 'move' && (await this.http.get(`/me/messages/${enc(rid)}?$select=parentFolderId`)).parentFolderId === (call.body as Row).destinationId) return;
       throw e;
     }
+  }
+
+  /** Delete for good. Not every Microsoft cloud can; the ordinary kind can still be recovered for a while. */
+  private async purge(rid: string) {
+    const url = `/me/messages/${enc(rid)}`;
+    let refused: GraphError | null = null;
+    if (!this.noPurge) try { await this.http.post(`${url}/permanentDelete`); return; }
+    catch (e) {
+      if (!(e instanceof GraphError) || !['gone', 'rejected'].includes(e.kind)) throw e;
+      if (e.kind === 'gone' && /ItemNotFound/i.test(e.code)) return;
+      refused = e;
+    }
+    try { await this.http.call('DELETE', url); if (refused && refused.status !== 403) this.noPurge = true; } catch (e) { if ((e as MailError).kind !== 'gone') throw e; }
   }
 
   private async special(op: Op) {
@@ -372,10 +378,10 @@ export class GraphProvider implements Provider {
       }
       case 'draft': {
         const raw = m && this.store.raw(m.id), old = op.remoteKey ?? m?.remoteId ?? null;
-        if (!m || !raw) return;
+        if (!m || !raw || !this.draftHere(m)) return; // sent, discarded or moved to another account since
         // MIME can't be edited in place: put the new draft up, then take the old one down.
         const id = await this.make(op, () => this.upload(raw), () => this.byMessageId(raw, '/me/mailFolders/drafts/messages', old));
-        await this.adopt(m.id, id);
+        if (this.draftHere(this.store.message(m.id))) await this.adopt(m.id, id); else await this.discard(id, true);
         if (old && old !== id) await this.discard(old);
         return;
       }
@@ -423,6 +429,7 @@ export class GraphProvider implements Provider {
       default: return this.pim.execute(op);
     }
   }
+  private draftHere(m: MessageRec | null) { return m?.isDraft === true && m.accountId === this.id && !this.store.db.get('SELECT 1 FROM outbox WHERE message_id=?', m.id); }
   /** Create something once, even if we're interrupted between the server making it and us writing that down. */
   private async make(op: Op, create: () => Promise<string>, search: () => Promise<string | null>): Promise<string> {
     const key = this.kv('making'), [last, made] = (this.store.kv(key) ?? '').split(' ');
@@ -444,7 +451,7 @@ export class GraphProvider implements Provider {
     return r.value.find((x: any) => x.id !== not)?.id ?? null;
   }
   private async discard(id: string, must = false) {
-    try { await this.http.call('DELETE', `/me/messages/${enc(id)}`); } catch (e) { if (must && (e as MailError).kind !== 'gone') throw e; }
+    try { await this.purge(id); } catch (e) { if (must) throw e; }
   }
 
   private async append(raw: Buffer, m: MessageRec, at: string): Promise<string> {

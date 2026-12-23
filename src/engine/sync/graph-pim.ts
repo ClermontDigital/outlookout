@@ -245,7 +245,7 @@ export class GraphPim {
   }
   private async saveTask(op: Op, r: Row, remote: string | null, has: (...f: string[]) => boolean) {
     const body = {
-      ...(has('subject') ? { title: r.subject } : {}), ...(has('notes') && (remote || r.notes) ? { body: { contentType: 'text', content: r.notes } } : {}), ...(has('importance') ? { importance: importanceName(r.importance) } : {}),
+      ...(has('subject') ? { title: r.subject } : {}), ...(has('notes') && (remote || r.notes) ? { body: { contentType: 'html', content: esc(r.notes).replace(/\n/g, '<br>') } } : {}), ...(has('importance') ? { importance: importanceName(r.importance) } : {}),
       ...(has('due') && (remote || r.due !== null) ? { dueDateTime: r.due === null ? null : { dateTime: dateOf(r.due), timeZone: await this.mailboxZone() } } : {}), ...(has('done') ? { status: r.done ? 'completed' : 'notStarted' } : {}),
     };
     if (remote) { this.pim.putTasks(this.id, [toTask((await this.http.call('PATCH', `/me/todo/lists/${enc(r.list_id)}/tasks/${enc(remote)}`, { body, prefer: UTC })).body, r.list_id)], op.id); return; }
