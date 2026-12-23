@@ -122,6 +122,9 @@ test('a refused token is replaced even though it looks current', async () => {
   const h = holder({ accessToken: 'refused', refreshToken: 'keep', expires: Date.now() + 3_000_000 });
   assert.equal(await freshToken(h, app(), 'refused'), 'fresh');
   assert.equal(h.s.refreshToken, 'keep');
+  // Refused again straight away: several requests notice at once, and share one replacement.
+  let n = 0; answer = () => ({ body: { access_token: `newer ${++n}`, expires_in: 3600 } });
+  assert.deepEqual(await Promise.all([1, 2, 3].map(() => freshToken(h, app(), 'fresh'))), ['newer 1', 'newer 1', 'newer 1']);
 });
 
 test('tells sign-in problems from connection problems', async () => {

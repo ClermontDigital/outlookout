@@ -54,6 +54,8 @@ export class GraphProvider implements Provider {
   private sentDue = 0;
   private shown = 0;
   private trouble: GraphError | null = null;
+  private spare = 1000;
+  private spareAt = Date.now();
 
   constructor(ctx: Context, o: GraphOptions) { this.ctx = ctx; this.http = new GraphHttp(ctx, o); this.pim = new GraphPim(ctx, this.http); }
   private get id() { return this.ctx.accountId; }
@@ -214,6 +216,11 @@ export class GraphProvider implements Provider {
   /** The server listed everything in the folder. Drop what it didn't list, asking about each unless there are very many. */
   private async prune(f: FolderRec, seen: Set<string>) {
     let missing = this.store.remoteIds(f.id).map(r => r.remoteId).filter(r => !seen.has(r));
+    if (missing.length > 1000) {
+      // One wrong answer mustn't empty a folder, so check that the server's own count agrees with its list.
+      const { totalItemCount: n } = await this.http.get(`/me/mailFolders/${enc(f.remoteId!)}?$select=totalItemCount`);
+      if (n > seen.size * 1.05 + 50) { this.seen.delete(f.id); this.store.setFolderState(f.id, { cursor: null, modseq: null }); throw new GraphError('retry', 'Microsoft 365 sent an incomplete list of messages. Trying again shortly.', { code: 'shortList' }); }
+    }
     if (missing.length && missing.length <= 1000) {
       const r = await this.http.batch(missing.map(m => ({ method: 'GET', url: `/me/messages/${enc(m)}?$select=parentFolderId` })));
       missing = missing.filter((_, i) => r[i]!.status === 404 || (r[i]!.status === 200 && r[i]!.body?.parentFolderId !== f.remoteId));
@@ -264,11 +271,23 @@ export class GraphProvider implements Provider {
       parents = next;
     }
     if (!this.known.get('inbox') || !found.some(f => f.id === this.known!.get('inbox'))) throw new GraphError('retry', 'Microsoft 365 didn\'t return the folder list. Trying again shortly.', { code: 'noInbox' });
+    await this.missing(found, skip);
     if (!this.known.has('archive')) { const a = top.find(f => /^archive$/i.test(f.displayName)); if (a) roles.set(a.id, 'archive'); }
     this.counts = new Map(found.map(f => [f.id, `${f.totalItemCount}/${f.unreadItemCount}`]));
     this.expected = found.reduce((n, f) => n + f.totalItemCount, 0);
     this.walked = Date.now();
     this.store.syncFolders(this.id, found.map((f): RemoteFolder => ({ remoteId: f.id, parentRemoteId: f.parentFolderId ?? null, name: f.displayName, role: roles.get(f.id) ?? null })));
+  }
+  /** Losing a folder means losing the mail in it, so if one we know isn't listed, ask for it by name before believing that. */
+  private async missing(found: any[], skip: Set<string | undefined>) {
+    const listed = new Set<string>(found.map(f => f.id)), lost = this.store.folders(this.id).filter(f => f.remoteId && !listed.has(f.remoteId));
+    if (!lost.length) return;
+    const r = await this.http.batch(lost.map(f => ({ method: 'GET', url: `/me/mailFolders/${enc(f.remoteId!)}?${FOLDER_FIELDS.replace('$top=100&', '')}` })));
+    if (r.some(x => x.status !== 200 && x.status !== 404)) throw new GraphError('retry', 'Microsoft 365 is busy. Trying again shortly.', { code: 'folderUnsure' });
+    // Deleted folders may still answer for a while, but from a place that isn't part of the tree.
+    listed.add(found.find(f => f.id === this.known!.get('inbox')).parentFolderId);
+    let there = r.filter(x => x.status === 200 && !skip.has(x.body.id)).map(x => x.body);
+    for (let n = -1; n !== there.length;) { n = there.length; there = there.filter(f => { if (!listed.has(f.parentFolderId)) return true; listed.add(f.id); found.push(f); return false; }); }
   }
   private linkFolder(id: number, remoteId: string) {
     const { db } = this.store;
@@ -489,7 +508,15 @@ export class GraphProvider implements Provider {
   // ---- messages in full ---------------------------------------------------------------------------------
   async fetchBody(m: MessageRec): Promise<Buffer> {
     if (!m.remoteId) throw new GraphError('gone', 'This message is no longer on the server.');
+    await this.pace();
     return (await this.http.call('GET', `/me/messages/${enc(m.remoteId)}/$value`, { raw: true, timeout: 5 * MINUTE })).body;
+  }
+
+  /** Microsoft allows 10,000 requests in ten minutes. After a quick start, downloads keep to ten a second, which leaves room for everything else. */
+  private async pace() {
+    const now = Date.now();
+    this.spare = Math.min(1000, this.spare + (now - this.spareAt) / 100) - 1; this.spareAt = now;
+    if (this.spare < 0) await sleep(-this.spare * 100, this.http.signal).catch(() => { throw new GraphError('offline', 'Stopping'); });
   }
 
   /**

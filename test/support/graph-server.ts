@@ -55,7 +55,7 @@ export class GraphServer {
   faults: Fault[] = [];
   peak = 0; early = 0; refreshes = 0;
   // Ways a mailbox can differ or misbehave.
-  access = 'access-0'; refresh = 'refresh-0'; revoked = false; noPermanentDelete = false; noExtended = false; noAnswered = false; namedContacts = false; sameTransaction: 'return' | 'refuse' = 'return';
+  access = 'access-0'; refresh = `refresh-${randomUUID()}`; revoked = false; noPermanentDelete = false; noExtended = false; noAnswered = false; namedContacts = false; sameTransaction: 'return' | 'refuse' = 'return';
   /** Repeat items between pages and slip in empty pages, as the documentation warns can happen. */
   untidy = false; latency = 0; zone = 'AUS Eastern Standard Time'; me = 'me@contoso.com';
   private seq = 0; private n = 0; private active = 0; private quiet = [0, 0];
@@ -442,14 +442,14 @@ function mime(text: string): Buffer { if (!/^[A-Za-z0-9+/=\r\n]+$/.test(text)) n
 // ---- a Lookout account connected to it -----------------------------------------------------------------------
 export class Connected {
   server: GraphServer; store: MailStore; account: string; provider!: GraphProvider;
-  secret: Secret = { refreshToken: 'refresh-0', accessToken: 'access-0', expires: Date.now() + 3_600_000 };
+  secret: Secret;
   arrived: { ids: number[]; folder: string; first: boolean }[] = [];
   statuses: Partial<AccountStatus>[] = [];
   refused: string[] = [];
   /** Lookout is closed after this many more pauses. */
   stopIn = Infinity;
   private stopper = new AbortController();
-  constructor(server: GraphServer, dir: string) { this.server = server; this.store = new MailStore(dir); this.account = this.store.addAccount({ kind: 'graph', email: server.me, name: 'Me', config: {} }); this.reopen(); }
+  constructor(server: GraphServer, dir: string) { this.server = server; this.secret = { refreshToken: server.refresh, accessToken: server.access, expires: Date.now() + 3_600_000 }; this.store = new MailStore(dir); this.account = this.store.addAccount({ kind: 'graph', email: server.me, name: 'Me', config: {} }); this.reopen(); }
   /** As if Lookout had been closed and started again. */
   reopen() {
     this.stopper.abort(); this.stopper = new AbortController(); this.stopIn = Infinity;

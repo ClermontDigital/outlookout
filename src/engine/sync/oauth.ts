@@ -76,6 +76,8 @@ export async function freshToken(ctx: SecretHolder, app: OAuthApp, rejected?: st
   if (!s.refreshToken) throw new MailError('auth', `Please sign in to ${PROVIDERS[app.provider].name} again.`);
   const key = `${app.provider} ${app.scopes} ${s.refreshToken}`;
   let job = refreshing.get(key);
+  // The very token we were given a moment ago has been refused, so ask for another.
+  if (job && rejected && await job.catch(() => null) === rejected) { if (refreshing.get(key) === job) refreshing.delete(key); job = refreshing.get(key); }
   if (!job) {
     job = (async () => {
       const next = toSecret(await callToken(app, { grant_type: 'refresh_token', refresh_token: s.refreshToken!, scope: app.scopes }), s);

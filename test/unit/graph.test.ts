@@ -207,6 +207,30 @@ test('the connection dropping never removes mail or folders', async t => {
   server.fail(/./, 'drop', 1); await c.sync(); // a single hiccup isn't worth mentioning
 });
 
+test('one wrong answer from the server never empties a folder or removes one', async t => {
+  const c = await connect(t), { server } = c, work = server.addFolder('Work'), inner = server.addFolder('Inner', work.id), deep = server.addFolder('Deep', inner.id); server.add(deep.id);
+  for (let i = 0; i < 1500; i++) server.add(work.id, { receivedDateTime: ago(i) });
+  await c.sync(); const ids = () => ['Work', 'Inner', 'Deep'].map(n => c.folder(n).id), before = ids();
+  const empty = (r: any) => ({ ...r, body: { ...r.body, value: [] } });
+  server.fail(new RegExp(`GET /me/mailFolders/${work.id}/childFolders`), empty); await c.sync();
+  assert.deepEqual(ids(), before); assert.equal(c.store.stats().messages, 1501);
+  server.fail(/GET \/me\/mailFolders\?/, r => ({ ...r, body: { ...r.body, value: r.body.value.filter((f: any) => f.id !== work.id) } })); await c.sync();
+  assert.deepEqual(ids(), before); assert.equal(c.store.stats().messages, 1501);
+  server.forgetTokens(); server.change([...server.messages.values()].find(m => m.folder === work.id)!.key, { isRead: true });
+  server.fail(new RegExp(`${work.id}/messages/delta\\?\\$select`), r => ({ ...r, body: { value: [], '@odata.deltaLink': r.body['@odata.nextLink'].replace(/skiptoken=.*/, 'deltatoken=nonsense') } }));
+  await assert.rejects(c.sync(), kind('retry')); assert.equal(c.store.stats().messages, 1501);
+  await c.sync(); assert.equal(c.store.stats().messages, 1501); assert.ok(c.store.folders(c.account).filter(f => f.remoteId).every(f => f.complete));
+  server.dropFolder('Deep'); await c.sync(); assert.throws(() => c.folder('Deep')); assert.equal(c.store.stats().messages, 1500); // really gone
+});
+
+test('background downloads leave part of Microsoft\'s allowance for the person', async t => {
+  const c = await connect(t), { server } = c, keys = Array.from({ length: 12 }, () => server.add('inbox')); await c.sync();
+  Object.assign(c.provider, { spare: 2, spareAt: Date.now() });
+  const began = Date.now(); await Promise.all(keys.map(k => c.provider.fetchBody(c.msg(k)!))); const took = Date.now() - began;
+  assert.ok(took >= 900 && took < 2500, `${took} ms`);
+  Object.assign(c.provider, { spare: -50, spareAt: Date.now() }); setTimeout(() => void c.provider.close(), 50); await assert.rejects(c.provider.fetchBody(c.msg(keys[0]!)!), kind('offline'));
+});
+
 test('a folder that cannot be read does not hold up the others', async t => {
   const c = await connect(t), { server } = c, bad = server.addFolder('Bad'); server.add('Bad'); server.addFolder('Fine'); const k = server.add('Fine');
   server.fail(new RegExp(`mailFolders/${bad.id}/messages/delta`), { status: 403, body: { error: { code: 'ErrorAccessDenied' } } }, Infinity);
