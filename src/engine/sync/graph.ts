@@ -1,5 +1,6 @@
 import type { FlagState, FolderRole, Importance } from '../../shared/types.ts';
 import { MailError, type Context, type Envelope, type Provider } from '../provider.ts';
+import type { Part } from '../mime.ts';
 import { sha256 } from '../store/content.ts';
 import type { Row } from '../store/db.ts';
 import type { FolderRec, MessageRec, Op, OpKind, RemoteFolder, RemoteMessage, RemoteState } from '../store/mailstore.ts';
@@ -33,13 +34,18 @@ const enc = encodeURIComponent;
 const quote = (s: string) => enc(`'${s.replace(/'/g, "''")}'`);
 const verb = (item: any, tag: number): number | undefined => { const p = item.singleValueExtendedProperties?.find((x: any) => parseInt(String(x.id).split(' ')[1] ?? '', 16) === tag); return p ? Number(p.value) : undefined; };
 const person = (r: any) => ({ name: r?.emailAddress?.name ?? '', address: r?.emailAddress?.address ?? '' });
+const writeBegun = (b: Begun) => `${b.id}${b.had === undefined ? '' : `,${b.had}`}`, readBegun = (s: string): Begun => { const [id, had] = s.split(','); return { id: id!, had: had === undefined ? undefined : Number(had) }; };
 const people = (r: any) => (Array.isArray(r) ? r : []).map(person).filter(a => a.address || a.name);
 const flagOf = (f: any): FlagState => f?.flagStatus === 'flagged' ? 1 : f?.flagStatus === 'complete' ? 2 : 0;
 const importanceOf = (i: any): Importance => i === 'high' ? 2 : i === 'low' ? 0 : 1;
 const answered = (item: any) => { const v = verb(item, LAST_VERB); return v === undefined ? {} : { isAnswered: v === 102 || v === 103, isForwarded: v === 104 }; };
+/** Whether an attachment got there. */
+const UNCLEAR = 'unclear';
 /** The server has forgotten where we were up to, so the folder has to be read again from the top. */
 const lostPlace = (e: unknown) => e instanceof GraphError && (e.status === 410 || /syncStateNotFound|syncStateInvalid|resyncRequired|ErrorInvalidSyncStateData/i.test(e.code));
 const UNREAD_INBOX = 'Microsoft 365 is having trouble with your Inbox. New mail still arrives, but changes made on other devices may take a while to show.';
+/** A draft on the server that isn't complete yet, and how many attachments it had before ours were added. */
+type Begun = { id: string; had?: number };
 type Place = { mode: 'next' | 'check' | 'delta'; link: string } | null;
 const place = (f: FolderRec): Place => { const m = /^(next|check|delta) (.+)$/.exec(f.cursor ?? ''); return m ? { mode: m[1] as 'next', link: m[2]! } : null; };
 
@@ -237,8 +243,9 @@ export class GraphProvider implements Provider {
     const ids = [...last.keys()], held = this.held(), marks = ids.map(() => '?').join(',');
     const have = new Map(this.store.db.all<Row>(`SELECT remote_id r, size, folder_id f FROM messages WHERE account_id=? AND remote_id IN (${marks})`, this.id, ...ids).map(r => [r.r as string, r]));
     const moved = new Set(this.store.db.all<Row>(`SELECT remote_id r FROM departed WHERE account_id=? AND remote_id IN (${marks})`, this.id, ...ids).map(r => r.r));
-    const full: RemoteMessage[] = [], states: RemoteState[] = [], gone: string[] = [], look: string[] = [];
+    const full: RemoteMessage[] = [], states: RemoteState[] = [], gone: string[] = [], look: string[] = [], ours = f.role === 'drafts' ? this.unfinished() : null;
     for (const m of last.values()) {
+      if (ours?.has(m.id)) { look.push(m.id); seen?.add(m.id); continue; }
       if (held.has(m.id)) look.push(m.id);
       if (m['@removed']) { seen?.delete(m.id); gone.push(m.id); continue; }
       seen?.add(m.id);
@@ -288,9 +295,10 @@ export class GraphProvider implements Provider {
   private lookAgain(ids: string[]) { const l = this.lookList(), n = l.size; for (const i of ids) l.add(i); if (l.size !== n) this.saveLook(); }
   private saveLook() { const l = this.lookList(); this.store.setKv(this.kv('look'), l.size ? JSON.stringify([...l]) : null); }
   private async catchUp() {
+    await this.abandoned();
     const list = this.lookList();
     if (!list.size) return;
-    const held = this.held(), ids = [...list].filter(i => !held.has(i));
+    const held = new Set([...this.held(), ...this.unfinished()]), ids = [...list].filter(i => !held.has(i));
     for (let at = 0; at < ids.length; at += 100) {
       await this.ctx.breathe();
       const some = ids.slice(at, at + 100), r = await this.http.batch(some.map(i => ({ method: 'GET', url: `/me/messages/${enc(i)}?${this.wanted().replace('$select=', '$select=parentFolderId,')}` })));
@@ -465,14 +473,14 @@ export class GraphProvider implements Provider {
         const to = await this.folderId(p.to) ?? await this.folderId(m.folderId);
         if (!to) throw new GraphError('rejected', 'That folder is not on the server.');
         const at = `/me/mailFolders/${enc(to)}/messages`;
-        const id = await this.make(op, () => this.append(raw, m, at), () => this.byMessageId(raw, at));
+        const { id } = await this.make(op, (mark, begun) => this.append(raw, m, at, mark, begun), () => this.byMessageId(raw, at));
         return this.adopt(m.id, id);
       }
       case 'draft': {
         const raw = m && this.store.raw(m.id), old = op.remoteKey ?? m?.remoteId ?? null;
         if (!m || !raw || !this.draftHere(m)) return; // sent, discarded or moved to another account since
         // MIME can't be edited in place: put the new draft up, then take the old one down.
-        const id = await this.make(op, () => this.upload(raw), () => this.byMessageId(raw, '/me/mailFolders/drafts/messages', old));
+        const { id } = await this.make(op, (mark, begun) => this.upload(raw, undefined, mark, begun), () => this.byMessageId(raw, '/me/mailFolders/drafts/messages', old));
         if (this.draftHere(this.store.message(m.id))) await this.adopt(m.id, id); else await this.discard(id, true);
         if (old && old !== id) await this.discard(old);
         return;
@@ -518,14 +526,15 @@ export class GraphProvider implements Provider {
     }
   }
   private draftHere(m: MessageRec | null) { return m?.isDraft === true && m.accountId === this.id && !this.store.db.get('SELECT 1 FROM outbox WHERE message_id=?', m.id); }
-  /** Create something once, even if we're interrupted between the server making it and us writing that down. */
-  private async make(op: Op, create: () => Promise<string>, search: () => Promise<string | null>): Promise<string> {
-    const key = this.kv('making'), [last, made] = (this.store.kv(key) ?? '').split(' ');
-    const before = last === String(op.id) ? made ?? await search() : op.payload.look ? await search() : null; // look: after a rebuild nobody knows whether it is there already
-    if (!before) this.store.setKv(key, `${op.id}`);
-    const id = before ?? await create();
+  /** Create something once, even if we're interrupted between the server making it and us writing that down. What was only half there is finished. */
+  private async make(op: Op, create: (mark: (b: Begun) => void, begun?: Begun) => Promise<string>, search: () => Promise<string | null>): Promise<{ id: string; fresh: boolean }> {
+    const key = this.kv('making'), [last, made, part] = (this.store.kv(key) ?? '').split(' '), again = last === String(op.id);
+    if (again && made && made !== 'part') return { id: made, fresh: false };
+    const found = again && part ? readBegun(part) : again || op.payload.look ? await search().then(id => id ? { id } : undefined) : undefined; // look: after a rebuild nobody knows whether it is there already
+    if (!again) this.store.setKv(key, `${op.id}`);
+    const id = found && !again ? found.id : await create(b => this.store.setKv(key, `${op.id} part ${writeBegun(b)}`), found);
     this.store.setKv(key, `${op.id} ${id}`);
-    return id;
+    return { id, fresh: !found };
   }
   private async adopt(messageId: number, id: string) {
     const { db } = this.store;
@@ -542,36 +551,76 @@ export class GraphProvider implements Provider {
     try { await this.purge(id); } catch (e) { if (must) throw e; }
   }
 
-  private async append(raw: Buffer, m: MessageRec, at: string): Promise<string> {
-    if (isSealed(raw)) return this.upload(raw, at); // an intact signature matters more than being shown as a draft
+  private async append(raw: Buffer, m: MessageRec, at: string, mark: (b: Begun) => void, begun?: Begun): Promise<string> {
+    if (isSealed(raw)) return this.upload(raw, at, mark, begun); // an intact signature matters more than being shown as a draft
     const { message, files } = await asJson(raw, m), send = files.reduce((n, f) => n + f.data.length, 0) * 4 / 3 + JSON.stringify(message).length < SIMPLE_LIMIT;
-    const id = (await this.http.post(at, send ? { ...message, attachments: files.map(fileJson) } : message, { once: true })).id as string;
-    if (!send) await this.attachAll(id, files);
-    return id;
+    if (begun && send) return begun.id;
+    return this.complete(() => this.http.post(at, send ? { ...message, attachments: files.map(fileJson) } : message, { once: true }), send ? [] : files, mark, begun);
   }
   /** A draft from MIME. Attachments too big for one request follow in pieces. */
-  private async upload(raw: Buffer, at = '/me/messages', begun: (id: string) => void = () => {}): Promise<string> {
+  private async upload(raw: Buffer, at = '/me/messages', mark: (b: Begun) => void = () => {}, begun?: Begun): Promise<string> {
     const s = await split(raw, SIMPLE_LIMIT);
     if (!s) throw new GraphError('rejected', isSealed(raw) ? 'Signed or encrypted messages can\'t be larger than 3 MB with Microsoft 365.' : 'The text of this message is too large to send. Attach it as a file instead.', { code: 'tooLarge' });
     if (s.files.some(f => f.data.length > FILE_LIMIT)) throw new GraphError('rejected', 'Microsoft 365 can\'t take attachments larger than 150 MB. Send a link to the file instead.', { code: 'tooLarge' });
-    const id = (await this.http.post(at, undefined, { mime: s.rest.toString('base64'), once: true, timeout: 3 * MINUTE })).id as string;
-    begun(id);
-    await this.attachAll(id, s.files);
+    return this.complete(() => this.http.post(at, undefined, { mime: s.rest.toString('base64'), once: true, timeout: 3 * MINUTE }), s.files, mark, begun);
+  }
+  /** Make a message and put its attachments on, or go on with one that was left half done. */
+  private async complete(create: () => Promise<any>, files: Part[], mark: (b: Begun) => void, begun?: Begun): Promise<string> {
+    if (begun) try { await this.attachAll(begun, files, mark); return begun.id; } catch (e) { if ((e as MailError).kind !== 'gone') throw e; } // deleted meanwhile: from the top
+    const id = (await create()).id as string;
+    mark({ id });
+    if (files.length) await this.attachAll({ id }, files, mark).catch(e => { throw (e as MailError).kind === 'gone' ? new GraphError('retry', 'Part of this message got lost on the way to Microsoft 365. Trying again shortly.', { detail: e }) : e; });
     return id;
   }
-  private async attachAll(id: string, files: Parameters<typeof fileJson>[0][]) {
+  /**
+   * One after the other, so that their number says which ones are there. That is asked again whenever an answer was lost,
+   * so that none is left out and none goes twice.
+   */
+  private async attachAll(b: Begun, files: Part[], mark: (b: Begun) => void) {
+    if (!files.length) return;
+    const at = `/me/messages/${enc(b.id)}/attachments`, count = async () => (await this.http.all(`${at}?$select=name`)).length;
     try {
-      for (const f of files) {
-        const at = `/me/messages/${enc(id)}/attachments`;
-        if (f.data.length < SIMPLE_LIMIT) { await this.http.post(at, fileJson(f), { timeout: 3 * MINUTE }); continue; }
-        const s = await this.http.post(`${at}/createUploadSession`, { AttachmentItem: { attachmentType: 'file', name: f.name, size: f.data.length, contentType: f.mime, isInline: f.inline, ...(f.cid ? { contentId: f.cid } : {}) } });
-        for (let pos = 0; pos < f.data.length;) {
-          const end = Math.min(pos + CHUNK, f.data.length), r = await this.http.put(s.uploadUrl, f.data.subarray(pos, end), `bytes ${pos}-${end - 1}/${f.data.length}`);
-          const next = parseInt((r.body?.nextExpectedRanges ?? r.body?.NextExpectedRanges)?.[0] ?? '');
-          pos = r.status === 201 ? f.data.length : next > pos ? next : end;
+      let there = await count(); const had = b.had ?? there;
+      mark({ id: b.id, had });
+      for (let failed = 0; there - had < files.length;) {
+        try { await this.attach(at, files[there - had]!); there++; failed = 0; }
+        catch (e) {
+          const x = e as GraphError, lost = x instanceof GraphError && (x.uncertain || x.kind === 'offline' || x.kind === 'gone' || x.code === UNCLEAR || /range/i.test(x.code));
+          if (!lost || ++failed >= 3) throw e;
+          const now = await count(); if (now > there) failed = 0;
+          there = now;
         }
       }
-    } catch (e) { await this.discard(id).catch(() => {}); throw e; }
+    } catch (e) { if ((e as MailError).kind === 'rejected') await this.discard(b.id).catch(() => {}); throw e; }
+  }
+  private async attach(at: string, f: Part) {
+    if (f.data.length < SIMPLE_LIMIT) { await this.http.post(at, fileJson(f), { once: true, timeout: 3 * MINUTE }); return; }
+    const { uploadUrl } = await this.http.post(`${at}/createUploadSession`, { AttachmentItem: { attachmentType: 'file', name: f.name, size: f.data.length, contentType: f.mime, isInline: f.inline, ...(f.cid ? { contentId: f.cid } : {}) } });
+    try {
+      for (let pos = 0, done = false; !done;) {
+        const end = Math.min(pos + CHUNK, f.data.length), r = await this.http.put(uploadUrl, f.data.subarray(pos, end), `bytes ${pos}-${end - 1}/${f.data.length}`);
+        const next = parseInt((r.body?.nextExpectedRanges ?? r.body?.NextExpectedRanges)?.[0] ?? '');
+        done = r.status === 201; pos = next > pos ? next : end;
+        if (!done && pos >= f.data.length) throw new GraphError('retry', 'Microsoft 365 did not confirm an attachment. Trying again shortly.', { code: UNCLEAR });
+      }
+    } catch (e) { await this.http.put(uploadUrl).catch(() => {}); throw e; }
+  }
+  /** Drafts on the server that Lookout is still putting together or about to send. They aren't anybody's drafts. */
+  private unfinished(): Set<string> {
+    const { db } = this.store, key = this.kv('sending:'), out = new Set<string>(), [op, made, part] = (this.store.kv(this.kv('making')) ?? '').split(' ');
+    if (made === 'part' && part && db.get('SELECT 1 FROM ops WHERE id=?', Number(op))) out.add(readBegun(part).id);
+    const states = db.all<Row>('SELECT key k, value v FROM kv WHERE key>=? AND key<?', key, `${key}\uffff`); if (!states.length) return out;
+    const waiting = new Set(db.all<Row>('SELECT substr(m.content_hash,1,32) h FROM outbox o JOIN messages m ON m.id=o.message_id WHERE o.account_id=?', this.id).map(x => x.h));
+    for (const x of states) if (waiting.has(x.k.slice(key.length)) && x.v !== 'direct' && x.v !== 'part ?') out.add(readBegun(x.v.replace('part ', '')).id);
+    return out;
+  }
+  /** Sending was cancelled when part of the message was already there. */
+  private async abandoned() {
+    const { db } = this.store, key = this.kv('sending:');
+    for (const x of db.all<Row>("SELECT key k, value v FROM kv WHERE key>=? AND key<? AND value LIKE 'part %' AND substr(key,?) NOT IN (SELECT substr(m.content_hash,1,32) FROM outbox o JOIN messages m ON m.id=o.message_id)", key, `${key}\uffff`, key.length + 1)) {
+      if (x.v !== 'part ?') await this.purge(readBegun(x.v.slice(5)).id).catch(e => { if ((e as MailError).kind !== 'rejected') throw e; });
+      this.store.setKv(x.k, null);
+    }
   }
 
   // ---- messages in full ---------------------------------------------------------------------------------
@@ -596,7 +645,8 @@ export class GraphProvider implements Provider {
     const key = this.kv(`sending:${sha256(raw).slice(0, 32)}`), before = this.store.kv(key);
     // Once it has gone, nothing that happens here may make it look as if it hadn't.
     const sent = () => { this.sentDue = Date.now() + 2 * MINUTE; try { this.store.setKv(key, null); } catch (e) { console.error('sent, but the note about it could not be cleared', e); } return { savedToSent: true }; };
-    if (before?.startsWith('part ')) { const id = before === 'part ?' ? await this.byMessageId(raw, '/me/mailFolders/drafts/messages') : before.slice(5); if (id) await this.discard(id); }
+    let begun: Begun | undefined;
+    if (before?.startsWith('part ')) { const id = before === 'part ?' ? await this.byMessageId(raw, '/me/mailFolders/drafts/messages') : before.slice(5); if (id) begun = readBegun(id); }
     else if (before) {
       const went = await this.went(raw, before).catch(e => { throw Object.assign(e, { uncertain: true }); });
       if (went) return sent();
@@ -610,13 +660,13 @@ export class GraphProvider implements Provider {
         mark('direct');
         await this.http.post('/me/sendMail', undefined, { mime: raw.toString('base64'), once: true, timeout: 3 * MINUTE });
       } else {
-        mark('part ?');
-        const id = await this.upload(raw, undefined, id => mark(`part ${id}`));
+        mark(begun ? `part ${writeBegun(begun)}` : 'part ?');
+        const id = await this.upload(raw, undefined, b => mark(`part ${writeBegun(b)}`), begun);
         mark(id);
         await this.http.post(`/me/messages/${enc(id)}/send`, undefined, { once: true, timeout: 3 * MINUTE });
       }
     } catch (e) {
-      if (state.startsWith('part ')) { if (e instanceof GraphError) e.uncertain = false; throw e; } // nothing has been sent yet
+      if (state.startsWith('part ')) { if (e instanceof GraphError) { e.uncertain = false; if (e.kind === 'rejected') this.store.setKv(key, null); } throw e; } // nothing has been sent yet
       if (!(e instanceof GraphError) || !e.uncertain) { if (state !== 'direct') await this.discard(state); this.store.setKv(key, null); throw e; }
       // The answer was lost. Finding the message proves it went. Not finding it proves nothing, as it can take a while to appear.
       for (const ms of [1000, 3000]) if (await sleep(ms, this.http.signal).then(() => this.went(raw, state)).catch(() => null)) return sent();
