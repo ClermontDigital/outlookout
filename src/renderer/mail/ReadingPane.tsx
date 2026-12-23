@@ -92,8 +92,8 @@ function Attachments({ m }: { m: MessageDetail }) {
   const menu = (a: AttachmentInfo): MenuItem[] => [{ label: 'Open', icon: 'open', disabled: a.blocked, run: () => open(a) }, { label: 'Save as…', icon: 'save', run: () => void save(a.index) }, ...(all.length > 1 ? [{ label: 'Save all attachments…', icon: 'arrow_download', run: () => void save(null) }] : [])];
   return <div className="mw-attachments" role="group" aria-label={plural(all.length, 'attachment')}>
     {all.map(a => <span key={a.index} className={`mw-attachment${a.blocked ? ' mw-blocked' : ''}`} onContextMenu={e => { e.preventDefault(); openMenu({ x: e.clientX, y: e.clientY }, menu(a)); }}>
-      <button type="button" title={a.blocked ? `${a.name} is a type of file that can run programs, so it can't be opened from here.` : `Open ${a.name}`} onClick={e => a.blocked ? openMenu(e.currentTarget, menu(a)) : open(a)}>
-        <Icon name={a.blocked ? 'shield_error' : KINDS.find(([r]) => r.test(a.mime))?.[1] ?? 'document'} size={24} /><span><b>{a.name}</b><small>{a.blocked ? 'Could be unsafe' : bytes(a.size)}</small></span></button>
+      <button type="button" title={a.blocked ? `${a.name}: this type of file could be unsafe, so save it first if you trust it.` : `Open ${a.name}`} onClick={e => a.blocked ? openMenu(e.currentTarget, menu(a)) : open(a)}>
+        <Icon name={a.blocked ? 'shield' : KINDS.find(([r]) => r.test(a.mime))?.[1] ?? 'document'} size={24} /><span><b>{a.name}</b><small>{a.blocked ? 'Save to open' : bytes(a.size)}</small></span></button>
       <button type="button" className="mw-more" aria-label={`Choices for ${a.name}`} aria-haspopup="menu" onClick={e => openMenu(e.currentTarget.parentElement!, menu(a))}><Icon name="chevron_down" size={12} /></button></span>)}
     {all.length > 1 && <button type="button" className="mw-link" onClick={() => void save(null)}><Icon name="arrow_download" size={16} /> Save all</button>}
   </div>;

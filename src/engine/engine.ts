@@ -1,5 +1,6 @@
 import type { EngineApi, Handlers } from '../shared/api.ts';
 import type { HealthStatus, LookoutEvent, MessageDetail, MessageQuery } from '../shared/types.ts';
+import { canOpen } from '../shared/unsafe.ts';
 import { Composer } from './compose.ts';
 import { buildReply, readInvite } from './ics.ts';
 import { Jobs } from './importers/index.ts';
@@ -26,7 +27,7 @@ export interface EngineOptions {
   fresh?: boolean;
 }
 const HOUR = 3_600_000;
-const BLOCKED = /\.(ade|adp|apk|app|appx|bat|chm|cmd|com|cpl|dll|exe|hta|inf|ins|iso|jar|jnlp|js|jse|lnk|mde|msc|msi|msp|mst|pif|pkg|ps1|reg|scr|sct|shb|sys|url|vb|vbe|vbs|wsc|wsf|wsh|xll|command)$/i;
+const BLOCKED = { test: (name: string) => !canOpen(name) };
 const tick = (ms = 0) => new Promise<void>(r => ms ? setTimeout(r, ms) : setImmediate(r));
 
 export function createEngine(o: EngineOptions) {

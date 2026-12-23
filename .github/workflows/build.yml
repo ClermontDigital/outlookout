@@ -4,14 +4,24 @@ on:
   pull_request:
 permissions: { contents: read }
 concurrency: { group: "build-${{ github.ref }}", cancel-in-progress: true }
+# Actions are pinned to exact commits, because a tag can be moved to other code later.
 jobs:
+  # Everything Lookout uses is built into it, so a known hole in any package matters. This shows red without holding up a build.
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version: 24 }
+      - run: npm audit --audit-level=high
   test:
     strategy: { fail-fast: false, matrix: { os: "${{ fromJSON(github.event_name == 'pull_request' && '[\"windows-latest\"]' || '[\"windows-latest\",\"macos-latest\"]') }}" } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: 24, cache: npm }
       - run: npm ci
       - run: npm run typecheck
@@ -24,10 +34,10 @@ jobs:
     timeout-minutes: 30
     env: { CSC_IDENTITY_AUTO_DISCOVERY: "false", LOOKOUT_MS_CLIENT_ID: "${{ vars.LOOKOUT_MS_CLIENT_ID }}", LOOKOUT_GOOGLE_CLIENT_ID: "${{ vars.LOOKOUT_GOOGLE_CLIENT_ID }}" }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: 24, cache: npm }
       - run: npm ci
       - run: npm run dist:${{ matrix.target }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with: { name: "Lookout-${{ matrix.target }}", path: "release/*.{exe,dmg,zip}", if-no-files-found: error }

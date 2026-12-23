@@ -2,12 +2,13 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, Notificati
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { APP_ID, APP_NAME } from '../shared/brand.ts';
 import type { EngineApi, Handlers, HostApi, Method } from '../shared/api.ts';
 import type { LookoutEvent } from '../shared/types.ts';
+import { canOpen, fileName } from '../shared/unsafe.ts';
 import { EngineHost } from './engine-host.ts';
 
 const mac = process.platform === 'darwin', win = process.platform === 'win32';
@@ -15,6 +16,10 @@ const demo = process.argv.includes('--demo');
 const arg = (name: string) => process.argv.find(a => a.startsWith(`--${name}=`))?.slice(name.length + 3);
 
 app.setName(APP_NAME);
+// Looking up a link's address before it is clicked tells its owner the message was read, and page policies don't cover it.
+app.commandLine.appendSwitch('blink-settings', 'dnsPrefetchingEnabled=false');
+// A stored picture is asked for again with the label its sender gave it, which works just like a cookie.
+app.commandLine.appendSwitch('disable-http-cache');
 if (win) app.setAppUserModelId(APP_ID);
 // Mail stays on this computer's own disk. The Windows default (Roaming) can be a network share or a synced
 // folder, which is one of the ways Outlook data files get damaged.
@@ -112,8 +117,9 @@ function createMain() {
 function harden(contents: WebContents) {
   contents.on('will-attach-webview', e => e.preventDefault());
   contents.on('will-frame-navigate', e => {
-    // Message bodies may load their own first page and nothing else.
-    if (e.url.startsWith(`${APP_ORIGIN}/index.html?`) || (!e.isMainFrame && e.url.startsWith('lookout://mail/'))) return;
+    // Message bodies may load their own first page and nothing else, and only when we ask for it: a link inside a message
+    // to its own address with ?images=1 would turn the pictures on.
+    if (e.url.startsWith(`${APP_ORIGIN}/index.html?`) || (!e.isMainFrame && e.url.startsWith('lookout://mail/') && e.initiator?.url.startsWith(`${APP_ORIGIN}/`))) return;
     e.preventDefault();
   });
   contents.setWindowOpenHandler(({ url }) => { void openLink(url); return { action: 'deny' }; });
@@ -146,9 +152,16 @@ async function openLink(raw: string) {
 }
 
 // ---- things only the main process may do ------------------------------------------------------
-const UNSAFE = /\.(ade|adp|apk|appx|appxbundle|bat|cab|chm|cmd|com|cpl|diagcab|dll|dmg|ex|ex_|exe|hta|img|ins|iso|isp|jar|jnlp|js|jse|lib|lnk|mde|msc|msi|msix|msixbundle|msp|mst|nsh|pif|pkg|ps1|ps1xml|psc1|scr|sct|settingcontent-ms|shb|sys|url|vb|vbe|vbs|vhd|vhdx|vxd|wsc|wsf|wsh|xll|command|scpt|workflow|terminal)$/i;
-const safeName = (n: string) => (path.basename(n.replace(/[\\/:*?"<>|\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g, '_')).replace(/^\.+|[. ]+$/g, '') || 'attachment').slice(-180);
-const tempDir = path.join(os.tmpdir(), `lookout-${process.pid}`);
+/** Attachments that are open in other programs, in a folder of this copy's own that only this person can look in. */
+const OPEN = 'lookout-open-';
+let openDir: Promise<string> | undefined;
+/** Folders left behind by a copy that never got to tidy up. */
+async function clearLeftovers() {
+  for (const name of await readdir(os.tmpdir()).catch(() => [])) {
+    const pid = Number(new RegExp(`^${OPEN}(\\d+)-`).exec(name)?.[1]); if (!pid || pid === process.pid) continue;
+    try { process.kill(pid, 0); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ESRCH') await rm(path.join(os.tmpdir(), name), { recursive: true, force: true }).catch(() => {}); }
+  }
+}
 const MIME: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.pdf': 'application/pdf', '.txt': 'text/plain', '.csv': 'text/csv', '.html': 'text/html', '.zip': 'application/zip', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
 
 /** Mark a file as coming from the internet, so Windows and macOS apply their own protections to it. */
@@ -192,10 +205,9 @@ const host: Handlers<HostApi> = {
   'host.openLink': url => openLink(url),
   'host.openAttachment': async (messageId, index) => {
     const a = await engine.call('attachments.read', [messageId, index]) as Part;
-    const name = safeName(a.name);
-    if (UNSAFE.test(name)) throw new Error(`${name} can run programs on this computer, so ${APP_NAME} won't open it directly. Save it first if you're sure it's safe.`);
-    await mkdir(tempDir, { recursive: true });
-    const problem = await shell.openPath(await writeUnique(tempDir, name, a.data));
+    const name = fileName(a.name);
+    if (!canOpen(name)) throw new Error(`${APP_NAME} doesn't open this type of file straight from a message, because it could be unsafe. Save ${name} first if you trust it.`);
+    const problem = await shell.openPath(await writeUnique(await (openDir ??= mkdtemp(path.join(os.tmpdir(), `${OPEN}${process.pid}-`))), name, a.data));
     if (problem) throw new Error(problem);
   },
   'host.saveAttachment': async (messageId, index) => {
@@ -203,11 +215,11 @@ const host: Handlers<HostApi> = {
       const r = await ask(w => w ? dialog.showOpenDialog(w, { properties: ['openDirectory', 'createDirectory'], buttonLabel: 'Save here' }) : dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] }));
       if (r.canceled || !r.filePaths[0]) return null;
       const m = await engine.call('messages.get', [messageId]) as Awaited<ReturnType<EngineApi['messages.get']>>;
-      for (const a of m?.attachments ?? []) if (!a.inline) { const f = await engine.call('attachments.read', [messageId, a.index]) as Part; await writeUnique(r.filePaths[0], safeName(f.name), f.data); }
+      for (const a of m?.attachments ?? []) if (!a.inline) { const f = await engine.call('attachments.read', [messageId, a.index]) as Part; await writeUnique(r.filePaths[0], fileName(f.name), f.data); }
       return r.filePaths[0];
     }
     const a = await engine.call('attachments.read', [messageId, index]) as Part;
-    const opts = { defaultPath: path.join(app.getPath('downloads'), safeName(a.name)) };
+    const opts = { defaultPath: path.join(app.getPath('downloads'), fileName(a.name)) };
     const r = await ask(w => w ? dialog.showSaveDialog(w, opts) : dialog.showSaveDialog(opts));
     if (r.canceled || !r.filePath) return null;
     await writeFile(r.filePath, a.data);
@@ -226,14 +238,15 @@ const host: Handlers<HostApi> = {
     return Promise.all(r.filePaths.map(async p => ({ path: p, name: path.basename(p), mime: MIME[path.extname(p).toLowerCase()] ?? 'application/octet-stream', data: withData ? new Uint8Array(await readFile(p)) : undefined })));
   },
   'host.pickSave': async (suggested, kind) => {
-    if (kind === 'folder') { const r = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'], buttonLabel: 'Save here' }); return r.filePaths[0] ?? null; }
-    const r = await dialog.showSaveDialog({ defaultPath: path.join(app.getPath('downloads'), safeName(suggested)) });
-    return r.filePath || null;
+    const file = kind === 'folder' ? (await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'], buttonLabel: 'Save here' })).filePaths[0]
+      : (await dialog.showSaveDialog({ defaultPath: path.join(app.getPath('downloads'), fileName(suggested)) })).filePath;
+    return file || null;
   },
   'host.saveText': async (suggested, text) => {
-    const r = await dialog.showSaveDialog({ defaultPath: path.join(app.getPath('downloads'), safeName(suggested)) });
+    const r = await dialog.showSaveDialog({ defaultPath: path.join(app.getPath('downloads'), fileName(suggested)) });
     if (r.canceled || !r.filePath) return null;
     await writeFile(r.filePath, text);
+    if (/\.eml$/i.test(suggested)) await markFromInternet(r.filePath); // a whole message, attachments and all
     return r.filePath;
   },
   'host.print': async messageId => {
@@ -266,6 +279,11 @@ function start() {
   else if (mac && !app.isPackaged) app.dock?.setIcon(path.join(__dirname, 'icon.png')); // run from source there is no app bundle to carry it
   session.defaultSession.setPermissionRequestHandler((_c, _p, cb) => cb(false));
   session.defaultSession.setPermissionCheckHandler(() => false);
+  // The only things fetched are pictures someone asked to see. Cookies would tell a sender which messages one person reads.
+  const web = { urls: ['http://*/*', 'https://*/*'] }, without = <T>(all: Record<string, T> | undefined, name: RegExp) => Object.fromEntries(Object.entries(all ?? {}).filter(([k]) => !name.test(k)));
+  session.defaultSession.webRequest.onBeforeSendHeaders(web, (d, done) => done({ requestHeaders: without(d.requestHeaders, /^cookie$/i) }));
+  session.defaultSession.webRequest.onHeadersReceived(web, (d, done) => done({ responseHeaders: without(d.responseHeaders, /^set-cookie$/i) }));
+  void clearLeftovers();
   app.on('web-contents-created', (_e, c) => harden(c));
   nativeTheme.themeSource = 'system';
   buildMenu();
@@ -335,7 +353,7 @@ app.on('before-quit', e => {
     for (const w of open) w.close();
     await Promise.race([closed, new Promise(r => setTimeout(r, 4000))]);
     await engine.stop();
-    await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    if (openDir) await openDir.then(d => rm(d, { recursive: true, force: true })).catch(() => {});
     closedProperly = true;
     app.quit();
   })();

@@ -16,6 +16,7 @@ electronFuses:
   enableNodeCliInspectArguments: false
   enableEmbeddedAsarIntegrityValidation: true
   onlyLoadAppFromAsar: true
+  grantFileProtocolExtraPrivileges: false
   resetAdHocDarwinSignature: true
 mac:
   category: public.app-category.productivity
