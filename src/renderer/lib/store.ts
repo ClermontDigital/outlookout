@@ -14,13 +14,15 @@ export interface State {
   toasts: { id: number; text: string; action?: { label: string; run: () => void }; error?: boolean; leaving?: boolean }[];
   engine: { state: 'ready' | 'restarting' | 'repairing'; message?: string };
   linkHover: string;
+  /** How far the engine is with putting conversations together. */
+  grouping: { ready: boolean; share: number };
   /** What Undo would take back in mail, as in "Delete 2 messages". */
   undo: string | null;
 }
 let state = {
   ready: false, module: 'mail', accounts: [], folders: [], categories: [],
   query: { folder: 'inboxes', filter: 'all', sort: 'date', desc: true }, selection: [], focused: null,
-  dialog: null, toasts: [], engine: { state: 'ready' }, linkHover: '', undo: null,
+  dialog: null, toasts: [], engine: { state: 'ready' }, linkHover: '', undo: null, grouping: { ready: false, share: 0 },
 } as unknown as State;
 const listeners = new Set<() => void>();
 
@@ -69,13 +71,14 @@ export async function boot(waiting: (why: string) => void = () => {}) {
   }
 }
 async function load() {
-  const [settings, accounts, folders, categories] = await Promise.all([call('settings.get'), call('accounts.list'), call('folders.list'), call('categories.list')]);
+  const [settings, accounts, folders, categories, grouping] = await Promise.all([call('settings.get'), call('accounts.list'), call('folders.list'), call('categories.list'), call('messages.grouping')]);
   applyTheme(settings);
-  set({ ready: true, settings, accounts, folders, categories });
+  set({ ready: true, settings, accounts, folders, categories, grouping });
   void undoable();
 }
 const undoable = () => call('messages.undoable').then(undo => { if (undo !== state.undo) set({ undo }); }, () => {});
 on('settings', e => { applyTheme(e.settings); set({ settings: e.settings }); });
+on('grouping', ({ ready, share }) => set({ grouping: { ready, share } }));
 on('accounts', () => { void call('accounts.list').then(accounts => set({ accounts })); });
 on('folders', () => { void call('folders.list').then(folders => set({ folders })); void undoable(); });
 on('engine', e => { set({ engine: e }); if (e.state === 'ready' && state.ready) void load().catch(() => {}); });

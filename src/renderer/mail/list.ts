@@ -134,7 +134,7 @@ class MailList {
   }
   private with(change: Partial<MessageQuery>) { const q = { ...this.q, ...change }; this.asked.set(q, this.asked.get(this.q)!); return q; }
   /** The list on screen, for asking more about it. The message being read is still in it, whatever the engine thinks. */
-  private get live() { const keep = this.held ?? undefined; return !this.q.conversations || keep === this.q.keep ? this.q : this.with({ keep }); }
+  private get live() { const keep = this.held ?? undefined; return !this.q.conversations || this.layout?.conversations === undefined || keep === this.q.keep ? this.q : this.with({ keep }); }
   /** The list as it should be by now. */
   private get next() { return !this.q.conversations || String(this.want) === String(this.q.open) ? this.live : { ...this.live, open: this.want }; }
   /** Show a different folder, search, filter or order. */

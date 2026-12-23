@@ -327,6 +327,8 @@ export type OutlookoutEvent =
   | { type: 'messages'; folderIds: number[] }
   /** Nothing in these folders has changed but which messages belong together. */
   | { type: 'conversations'; folderIds: number[] }
+  /** How far putting conversations together is, from 0 to 1. Until it's ready, lists have a row for each message. */
+  | { type: 'grouping'; ready: boolean; share: number }
   | { type: 'body-ready'; id: number }
   | { type: 'new-mail'; messages: MessageRow[] }
   | { type: 'settings'; settings: Settings }

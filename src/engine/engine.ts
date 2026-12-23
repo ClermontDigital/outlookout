@@ -143,9 +143,23 @@ export function createEngine(o: EngineOptions) {
   }
   /** What a removed account leaves in the search index, the backups and the index's free space. If it can't be done now, the next backup does it. */
   async function forget() { await store.search.compact(halt.signal); if (!stopping) await backup(); }
+  const grouping = () => ({ ready: store.grouping.ready, share: Math.floor(store.grouping.share * 100) / 100 });
+  let gathering = false, told = '';
+  /** Goes on putting conversations together, or clearing up after them. It rests about as long as it worked, so at least half of the time is for everything else. first: how long it may take before it first rests. */
+  async function gather(first?: number) {
+    if (gathering) return; gathering = true;
+    try {
+      for (let ms = first, more = true; more && !stopping; ms = undefined) {
+        const began = performance.now(), { ready } = store.grouping; more = store.gather(ms);
+        if (ready !== store.grouping.ready) store.onChange({ conversations: store.folders().map(f => f.id) });
+        const now = grouping(); if (JSON.stringify(now) !== told) { told = JSON.stringify(now); o.emit({ type: 'grouping', ...now }); }
+        if (more) await tick(Math.max(10, performance.now() - began));
+      }
+    } finally { gathering = false; }
+  }
   function begin() {
     every(1500, async () => { while (!stopping && await indexSome()) await tick(5); }, 500);
-    every(60_000, async () => { while (!stopping && store.gather()) await tick(10); }, 2000);
+    every(60_000, gather, 2000);
     every(HOUR, async () => { if (Date.now() - (store.vault.backups()[0]?.at ?? 0) > 6 * HOUR && store.stats().messages) await backup(); }, 3 * 60_000);
     every(24 * HOUR, () => store.tidy(), 20 * 60_000);
     every(60_000, async () => {
@@ -332,7 +346,7 @@ export function createEngine(o: EngineOptions) {
     'messages.page': (q, off, n) => searching(q, () => store.page(q, off, n)),
     'messages.locate': (q, id, head) => searching(q, () => store.locate(q, id, head)),
     'messages.ids': (q, off, n) => searching(q, () => store.ids(q, off, n)),
-    'messages.rows': ids => store.rows(ids),
+    'messages.rows': ids => store.rows(ids), 'messages.grouping': grouping,
     'messages.get': async id => {
       const m = store.message(id); if (!m) return null;
       const r = store.recipients(id), ob = store.db.get<Row>('SELECT state, error, send_after FROM outbox WHERE message_id=?', id);
@@ -382,7 +396,7 @@ export function createEngine(o: EngineOptions) {
     'tasks.list': () => pim.tasks(), 'tasks.save': t => pim.saveTask(t), 'tasks.delete': id => pim.deleteTask(id),
     'rules.list': () => manager.rules.list(), 'rules.save': r => manager.rules.save(r), 'rules.delete': id => manager.rules.delete(id), 'rules.run': (id, f) => manager.rules.run(id, f),
     'categories.list': () => store.categories(), 'categories.save': c => store.setCategories(c),
-    'settings.get': () => store.settings(), 'settings.set': p => { const s = store.setSettings(p); o.emit({ type: 'settings', settings: s }); return s; },
+    'settings.get': () => store.settings(), 'settings.set': p => { const s = store.setSettings(p); if (p.conversations) void gather(60).catch(fatal); o.emit({ type: 'settings', settings: s }); return s; },
 
     'health.status': status,
     'health.check': async () => {

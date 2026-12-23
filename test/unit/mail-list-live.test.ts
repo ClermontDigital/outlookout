@@ -33,15 +33,21 @@ function deliver(to = inbox, answers = rnd(3) > 0) {
 }
 /** Answers to a message that isn't here, and a moment later that message, which itself answers this one. So two conversations turn out to be one, and as the new one is the larger, the other gets its number. */
 function link(id: number) {
-  const n = ++made, about = `RE: ${engine.store.message(id)!.subject.replace('RE: ', '')}`, more = engine.store.db.get<{ n: number }>('SELECT COUNT(*) n FROM messages WHERE ifnull(thread,id)=?', engine.store.threads.of(id)!)!.n + 1; if (more > 12) return;
+  const n = ++made, about = `RE: ${engine.store.message(id)!.subject.replace('RE: ', '')}`, more = engine.store.db.get<{ n: number }>('SELECT COUNT(*) n FROM grouped WHERE thread=?', engine.store.threads.of(id) ?? 0)!.n + 1; if (more > 12) return;
   const mail = (k: number | string, inReplyTo: string): RemoteMessage => ({ remoteId: `r${n}-${k}`, messageId: `<m${n}-${k}@contoso.com>`, inReplyTo, subject: about, from: { name: 'Lee', address: 'lee@contoso.com' }, to: [], received: START + n * 60_000, size: 100, isRead: true, flag: 0, hasAttachments: false, preview: '' });
   engine.store.upsert(rnd(2) ? inbox : folder('sent'), Array.from({ length: more }, (_, k) => mail(k, `<m${n}-lost@contoso.com>`)));
   waiting++; setTimeout(() => { engine.store.upsert(folder('sent'), [mail('lost', ids.get(id)!)]); waiting--; }, rnd(150));
 }
+/** Conversations are put together in small steps, with whatever else happens in between. */
+const { store } = engine, gather = store.gather.bind(store); store.gather = () => gather(1);
+/** The view is turned on for the engine, and it has them all. */
+async function grouped() { await engine.call('settings.set', [{ conversations: true }]); while (!store.grouping.ready) await pause(5); }
+/** They are put together from the start again, as after the view has been off for a while. */
+function regroup() { store.setSettings({ conversations: false }); while (gather()); store.onChange({ conversations: store.folders().map(f => f.id) }); void engine.call('settings.set', [{ conversations: true }]); }
 for (let i = 0; i < 200; i++) deliver(rnd(6) ? inbox : folder('sent'));
 set({ settings: await engine.call('settings.get', []) as Settings, folders: engine.store.folders(), accounts: [] }); list.resize(600, 62, 30, 26);
 /** Everything has been answered and nothing more is on its way. */
-async function rest() { const l = list as unknown as { timer: unknown; refreshing: boolean; opening: boolean }; for (let quiet = 0; quiet < 5;) { await pause(35); quiet = waiting || l.timer || l.refreshing || l.opening ? 0 : quiet + 1; await turn; } }
+async function rest() { const l = list as unknown as { timer: unknown; refreshing: boolean; opening: boolean }; for (let quiet = 0; quiet < 5;) { await pause(35); quiet = waiting || store.grouping.on && !store.grouping.ready || l.timer || l.refreshing || l.opening ? 0 : quiet + 1; await turn; } }
 const rowsOf = (r: MessageRow) => r.within?.elsewhere ? [] : r.conversation?.ids ?? [r.id];
 const inside = (r: MessageRow | undefined, id: number) => !!r && (r.id === id || !!r.conversation?.ids.includes(id));
 
@@ -62,7 +68,7 @@ async function check(what: string) {
 }
 
 for (const conversations of [false, true]) test(`whatever is clicked and whatever changes meanwhile, the list ends up right${conversations ? ', with conversations' : ''}`, { timeout: 170_000 }, async t => {
-  const settings = { ...await engine.call('settings.get', []) as Settings, conversations, conversationsElsewhere: true }; await engine.call('settings.set', [settings]);
+  const settings = { ...await engine.call('settings.get', []) as Settings, conversations, conversationsElsewhere: true }; await engine.call('settings.set', [settings]); if (conversations) await grouped();
   set({ settings, folders: engine.store.folders(), accounts: [], query: { folder: inbox, filter: 'all', sort: 'date', desc: true }, selection: [], focused: null });
   for (let i = 0; i < 60; i++) deliver(rnd(6) ? inbox : folder('sent'));
   void list.open(get().query); await rest(); await check('the start');
@@ -91,6 +97,7 @@ for (const conversations of [false, true]) test(`whatever is clicked and whateve
     ['scroll', () => { list.top = Math.max(0, Math.min(rnd(list.geo.height + 1), list.geo.height - list.viewH)); list.ensure(); }],
     ['filter', () => { chosen = null; const q = { ...get().query, filter: some(['all', 'all', 'unread', 'flagged'] as const)!, desc: rnd(3) > 0 }; set({ query: q }); void list.open(q); }],
     ['the view', () => { if (!conversations || rnd(3)) return; chosen = null; const s = { ...get().settings, ...(rnd(2) ? { conversations: !get().settings.conversations } : { conversationsElsewhere: !get().settings.conversationsElsewhere }) }; set({ settings: s }); void list.open(get().query); }],
+    ['put together again', () => { if (conversations && !rnd(3)) regroup(); }],
     ['shown by name', () => { if (rnd(3)) return; const id = some([...ids.keys()].filter(i => engine.store.message(i)?.folderId === inbox)); if (!id) return; chosen = null; asked = true; void list.showMessage(id).then(() => { void list.open(get().query); }); }],
   ];
   const rounds = Number(process.env.OUTLOOKOUT_ROUNDS ?? 25), from = Number(process.env.OUTLOOKOUT_SEED ?? 1);
@@ -113,7 +120,7 @@ async function mailbox(conversations: boolean) {
   const id = engine.store.addAccount({ kind: 'imap', email: `me${++made}@contoso.com`, name: 'Me', config: {} }), box = engine.store.role(id, 'inbox').id, query: MessageQuery = { folder: box, filter: 'all', sort: 'date', desc: true };
   const mail = (key: string, received: number, subject: string, inReplyTo: string | null = null): RemoteMessage => ({ remoteId: key, messageId: `<${key}@contoso.com>`, inReplyTo, subject, from: { name: 'Ann', address: 'ann@contoso.com' }, to: [], received, size: 1, isRead: true, flag: 0, hasAttachments: false, preview: '' });
   engine.store.upsert(box, [...Array.from({ length: 120 }, (_, i) => mail(`s${i}`, START + i * 60_000, `Single ${i}`)), ...Array.from({ length: 60 }, (_, i) => mail(`t${i}`, START + 60 * 60_000 + i, 'A long talk', i ? `<t${i - 1}@contoso.com>` : null))]);
-  const settings = { ...get().settings, conversations, conversationsElsewhere: true }; await engine.call('settings.set', [settings]);
+  const settings = { ...get().settings, conversations, conversationsElsewhere: true }; await engine.call('settings.set', [settings]); await grouped();
   slow = 1; set({ settings, folders: engine.store.folders(), query }); void list.open(query); await rest();
   const rows = engine.store.page({ ...query, conversations: true, others: true, open: [] }, 0, 1000), at = rows.findIndex(r => r.conversation); assert.equal(rows.length, 121);
   return { query, rows, at, row: rows[at]!, talk: rows[at]!.conversation! };

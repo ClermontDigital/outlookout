@@ -46,6 +46,7 @@ export interface EngineApi {
   'messages.ids': (q: T.MessageQuery, offset: number, limit: number) => number[];
   /** These messages by themselves, as rows of a list, newest first. */
   'messages.rows': (ids: number[]) => T.MessageRow[];
+  'messages.grouping': () => { ready: boolean; share: number };
   'messages.get': (id: number) => Promise<T.MessageDetail | null>;
   /** quiet: an automatic change (opened long enough), so Undo skips over it. */
   'messages.setRead': (ids: number[], read: boolean, quiet?: boolean) => void;

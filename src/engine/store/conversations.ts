@@ -1,10 +1,9 @@
 import type * as T from '../../shared/types.ts';
 import type { Db, Param, Row } from './db.ts';
 
-/** As the triggers in schema.ts number them. */
+/** As the triggers in grouping.ts number them. */
 const FILTERS: Record<T.MessageFilter, number> = { all: 0, unread: 1, flagged: 2, attachments: 3, important: 4 };
 const FITS = ['1', 'm.is_read=0', 'm.flag=1', 'm.has_attachments=1', 'm.importance=2'];
-const CONV = 'ifnull(m.thread, m.id)';
 /** How many of the newest messages say who is in a conversation. */
 const SPEAKERS = 12;
 /** More than anyone has open at once. The first ones opened close again. */
@@ -37,7 +36,7 @@ export class Conversations {
   /** The conversation of a message that only stays because it is being read: as it is with that one in it, and what the table has of it. */
   private kept(q: T.MessageQuery): Head & { was?: Head } | null {
     if (q.keep === undefined) return null;
-    const m = this.db.get<Head>(`SELECT m.folder_id f, ${CONV} t, m.id, m.received FROM messages m WHERE m.id=? AND NOT (${FITS[FILTERS[q.filter]]})`, q.keep); if (!m || !this.folders(q).includes(m.f)) return null;
+    const m = this.db.get<Head>(`SELECT m.folder_id f, m.thread t, m.id, m.received FROM grouped m WHERE m.id=? AND NOT (${FITS[FILTERS[q.filter]]})`, q.keep); if (!m || !this.folders(q).includes(m.f)) return null;
     const was = this.db.get<Head>('SELECT folder_id f, thread t, id, received FROM conversations WHERE folder_id=? AND filter=? AND thread=?', m.f, FILTERS[q.filter], m.t);
     return { ...(was && newest(was, m) < 0 ? was : m), was };
   }
@@ -64,13 +63,14 @@ export class Conversations {
   /** The messages of these conversations, newest first: those in the folder and, if wanted, those elsewhere that aren't copies of them or thrown away. */
   private members(q: T.MessageQuery, heads: Head[]): Map<number, Members> {
     const home = new Map(heads.map(h => [h.t, h.f])), out = new Map<number, Members>(heads.map(h => [h.t, { here: [], other: [] }])), bin = new Set(q.others ? this.binned() : []);
-    const rows = this.db.all<Member>(`SELECT ${CONV} t, m.id, m.folder_id f, m.received, m.is_read, m.flag, m.importance, m.has_attachments, m.categories FROM json_each(?) h JOIN messages m INDEXED BY messages_conversation ON ${CONV}=h.value
+    const rows = this.db.all<Member>(`SELECT m.thread t, m.id, m.folder_id f, m.received, m.is_read, m.flag, m.importance, m.has_attachments, m.categories FROM json_each(?) h CROSS JOIN grouped m ON m.thread=h.value
       WHERE ${this.fits(q)}${q.others ? '' : ' AND m.folder_id IN (SELECT value FROM json_each(?))'}`, JSON.stringify(heads.map(h => h.t)), ...(q.others ? [] : [JSON.stringify([...new Set(home.values())])]));
     for (const r of rows) { const g = out.get(r.t)!; if (r.f === home.get(r.t)) g.here.push(r); else if (!bin.has(r.f)) g.other.push(r); }
+    for (const g of out.values()) g.here.sort(newest);
     const mixed = [...out.values()].filter(g => g.other.length);
     if (mixed.length) {
       const names = this.pick<{ id: number; k: string }>('id, message_id k', mixed.flatMap(g => [...g.here, ...g.other]).map(m => m.id), ' AND message_id IS NOT NULL');
-      for (const g of mixed) { const seen = new Set(g.here.map(m => names.get(m.id)?.k)); seen.delete(undefined); g.other = g.other.filter(m => { const k = names.get(m.id)?.k; return k === undefined || !seen.has(k) && !!seen.add(k); }).sort(newest); }
+      for (const g of mixed) { const seen = new Set(g.here.map(m => names.get(m.id)?.k)); seen.delete(undefined); g.other = g.other.sort((a, b) => a.f - b.f || newest(a, b)).filter(m => { const k = names.get(m.id)?.k; return k === undefined || !seen.has(k) && !!seen.add(k); }).sort(newest); }
     }
     return out;
   }
@@ -146,7 +146,7 @@ export class Conversations {
   locate(q: T.MessageQuery, id: number, head: boolean | 'around' = false): number {
     const opened = this.opened(q); let line = 0;
     for (const o of opened) { const i = head ? -1 : o.all.findIndex(m => m.id === id); if (i >= 0) return o.at + line + 1 + i; line += o.all.length; }
-    const folders = this.folders(q), k = this.kept(q), m = this.db.get<{ f: number; t: number }>(`SELECT m.folder_id f, ${CONV} t FROM messages m WHERE m.id=? AND ${this.fits(q)}`, id); if (!m) return -1;
+    const folders = this.folders(q), k = this.kept(q), m = this.db.get<{ f: number; t: number }>(`SELECT m.folder_id f, m.thread t FROM grouped m WHERE m.id=? AND ${this.fits(q)}`, id); if (!m) return -1;
     const near = folders.includes(m.f) ? [m.f] : head === 'around' && q.others && !this.binned().includes(m.f) ? folders : [];
     const c = m.t === k?.t ? k : near.map(f => this.db.get<Head>('SELECT received, id FROM conversations WHERE folder_id=? AND filter=? AND thread=?', f, FILTERS[q.filter], m.t)).find(Boolean); if (!c || !near.length) return -1;
     const before = this.newer(q, folders, c.received, c.id), at = q.desc ? before : this.total(q) - 1 - before;

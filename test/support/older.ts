@@ -9,6 +9,6 @@ export function older(file: string, version: number): Db {
   for (const type of ['index', 'trigger', 'table']) { const keep = new Set(names(was, type)); for (const n of names(db, type)) if (!keep.has(n)) db.exec(`DROP ${type} ${n}`); }
   for (const t of names(was, 'table')) { const keep = new Set(columns(was, t)); for (const c of columns(db, t)) if (!keep.has(c)) db.exec(`ALTER TABLE ${t} DROP COLUMN ${c}`); }
   const have = new Set(names(db, 'index')); for (const i of was.all<{ name: string; sql: string }>("SELECT name, sql FROM sqlite_schema WHERE type='index' AND sql IS NOT NULL")) if (!have.has(i.name)) db.exec(i.sql);
-  db.exec(`PRAGMA user_version=${version}`); was.raw.close();
+  db.exec(`DELETE FROM kv WHERE key='conversations'; PRAGMA user_version=${version}`); was.raw.close();
   return db;
 }
