@@ -3,9 +3,10 @@ on:
   push: { branches: [main], tags: ["v*"] }
   pull_request:
 permissions: { contents: read }
+concurrency: { group: "build-${{ github.ref }}", cancel-in-progress: true }
 jobs:
   test:
-    strategy: { fail-fast: false, matrix: { os: [windows-latest, macos-latest] } }
+    strategy: { fail-fast: false, matrix: { os: "${{ fromJSON(github.event_name == 'pull_request' && '[\"windows-latest\"]' || '[\"windows-latest\",\"macos-latest\"]') }}" } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:

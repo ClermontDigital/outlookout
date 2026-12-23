@@ -248,7 +248,7 @@ const host: Handlers<HostApi> = {
     if (!mac) for (const w of BrowserWindow.getAllWindows()) try { w.setTitleBarOverlay({ color: bg, symbolColor: fg, height: 40 }); } catch { /* window without an overlay */ }
   },
   'host.setDefaultMailApp': () => app.setAsDefaultProtocolClient('mailto'),
-  'host.setBadge': n => { app.setBadgeCount(n); },
+  'host.setBadge': n => { if (arg('hidden') === undefined) app.setBadgeCount(n); },
   'host.confirm': async o => {
     const opts: Electron.MessageBoxOptions = { type: o.danger ? 'warning' : 'question', message: o.message, detail: o.detail, buttons: [o.ok, o.cancel ?? 'Cancel'], defaultId: o.danger ? 1 : 0, cancelId: 1 };
     const r = await ask(w => w ? dialog.showMessageBox(w, opts) : dialog.showMessageBox(opts));
@@ -259,6 +259,8 @@ const host: Handlers<HostApi> = {
 // ---- startup -----------------------------------------------------------------------------------
 function start() {
   protocol.handle('lookout', serve);
+  if (mac && arg('hidden') !== undefined) app.dock?.hide(); // automated runs stay out of the way
+  else if (mac && !app.isPackaged) app.dock?.setIcon(path.join(__dirname, 'icon.png')); // run from source there is no app bundle to carry it
   session.defaultSession.setPermissionRequestHandler((_c, _p, cb) => cb(false));
   session.defaultSession.setPermissionCheckHandler(() => false);
   app.on('web-contents-created', (_e, c) => harden(c));

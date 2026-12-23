@@ -16,11 +16,17 @@ electronFuses:
   enableNodeCliInspectArguments: false
   enableEmbeddedAsarIntegrityValidation: true
   onlyLoadAppFromAsar: true
+  resetAdHocDarwinSignature: true
 mac:
   category: public.app-category.productivity
   icon: build/icon.png
   target: [{ target: dmg, arch: [arm64, x64] }, { target: zip, arch: [arm64, x64] }]
+  # Signed for this machine only until there's an Apple Developer certificate; without any signature Apple Silicon won't run it.
+  # With a certificate, remove this line and set CSC_LINK, CSC_KEY_PASSWORD and the notarization variables.
+  identity: "-"
   hardenedRuntime: true
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
   darkModeSupport: true
 win:
   icon: build/icon.png
