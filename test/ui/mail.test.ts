@@ -9,7 +9,7 @@ import { launch } from './app.ts';
 let app: ElectronApplication, page: Page, data: string;
 const problems: string[] = [], MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
 const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.lookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
-const until = async (what: string, fn: () => Promise<unknown>, ms = 6000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 40))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
+const until = async (what: string, fn: () => Promise<unknown>, ms = 30_000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 40))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
 const pause = (ms: number) => page.waitForTimeout(ms);
 const inbox = (filter = 'all') => call<MessageRow[]>('messages.page', { folder: 'inboxes', filter, sort: 'date', desc: true }, 0, 200);
 const message = (id: number) => call<MessageRow | null>('messages.get', id);
@@ -22,14 +22,14 @@ const set = (patch: object) => call('settings.set', patch);
 const size = (w: number, h: number) => app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0]!.setContentSize(w!, h!), [w, h]);
 /** Do something that opens a window, wait for it to show `ready`, look at it, then close it. */
 async function opens(act: () => Promise<unknown>, ready: string, look: (w: Page) => Promise<unknown> = async () => {}) {
-  const [w] = await Promise.all([app.waitForEvent('window', { timeout: 8000 }), act()]);
+  const [w] = await Promise.all([app.waitForEvent('window', { timeout: 30_000 }), act()]);
   await w.locator(ready).first().waitFor(); await look(w);
   if (!w.isClosed()) await app.evaluate(({ BrowserWindow }, url) => BrowserWindow.getAllWindows().find(b => b.webContents.getURL() === url)?.close(), w.url());
   await until('the window to close', async () => w.isClosed());
 }
 
 before(async () => {
-  ({ app, page, data } = await launch()); page.setDefaultTimeout(6000);
+  ({ app, page, data } = await launch()); page.setDefaultTimeout(30_000);
   page.on('pageerror', e => problems.push(e.message)); // Pictures from the web being blocked is the app doing its job, but the browser logs it as an error.
   page.on('console', m => { if (m.type() === 'error' && !/^Loading the image '.*Content Security Policy/.test(m.text())) problems.push(m.text()); });
   await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 30_000 });

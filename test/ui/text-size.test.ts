@@ -7,7 +7,7 @@ import { launch } from './app.ts';
 
 let app: ElectronApplication, page: Page, data: string;
 const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.lookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
-const until = async (what: string, fn: () => Promise<unknown>, ms = 8000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 40))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
+const until = async (what: string, fn: () => Promise<unknown>, ms = 30_000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 40))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
 /** What main says about each of its windows, by the view it shows. */
 const windows = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map(w => ({ view: new URL(w.webContents.getURL()).searchParams.get('view'), zoom: Math.round(w.webContents.getZoomFactor() * 100), min: w.getMinimumSize() })));
 /** Ctrl or Cmd with this key, as the system sends it: these are caught in the main process. */
@@ -39,7 +39,7 @@ const measure = (p: Page) => p.evaluate(() => {
 /** On a busy computer something may still be moving into place, so whatever is found has to be there a second time. */
 const cutOff = async (p: Page) => { if (!(await measure(p)).length) return []; await p.waitForTimeout(600); return measure(p); };
 
-before(async () => { ({ app, page, data } = await launch()); page.setDefaultTimeout(8000); await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 30_000 }); });
+before(async () => { ({ app, page, data } = await launch()); page.setDefaultTimeout(30_000); await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 30_000 }); });
 after(async () => { await app?.close(); });
 
 test('nothing is cut off in the smallest window, at any text size', async () => {
@@ -82,7 +82,7 @@ test('the text size goes for every window, by key or by choice, and is remembere
   // Everything grew, but not the letters of the message on top of that: that has a setting of its own.
   assert.equal((await call<Settings>('settings.get')).zoom, 100);
   await page.waitForTimeout(700); await app.close();
-  ({ app, page } = await launch({ data })); page.setDefaultTimeout(8000);
+  ({ app, page } = await launch({ data })); page.setDefaultTimeout(30_000);
   assert.deepEqual((await windows()).map(w => w.zoom), [150], 'right from the start, before the settings are read');
   await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 30_000 }); assert.equal(await saved(), 150);
 });

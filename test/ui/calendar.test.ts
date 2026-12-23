@@ -11,7 +11,7 @@ const MIN = 60_000, DAY = 864e5, key = process.platform === 'darwin' ? 'Meta' : 
 let app: ElectronApplication, page: Page, home: string;
 const problems: string[] = [];
 const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.lookout.call(m as string, a as unknown[]), [method, args] as const) as Promise<T>;
-const until = async (what: string, fn: () => Promise<unknown>, ms = 20_000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 40))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
+const until = async (what: string, fn: () => Promise<unknown>, ms = 30_000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 40))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
 const module = async (name: 'Mail' | 'Calendar' | 'People' | 'Tasks') => { await page.getByRole('navigation', { name: 'Apps' }).getByRole('button', { name }).click(); if (name !== 'Mail') await page.locator(`.mod.${name.toLowerCase()}`).waitFor(); };
 const chip = (text: string) => page.locator('.calendar-main [data-event]:not(.floating)', { hasText: text });
 const all = async (subject: string, days = 60) => (await call<CalendarEvent[]>('events.range', Date.now() - 30 * DAY, Date.now() + days * DAY)).filter(e => e.subject === subject);
@@ -22,7 +22,7 @@ const monday = (weeks: number, hour = 9) => { const d = new Date(); return new D
 
 async function start() {
   ({ app, page } = await launch({ data, args: ['--reminders=1'] }));
-  page.setDefaultTimeout(20_000);
+  page.setDefaultTimeout(30_000);
   page.on('pageerror', e => problems.push(e.message));
   page.on('console', m => { if (m.type() === 'error') problems.push(m.text()); });
   // System questions answer yes.

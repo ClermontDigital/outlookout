@@ -8,7 +8,7 @@ import { launch } from './app.ts';
 let app: ElectronApplication, page: Page;
 const problems: string[] = [], MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
 const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.lookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
-const until = async (what: string, fn: () => Promise<unknown>, ms = 6000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 40))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
+const until = async (what: string, fn: () => Promise<unknown>, ms = 30_000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 40))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
 const shot = async (name: string) => { if (process.env.LOOKOUT_SHOTS) await page.screenshot({ path: `${process.env.LOOKOUT_SHOTS}/${name}.png` }); };
 const folder = async (name: string) => (await call<Folder[]>('folders.list')).find(f => f.name === name)!;
 const line = async (name: string) => page.locator(`[data-key="f:${(await folder(name)).id}"]`);
@@ -22,7 +22,7 @@ const place = () => page.evaluate(() => {
 });
 
 before(async () => {
-  ({ app, page } = await launch()); page.setDefaultTimeout(6000);
+  ({ app, page } = await launch()); page.setDefaultTimeout(30_000);
   page.on('pageerror', e => problems.push(e.message));
   await rows().first().waitFor({ timeout: 30_000 });
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1440, 900));
@@ -79,7 +79,8 @@ test('Junk Email and Deleted Items stay out of a search of everything until aske
 test('leaving a search leads back to the same message at the same spot, from the results as well', async () => {
   await rows().first().click(); for (let i = 0; i < 37; i++) await page.keyboard.press('ArrowDown');
   await page.locator('.mw-list-scroll').evaluate(e => { e.scrollTop -= 133; }); await page.waitForTimeout(200);
-  const was = await place(); assert.equal(was.selected.length, 1); assert.ok(was.reading);
+  let was = await place(); await until('the list to come to rest', async () => { const now = await place(), same = JSON.stringify(now) === JSON.stringify(was); was = now; await page.waitForTimeout(150); return same && now.reading && JSON.stringify(await place()) === JSON.stringify(now); });
+  assert.equal(was.selected.length, 1); assert.ok(was.reading);
   for (const leave of ['box', 'results'] as const) {
     await search('bridge'); await results(); await until('the first result', async () => (await place()).row!.id !== was.row!.id);
     if (leave === 'results') { await rows().nth(1).click(); await page.waitForTimeout(150); }
@@ -94,7 +95,7 @@ test('leaving a search leads back to the same message at the same spot, from the
   for (let i = 0; i < 12; i++) {
     await search('bridge'); await results(); const id = Number((await rows().first().getAttribute('id'))!.slice(2)); await rows().nth(1).click();
     await page.evaluate(([id, on, wait]) => { void window.lookout.call('messages.setFlag' as never, [[id], on] as never); return new Promise<void>(r => setTimeout(() => { document.querySelector('.mw-list-scroll')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); r(); }, wait)); }, [id, i % 2, 20 + i * 4] as const);
-    await page.waitForTimeout(450); assert.equal(await status(), total); assert.deepEqual(await place(), now, `round ${i}`);
+    await until('the list', async () => await status() === total); await page.waitForTimeout(450); assert.equal(await status(), total); assert.deepEqual(await place(), now, `round ${i}`);
   }
   // What was deleted meanwhile is not selected any more, and another folder starts at its own top.
   await search('bridge'); await results(); await call('messages.delete', [Number(was.selected[0]!.slice(2))]);

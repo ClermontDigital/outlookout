@@ -28,6 +28,11 @@ export async function launch(opts: { demo?: boolean; data?: string; args?: strin
   // As when the computer shuts down, so mail a test left in the Outbox doesn't bring up the question about it. Quit from within the app to see that.
   const close = app.close.bind(app);
   app.close = async () => { if (running.has(app)) await app.evaluate(({ powerMonitor }) => { powerMonitor.emit('shutdown'); }).catch(() => {}); await close(); };
+  // Windows redraws a window that was never shown only once a second. So there they are shown, but see-through and out of the mouse's way.
+  if (process.platform === 'win32') await app.evaluate(({ app, BrowserWindow }) => {
+    const show = (w: Electron.BrowserWindow) => { if (w.isDestroyed()) return; w.setOpacity(0); w.setIgnoreMouseEvents(true); w.showInactive(); };
+    BrowserWindow.getAllWindows().forEach(show); app.on('browser-window-created', (_e, w) => setImmediate(show, w));
+  });
   const page = await app.firstWindow();
   await page.waitForLoadState('domcontentloaded');
   return { app, page, data };

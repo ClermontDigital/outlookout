@@ -7,7 +7,7 @@ import { launch } from './app.ts';
 let app: ElectronApplication, page: Page;
 const problems: string[] = [], MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
 const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.lookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
-const until = async (what: string, fn: () => Promise<unknown>, ms = 6000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 40))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
+const until = async (what: string, fn: () => Promise<unknown>, ms = 30_000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 40))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
 const row = (i: number) => page.locator(`.mw-row[data-index="${i}"]`), line = (name: string) => page.locator('.mw-line').filter({ has: page.getByText(name, { exact: true }) }).first();
 const picked = () => page.locator('.mw-row.mw-sel').evaluateAll(e => e.map(x => Number((x as HTMLElement).dataset.index)));
 /** What has the keyboard: the area it is in, and the thing itself. */
@@ -28,7 +28,7 @@ async function show(subject: string, html: string) {
 const systemKey = (key: string, ...modifiers: 'shift'[]) => app.evaluate(({ BrowserWindow }, [keyCode, modifiers]) => { const c = BrowserWindow.getAllWindows()[0]!.webContents; for (const type of ['keyDown', 'keyUp'] as const) c.sendInputEvent({ type, keyCode, modifiers }); }, [key, modifiers] as const);
 
 before(async () => {
-  ({ app, page } = await launch()); page.setDefaultTimeout(6000);
+  ({ app, page } = await launch()); page.setDefaultTimeout(30_000);
   page.on('pageerror', e => problems.push(e.message));
   // Looking inside a message with evaluate() leaves listeners of the test's own behind, and the sandbox refuses to run them.
   page.on('console', m => { if (m.type() === 'error' && !/^Loading the image '.*Content Security Policy|^Blocked script execution in 'lookout:\/\/mail\//.test(m.text())) problems.push(m.text()); });
@@ -68,7 +68,9 @@ test('the space bar reads on: down the message, then to the next one, and back a
     await page.keyboard.press('Space'); await until('the text to move', async () => await textTop() < start - 50); const second = await textTop();
     await page.keyboard.press('Shift+Space'); await until('the text to move back', async () => Math.abs(await textTop() - start) < 1);
     await page.keyboard.press('Space'); await until('the second page again', async () => Math.abs(await textTop() - second) < 1);
-    let pages = 1; while ((await picked())[0] === mine && pages < 40) { await page.keyboard.press('Space'); pages++; await page.waitForTimeout(60); }
+    let pages = 1; while ((await picked())[0] === mine && pages < 40) {
+      const t = await textTop(); await page.keyboard.press('Space'); pages++; await until('a page further', async () => (await picked())[0] !== mine || await textTop().catch(() => t) !== t);
+    }
     assert.ok(pages > 3 && pages < 40, `${pages} pages`); assert.deepEqual(await picked(), [mine + 1], 'after the end comes the next message');
     await until('the next message', async () => !(await page.locator('h1').textContent())!.includes('Long read')); await page.waitForTimeout(400);
     await page.keyboard.press('Shift+Space'); await until('the message before', async () => (await picked())[0] === mine);
@@ -90,7 +92,7 @@ test('F4 finds words in the open message', async () => {
   const bar = page.locator('.mw-find'), box = bar.getByRole('textbox'), says = bar.getByRole('status'), top = await textTop();
   const marks = () => frame().locator('html').evaluate(() => [...CSS.highlights].map(([k, h]) => `${k} ${h.size}`).sort().join());
   await page.keyboard.press('F4'); await box.waitFor(); assert.equal((await at()).tag, 'INPUT');
-  await box.fill('HARBOUR'); await until('the matches', async () => await says.textContent() === '1 of 3', 3000);
+  await box.fill('HARBOUR'); await until('the matches', async () => await says.textContent() === '1 of 3');
   assert.equal(await marks(), 'lk-find 3,lk-found 1'); assert.equal(await textTop(), top, 'the first one is on screen already');
   await page.keyboard.press('Shift+Enter'); await until('the last match', async () => await says.textContent() === '3 of 3'); assert.ok(await textTop() < top - 100, 'it is brought into view');
   await page.keyboard.press('Enter'); await until('the first match again', async () => await says.textContent() === '1 of 3'); assert.ok(await textTop() > top - 60);

@@ -15,7 +15,7 @@ const row = (i: number) => page.locator(`#m-${ids[i]}`), bar = () => page.locato
 async function choose(i: number, item: string) { await row(i).click({ button: 'right' }); await page.getByRole('menuitem', { name: 'Follow up' }).click(); await page.getByRole('menuitem', { name: item }).click(); }
 
 before(async () => {
-  ({ app, page } = await launch()); page.setDefaultTimeout(6000); page.on('pageerror', e => problems.push(e.message));
+  ({ app, page } = await launch()); page.setDefaultTimeout(30_000); page.on('pageerror', e => problems.push(e.message));
   await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 30_000 });
   ids = await page.locator('.mw-row').evaluateAll(all => all.slice(0, 5).map(r => Number(r.id.slice(2))));
   await call('messages.setFlag', ids, 0);

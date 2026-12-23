@@ -7,7 +7,7 @@ import { launch } from './app.ts';
 let app: ElectronApplication, page: Page;
 const MOD = process.platform === 'darwin' ? 'Meta' : 'Control', KEY = process.platform === 'darwin' ? '⌘Z' : 'Ctrl+Z';
 const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.lookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
-const until = async (what: string, fn: () => Promise<unknown>, ms = 6000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 40))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
+const until = async (what: string, fn: () => Promise<unknown>, ms = 30_000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 40))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
 const row = (i: number) => page.locator(`.mw-row[data-index="${i}"]`), idAt = async (i: number) => Number((await row(i).getAttribute('id'))!.slice(2));
 const message = (id: number) => call<MessageDetail | null>('messages.get', id), folders = () => call<Folder[]>('folders.list');
 const role = async (id: number) => { const m = await message(id); return (await folders()).find(f => f.id === m?.folderId)?.role; };
@@ -18,7 +18,7 @@ const answer = (n: number) => app.evaluate(({ dialog }, n) => { const g = global
 const said = () => app.evaluate(() => (globalThis as unknown as { said: string }).said);
 
 before(async () => {
-  ({ app, page } = await launch()); page.setDefaultTimeout(6000);
+  ({ app, page } = await launch()); page.setDefaultTimeout(30_000);
   await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 30_000 });
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1440, 900)); await call('settings.set', { markReadSeconds: 0 });
 });

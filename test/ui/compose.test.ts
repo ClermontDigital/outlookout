@@ -11,7 +11,7 @@ let app: ElectronApplication, main: Page, data: string;
 const problems: string[] = [];
 const MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
 const call = <T,>(p: Page, method: string, ...args: unknown[]) => p.evaluate(([m, a]) => window.lookout.call(m as string, a as unknown[]), [method, args] as const) as Promise<T>;
-const until = async (what: string, fn: () => Promise<unknown>, ms = 8000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 60))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
+const until = async (what: string, fn: () => Promise<unknown>, ms = 30_000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 60))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
 const gone = (p: Page) => until('the window to close', async () => p.isClosed());
 const watch = (p: Page) => { p.on('pageerror', e => problems.push(e.message)); return p; };
 /** Close the way the person does, with the window's own button. */

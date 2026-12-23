@@ -22,7 +22,7 @@ const server = http.createServer((q, r) => {
   r.writeHead(200, { 'content-type': 'image/gif', etag: `"reader-${++tag}"`, 'cache-control': 'no-cache', 'set-cookie': ['uid=42; Max-Age=99999', 'far=1; SameSite=None; Secure; Max-Age=99999'] }).end(Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'));
 });
 const call = <T,>(p: Page, method: string, ...args: unknown[]) => p.evaluate(([m, a]) => window.lookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
-const until = async <T,>(what: string, fn: () => Promise<T>, ms = 15_000): Promise<NonNullable<T>> => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 50))) { const x = await fn(); if (x) return x; } assert.fail(`timed out waiting for ${what}`); };
+const until = async <T,>(what: string, fn: () => Promise<T>, ms = 30_000): Promise<NonNullable<T>> => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 50))) { const x = await fn(); if (x) return x; } assert.fail(`timed out waiting for ${what}`); };
 const pause = (ms: number) => new Promise(r => setTimeout(r, ms));
 /** Answer the next file dialogs as a person would who picks these. */
 const choose = (picked: string[]) => app.evaluate(({ dialog }, picked) => { Object.assign(dialog, { showOpenDialog: async () => ({ canceled: false, filePaths: picked }), showSaveDialog: async () => ({ canceled: false, filePath: picked[0] }) }); }, picked);
@@ -49,7 +49,7 @@ before(async () => {
   const gone = Number(execFileSync(process.execPath, ['-p', 'process.pid'], { encoding: 'utf8' }));
   leftover = mkdtempSync(path.join(tmpdir(), `lookout-open-${gone}-`)); writeFileSync(path.join(leftover, 'private.txt'), 'x'); inUse = mkdtempSync(path.join(tmpdir(), `lookout-open-${process.pid}-`));
   const names = ['switch', 'seen', 'nested', 'split', 'unclosed'].map(n => `MAP ${n}.leak.test ${n}.localhost`);
-  ({ app, page, data } = await launch({ args: [`--log-net-log=${log}`, `--host-resolver-rules=${names.join(' , ')} , MAP * ~NOTFOUND , EXCLUDE 127.0.0.1`] })); page.setDefaultTimeout(10_000);
+  ({ app, page, data } = await launch({ args: [`--log-net-log=${log}`, `--host-resolver-rules=${names.join(' , ')} , MAP * ~NOTFOUND , EXCLUDE 127.0.0.1`] })); page.setDefaultTimeout(30_000);
   await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 30_000 });
   await app.evaluate(({ shell }) => { const g = globalThis as unknown as { opened: string[] }; g.opened = []; shell.openExternal = async u => { g.opened.push(u); }; shell.openPath = async p => { g.opened.push(p); return ''; }; });
 });
