@@ -23,5 +23,5 @@ function paint(s: Settings) {
   root.style.setProperty('--font-brand', t.font ? `"${t.font}", var(--font)` : 'var(--font)');
   root.dataset.base = t.base; root.dataset.theme = t.id; root.dataset.skin = s.skin; root.dataset.density = s.density;
   root.style.colorScheme = t.base;
-  void call('host.setTitleColors', t.colors.titleBg, t.colors.titleFg).catch(() => {});
+  void call('host.setTitleColors', t.colors.titleBg, t.colors.titleFg, t.colors.appBg).catch(() => {});
 }

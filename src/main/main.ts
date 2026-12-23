@@ -34,7 +34,6 @@ const engine = new EngineHost(dataDir, demo ? ['--demo'] : []);
 const APP_ORIGIN = 'lookout://app';
 const windows = new Map<string, BrowserWindow>();
 let main: BrowserWindow | null = null;
-let titleColors = { bg: '#0F6CBD', fg: '#FFFFFF' };
 let quitting = false;
 
 // ---- one copy at a time: two processes must never share a mail store ---------------------------
@@ -87,16 +86,23 @@ function savedBounds(): { width: number; height: number; x?: number; y?: number;
   try { return JSON.parse(readFileSync(boundsFile, 'utf8')); } catch { return { width: 1440, height: 900 }; }
 }
 
+/** The theme's colours from last time. A window is on screen before its settings arrive, and in a dark theme a light one would flash. */
+const lookFile = path.join(base, 'look.json'), isColor = (c: unknown): c is string => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c);
+let look = { bg: '#0F6CBD', fg: '#FFFFFF', page: '#F0F0F0' }, lookTimer: NodeJS.Timeout | undefined;
+try { const was = JSON.parse(readFileSync(lookFile, 'utf8')); if ([was.bg, was.fg, was.page].every(isColor)) look = { bg: was.bg, fg: was.fg, page: was.page }; } catch { /* the first start */ }
+const saveLook = () => { if (!lookTimer) return; clearTimeout(lookTimer); lookTimer = undefined; try { writeFileSync(lookFile, JSON.stringify(look)); } catch { /* cosmetic only */ } };
+app.on('will-quit', saveLook);
+
 function createWindow(view: string, params: Record<string, string>, opts: Electron.BrowserWindowConstructorOptions): BrowserWindow {
   const w = new BrowserWindow({
-    show: false, backgroundColor: '#F0F0F0', title: APP_NAME,
+    show: false, backgroundColor: look.page, title: APP_NAME,
     icon: mac ? undefined : path.join(__dirname, 'icon.png'),
     titleBarStyle: mac ? 'hiddenInset' : 'hidden',
-    ...(mac ? { trafficLightPosition: { x: 14, y: 14 } } : { titleBarOverlay: { color: titleColors.bg, symbolColor: titleColors.fg, height: 40 } }),
+    ...(mac ? { trafficLightPosition: { x: 14, y: 14 } } : { titleBarOverlay: { color: look.bg, symbolColor: look.fg, height: 40 } }),
     ...opts,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false, spellcheck: true },
   });
-  const q = new URLSearchParams({ view, ...params });
+  const q = new URLSearchParams({ view, page: look.page, ...params });
   void w.loadURL(`${APP_ORIGIN}/index.html?${q}`);
   w.once('ready-to-show', () => { if (arg('hidden') === undefined) w.show(); });
   return w;
@@ -267,9 +273,10 @@ const host: Handlers<HostApi> = {
     } finally { w.destroy(); }
   },
   'host.showDataFolder': () => { void shell.openPath(dataDir); },
-  'host.setTitleColors': (bg, fg) => {
-    if (!/^#[0-9a-f]{6}$/i.test(bg) || !/^#[0-9a-f]{6}$/i.test(fg)) return;
-    titleColors = { bg, fg };
+  'host.setTitleColors': (bg, fg, page) => {
+    if (![bg, fg, page].every(isColor) || (look.bg === bg && look.fg === fg && look.page === page)) return;
+    look = { bg, fg, page }; clearTimeout(lookTimer); lookTimer = setTimeout(saveLook, 500); // not at every step of a colour being dragged
+    for (const w of BrowserWindow.getAllWindows()) w.setBackgroundColor(page);
     if (!mac) for (const w of BrowserWindow.getAllWindows()) try { w.setTitleBarOverlay({ color: bg, symbolColor: fg, height: 40 }); } catch { /* window without an overlay */ }
   },
   'host.setDefaultMailApp': () => app.setAsDefaultProtocolClient('mailto'),

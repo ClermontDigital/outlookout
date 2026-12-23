@@ -118,7 +118,7 @@ export interface HostApi {
   'host.saveText': (suggested: string, text: string) => Promise<string | null>;
   'host.print': (messageId: number) => Promise<void>;
   'host.showDataFolder': () => void;
-  'host.setTitleColors': (bg: string, fg: string) => void;
+  'host.setTitleColors': (bg: string, fg: string, page: string) => void;
   'host.setDefaultMailApp': () => boolean;
   'host.setBadge': (unread: number) => void;
   'host.confirm': (opts: { message: string; detail?: string; ok: string; cancel?: string; danger?: boolean }) => Promise<boolean>;

@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { before, test } from 'node:test';
 import type { ElectronApplication, Page } from 'playwright-core';
 import { launch } from './app.ts';
@@ -69,4 +72,18 @@ test('nothing moves when it is turned off in Options, or when the computer asks 
   await page.evaluate(`window.lookout.call('settings.set', [{ animations: false }])`);
   await page.waitForFunction(() => document.documentElement.dataset.motion === 'off');
   await quiet();
+});
+
+test('a window in a dark theme starts dark, before its settings have arrived', async () => {
+  const data = mkdtempSync(path.join(tmpdir(), 'lookout-ui-look-')), page0 = (a: ElectronApplication) => a.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map(w => [w.getBackgroundColor(), new URL(w.webContents.getURL()).searchParams.get('page')]));
+  try {
+    let own = await launch({ data });
+    assert.deepEqual(await page0(own.app), [['#F0F0F0', '#F0F0F0']]);
+    await own.page.waitForSelector('.mw-row:not(.mw-skeleton)', { timeout: 30_000 });
+    await own.page.evaluate(`window.lookout.call('settings.set', [{ theme: 'black' }])`); await own.page.waitForFunction(() => document.documentElement.dataset.theme === 'black');
+    await own.app.close(); own = await launch({ data });
+    assert.deepEqual(await page0(own.app), [['#0F0F0F', '#0F0F0F']]);
+    assert.equal(await own.page.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(15, 15, 15)');
+    await own.app.close();
+  } finally { rmSync(data, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }); }
 });

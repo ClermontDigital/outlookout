@@ -4,8 +4,9 @@ import './styles/base.css';
 import './styles/motion.css';
 import { MenuHost } from './lib/ui.tsx';
 
-const view = new URLSearchParams(location.search).get('view') ?? 'main';
-const id = Number(new URLSearchParams(location.search).get('id'));
+const query = new URLSearchParams(location.search), view = query.get('view') ?? 'main', id = Number(query.get('id')), page = query.get('page') ?? '';
+// The colour from last time, until the settings arrive with the rest of the theme.
+if (/^#[0-9a-f]{6}$/i.test(page)) document.documentElement.style.setProperty('--app-bg', page);
 // Each window loads only the code it needs.
 const MainWindow = lazy(() => import('./mail/MainWindow.tsx'));
 const ComposeWindow = lazy(() => import('./compose/ComposeWindow.tsx'));
