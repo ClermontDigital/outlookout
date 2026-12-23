@@ -127,10 +127,10 @@ export function createEngine(o: EngineOptions) {
     if (!o.demo) manager.start();
     // Sample mailboxes have no server, so sending just files the message.
     else every(1000, () => {
-      for (const x of store.db.all<Row>('SELECT message_id id, account_id a, envelope FROM outbox WHERE send_after<=?', Date.now())) {
-        const sent = store.role(x.a, 'sent').id, from = store.message(x.id)!.folderId, e = JSON.parse(x.envelope);
-        store.db.tx(() => { store.db.run('DELETE FROM outbox WHERE message_id=?', x.id); store.db.run('UPDATE messages SET folder_id=?, received=? WHERE id=?', sent, Date.now(), x.id); });
-        store.relabel([x.id]);
+      for (const x of store.due()) {
+        const id = x.message_id as number, sent = store.role(x.account_id, 'sent').id, from = store.message(id)!.folderId, e = JSON.parse(x.envelope);
+        store.db.tx(() => { store.db.run('DELETE FROM outbox WHERE message_id=?', id); store.db.run('UPDATE messages SET folder_id=?, received=? WHERE id=?', sent, Date.now(), id); });
+        store.relabel([id]);
         if (e.sourceId && e.mode !== 'new') store.setAnswered(e.sourceId, e.mode === 'forward' ? 'forwarded' : 'answered');
         store.onChange({ messages: [from, sent], folders: true });
       }

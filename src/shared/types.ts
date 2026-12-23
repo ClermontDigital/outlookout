@@ -55,6 +55,9 @@ export interface MessageDetail extends MessageRow {
   outbox?: { state: 'queued' | 'sending' | 'failed' | 'uncertain'; error?: string; sendAfter: number };
 }
 
+/** Mail that hasn't left yet. */
+export interface Unsent { id: number; subject: string; to: string; sending: boolean; error?: string }
+
 export type MessageFilter = 'all' | 'unread' | 'flagged' | 'attachments' | 'important';
 export type MessageSort = 'date' | 'from' | 'subject' | 'size';
 

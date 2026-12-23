@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type * as T from '../../shared/types.ts';
 import { unturned } from '../../shared/unsafe.ts';
+import { isDue, LONGEST } from '../clock.ts';
 import { Careful } from './careful.ts';
 import { ContentAway, ContentDamaged, ContentMissing, ContentStore, type Origin, type Stored } from './content.ts';
 import { Db, isDamage, isStorage, keptIn, trouble, type Param, type Row } from './db.ts';
@@ -47,6 +48,8 @@ const people = (m: { to: T.Address[]; cc?: T.Address[]; bcc?: T.Address[]; reply
 const marks = (n: number) => Array(n).fill('?').join(',');
 const chunk = <X>(a: X[], n = 500) => Array.from({ length: Math.ceil(a.length / n) }, (_, i) => a.slice(i * n, i * n + n));
 const tick = () => new Promise<void>(r => setImmediate(r));
+const CHOSEN = "COALESCE(json_extract(envelope,'$.sendAt'),0)";
+const messages = (n: number) => n === 1 ? '1 message' : `${n.toLocaleString()} messages`;
 const UNREAD = '(This message could not be read completely)';
 const ROLE_NAMES: [T.FolderRole, string][] = [['inbox', 'Inbox'], ['drafts', 'Drafts'], ['sent', 'Sent Items'], ['trash', 'Deleted Items'], ['junk', 'Junk Email'], ['outbox', 'Outbox'], ['archive', 'Archive']];
 const ORDER: Record<string, number> = { inbox: 0, drafts: 1, sent: 2, trash: 3, archive: 4, junk: 20000, outbox: 20001 };
@@ -847,16 +850,33 @@ export class MailStore {
   junk(ids: number[], junk: boolean) { for (const [acct, g] of Map.groupBy(this.messages(ids), m => m.accountId)) this.move(g.map(m => m.id), this.role(acct, junk ? 'junk' : 'inbox').id, junk ? 'Moved to Junk' : 'Moved to Inbox'); }
   async markAllRead(folderId: number) { for (const ids of chunk(this.db.all<{ id: number }>('SELECT id FROM messages WHERE folder_id=? AND is_read=0', folderId).map(m => m.id), 200)) { this.setRead(ids, true, false); await tick(); } }
 
+  // ---- mail on its way out -------------------------------------------------------------------------
+  /**
+   * What should be sent now, for one account or all. envelope.sendAt is a time someone chose, however far ahead. Any other time further
+   * ahead than the gap between two tries was worked out while the clock was fast.
+   */
+  due(accountId?: string): Row[] {
+    const now = Date.now();
+    return this.db.all(`SELECT * FROM outbox WHERE state='queued' AND ${CHOSEN}<=? AND (send_after<=? OR send_after>?) AND account_id=COALESCE(?,account_id) ORDER BY send_after`, now, now, now + LONGEST, accountId ?? null);
+  }
+  /** Mail that would still go today: not what waits for a chosen time, and not what was refused, which people have been told. */
+  unsent(): T.Unsent[] {
+    return this.db.all<Row>(`SELECT o.message_id id, m.subject, m.to_text, o.state, o.error FROM outbox o JOIN messages m ON m.id=o.message_id WHERE o.state='sending' OR o.state='queued' AND ${CHOSEN}<=? ORDER BY o.send_after`, Date.now())
+      .map(r => ({ id: r.id, subject: r.subject, to: r.to_text, sending: r.state === 'sending', error: r.error ?? undefined }));
+  }
+  /** Skips the wait before sending. */
+  sendNow() { this.db.run(`UPDATE outbox SET send_after=?, error=NULL WHERE state='queued' AND ${CHOSEN}<=?`, Date.now(), Date.now()); }
+
   // ---- queue of changes for the server ------------------------------------------------------------
   nextOp(accountId: string): Op | null {
     // Strictly in order per account: a later change may depend on an earlier one.
     const o = this.db.get<Row>('SELECT * FROM ops WHERE account_id=? ORDER BY id LIMIT 1', accountId);
-    return o && o.next_at <= Date.now() ? { id: o.id, accountId: o.account_id, kind: o.kind, messageId: o.message_id, remoteKey: o.remote_key, payload: JSON.parse(o.payload), attempts: o.attempts, created: o.created } : null;
+    return o && isDue(o.next_at) ? { id: o.id, accountId: o.account_id, kind: o.kind, messageId: o.message_id, remoteKey: o.remote_key, payload: JSON.parse(o.payload), attempts: o.attempts, created: o.created } : null;
   }
   pendingOps(accountId: string): number { return this.db.get<{ n: number }>('SELECT COUNT(*) n FROM ops WHERE account_id=?', accountId)!.n; }
   opDone(id: number) { this.db.run('DELETE FROM ops WHERE id=?', id); }
   /** counts: false when it only had to wait for its turn, which says nothing about whether it will work. */
-  opRetry(id: number, error: string, inMs: number, counts = true) { this.db.run('UPDATE ops SET attempts=attempts+?, error=?, next_at=? WHERE id=?', Number(counts), error, Date.now() + inMs, id); }
+  opRetry(id: number, error: string, inMs: number, counts = true) { this.db.run('UPDATE ops SET attempts=attempts+?, error=?, next_at=? WHERE id=?', Number(counts), error, Date.now() + Math.min(inMs, LONGEST), id); }
 
   /** The server refused a move, so put the message back where it still is. Returns false if more changes depend on it. */
   undoMove(op: Op): boolean {

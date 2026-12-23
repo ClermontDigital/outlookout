@@ -1,5 +1,6 @@
 import { statfs } from 'node:fs/promises';
 import type { AccountStatus, LookoutEvent } from '../shared/types.ts';
+import { ago, LONGEST } from './clock.ts';
 import { MailError, type Context, type Envelope, type Provider } from './provider.ts';
 import { isDamage, isStorage, trouble, type Row } from './store/db.ts';
 import type { FolderRec, MailStore, Secret } from './store/mailstore.ts';
@@ -102,7 +103,7 @@ class Runner {
       try {
         const p = await this.use();
         await this.flush();
-        const full = this.wantFull || Date.now() - this.lastFull > FULL_EVERY;
+        const full = this.wantFull || ago(this.lastFull) > FULL_EVERY;
         if (full || this.wantQuick || !this.nudgedForOpsOnly) {
           this.wantFull = this.wantQuick = false;
           if (full) this.setStatus({ state: 'syncing', message: this.lastFull ? 'Checking for mail…' : 'Downloading your mail…' });
@@ -208,7 +209,7 @@ class Runner {
     this.swept = true;
     while (!signal.aborted) {
       this.writeResults(); this.fileAccepted();
-      const o = this.closing ? undefined : store.db.get<Row>("SELECT * FROM outbox WHERE account_id=? AND state='queued' AND send_after<=? ORDER BY send_after LIMIT 1", this.id, Date.now());
+      const o = this.closing ? undefined : store.due(this.id)[0];
       if (!o) { await sleep(1000, signal); continue; }
       const id = o.message_id as number, envelope = JSON.parse(o.envelope) as Envelope, raw = store.raw(id);
       if (!raw) { again(id, 'failed', 'The contents of this message could not be read.'); continue; }
@@ -220,7 +221,7 @@ class Runner {
         const err = e as MailError & { uncertain?: boolean };
         if (err.uncertain) again(id, 'uncertain', 'The connection dropped just as this was being sent, so it may or may not have gone. Check Sent Items before sending it again.');
         else if (err.kind === 'rejected' || err.kind === 'gone') again(id, 'failed', err.message);
-        else again(id, 'queued', err.kind ? err.message : 'This could not be sent yet. Trying again shortly.', err.retryAfter ?? Math.min(5000 * 2 ** Math.min(o.attempts, 6), 5 * 60_000));
+        else again(id, 'queued', err.kind ? err.message : 'This could not be sent yet. Trying again shortly.', Math.min(err.retryAfter ?? 5000 * 2 ** Math.min(o.attempts, 6), err.retryAfter ? LONGEST : 5 * 60_000));
         if (err.kind === 'auth') this.setStatus({ state: 'auth', message: err.message });
       } finally { this.sending = null; }
       this.fileAccepted();

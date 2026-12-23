@@ -1,6 +1,7 @@
 import type { ConnectionOptions } from 'node:tls';
 import type { FetchMessageObject, ImapFlow, MailboxObject, SearchObject, StatusObject } from 'imapflow';
 import type { ServerConfig } from '../../shared/types.ts';
+import { ago } from '../clock.ts';
 import { MailError, type Context, type Envelope, type Provider } from '../provider.ts';
 import { parseMail } from '../mime.ts';
 import { imapKey, type FolderRec, type MessageRec, type Op, type RemoteMessage, type RemoteState } from '../store/mailstore.ts';
@@ -56,7 +57,7 @@ export class ImapProvider implements Provider {
   private onNews: () => void = () => {};
   private inboxPath: string | null = null;
   private working = false;
-  private brokeAt = 0;
+  private brokeAt = -Infinity;
   private inboxAt = 0;
   private steps = 0;
   private hurt = new Map<string, number>();
@@ -152,7 +153,7 @@ export class ImapProvider implements Provider {
     const f = this.inbox();
     const c = this.main.live, quiet = () => !this.news.mail && !this.news.other;
     // Still listening to the Inbox and nothing was announced: one question proves the connection works and collects anything missed.
-    if (c?.mailbox && c.mailbox.path === f.remoteId && quiet() && Date.now() - this.inboxAt < SWEEP && await this.main.get(true) === c && quiet() && c.mailbox && this.current(f, c.mailbox)) return;
+    if (c?.mailbox && c.mailbox.path === f.remoteId && quiet() && ago(this.inboxAt) < SWEEP && await this.main.get(true) === c && quiet() && c.mailbox && this.current(f, c.mailbox)) return;
     await this.syncFolder(f.id, true);
   }
   private alive(id: number) { return Boolean(this.ctx.store.db.get('SELECT 1 FROM folders WHERE id=?', id)); }
@@ -167,7 +168,7 @@ export class ImapProvider implements Provider {
   private unchanged(f: FolderRec, s?: StatusObject): boolean {
     const m = this.mark(f);
     return Boolean(s && f.complete && f.uidvalidity === String(s.uidValidity) && s.uidNext === m.next && s.messages! - this.count(f.id) === m.extra
-      && (s.highestModseq ? String(s.highestModseq) === f.modseq : s.unseen === m.unseen && Date.now() - m.swept < 6 * this.sweep));
+      && (s.highestModseq ? String(s.highestModseq) === f.modseq : s.unseen === m.unseen && ago(m.swept) < 6 * this.sweep));
   }
   private async open(f: FolderRec, again = false) {
     const o = await this.main.open(f.remoteId!, { again });
@@ -317,7 +318,7 @@ export class ImapProvider implements Provider {
   /** A pause in a long job: send what the person just did, look for new mail, then go back to the folder. False if the folder is gone. */
   private async between(f: FolderRec | null): Promise<boolean> {
     await this.ctx.breathe(); this.check();
-    if (f?.role !== 'inbox' && Date.now() - this.inboxAt > (this.o.inboxMs ?? 45_000) && this.inbox().complete) await this.syncFolder(this.inbox().id, true);
+    if (f?.role !== 'inbox' && ago(this.inboxAt) > (this.o.inboxMs ?? 45_000) && this.inbox().complete) await this.syncFolder(this.inbox().id, true);
     if (!f) return true;
     if (!this.alive(f.id) || this.ctx.store.folder(f.id).remoteId !== f.remoteId) return false;
     await this.open(f);
@@ -392,7 +393,7 @@ export class ImapProvider implements Provider {
       return { strays };
     }
     // Without a change log: ask which messages are unread and which are flagged, and compare. Everything is right already after a first download.
-    if (quick && f.complete && Date.now() - old.swept < this.sweep && old.unseen >= 0 && this.unseenHere(f.id) === old.unseen) return {};
+    if (quick && f.complete && ago(old.swept) < this.sweep && old.unseen >= 0 && this.unseenHere(f.id) === old.unseen) return {};
     const unseen = new Set(await this.search(c, { seen: false })), flagged = new Set(await this.search(c, { flagged: true, deleted: false }));
     for (const page of this.known(f.id)) {
       const off = page.filter(m => Boolean(m.is_read) === unseen.has(m.uid) || (m.flag === 1) !== flagged.has(m.uid));
@@ -400,7 +401,7 @@ export class ImapProvider implements Provider {
       await tick();
     }
     // Replied, forwarded and categories can only be read message by message: all of them in ordinary folders, and in huge ones the latest, with the rest once a day.
-    const all = box.exists <= 5000 || Date.now() - (old.read ?? 0) > DAY;
+    const all = box.exists <= 5000 || ago(old.read ?? 0) > DAY;
     const recent = fresh || all ? [] : store.db.all<{ uid: number }>('SELECT uid FROM messages WHERE folder_id=? AND uid IS NOT NULL ORDER BY uid DESC LIMIT 1000', f.id).map(r => r.uid);
     if (!fresh && box.exists && (all || recent.length)) await read(all ? '1:*' : ranges(recent));
     return { swept: { at: Date.now(), unseen: unseen.size, read: fresh || all ? Date.now() : old.read }, strays: strays || !fresh && old.extra !== 0 };
@@ -409,7 +410,7 @@ export class ImapProvider implements Provider {
 
   // ---- listening ---------------------------------------------------------------------------------------
   async wait(ms: number, signal: AbortSignal): Promise<void> {
-    const f = this.inbox(), end = Date.now() + ms;
+    const f = this.inbox(), end = performance.now() + ms;
     if (signal.aborted) return;
     if (!f.remoteId || !f.complete) return pause(ms, signal);
     let opened: { c: ImapFlow; box: MailboxObject; fresh: boolean };
@@ -421,16 +422,16 @@ export class ImapProvider implements Provider {
     this.onNews = () => { setTimeout(enough, 100); };
     c.once('close', enough);
     void this.listen(c, all);
-    try { await pause(Math.max(0, end - Date.now()), all); }
+    try { await pause(Math.max(0, end - performance.now()), all); }
     finally { this.onNews = () => {}; c.off('close', enough); enough(); }
   }
   private async listen(c: ImapFlow, signal: AbortSignal) {
     while (!signal.aborted && c.usable) {
       if (c.capabilities.has('IDLE')) {
-        const began = Date.now();
+        const began = performance.now();
         await (this.listening ??= c.idle().catch(() => false).finally(() => { this.listening = null; }));
         this.main.heard();
-        if (Date.now() - began > 1000) continue;
+        if (performance.now() - began > 1000) continue;
       }
       // No announcements from this server, or it turned the request down: look every so often instead.
       await pause(this.o.pollMs ?? 60_000, signal);
@@ -443,11 +444,11 @@ export class ImapProvider implements Provider {
     let tries = 0;
     await this.steady(this.main, 1, async () => {
       // The server may still be busy with what it was sent just before the connection broke, and the same move twice at once makes two copies.
-      const rest = this.brokeAt + (this.o.settleMs ?? 1500) - Date.now();
+      const rest = this.brokeAt + (this.o.settleMs ?? 1500) - performance.now();
       if (rest > 0) { await pause(rest, this.ctx.signal); this.check(); }
       this.working = true;
       // A second try means the first may have worked and only its answer was lost.
-      try { await this.changes.run({ ...op, attempts: op.attempts + tries++ }); } catch (e) { if (!this.main.live) this.brokeAt = Date.now(); throw e; } finally { this.working = false; }
+      try { await this.changes.run({ ...op, attempts: op.attempts + tries++ }); } catch (e) { if (!this.main.live) this.brokeAt = performance.now(); throw e; } finally { this.working = false; }
     });
   }
 

@@ -2,6 +2,7 @@ import type { ConnectionOptions } from 'node:tls';
 import { ImapFlow, type ImapFlowOptions, type MailboxObject } from 'imapflow';
 import { APP_NAME } from '../../shared/brand.ts';
 import type { ServerConfig } from '../../shared/types.ts';
+import { ago } from '../clock.ts';
 import { MailError } from '../provider.ts';
 import { imapProblem, trust } from './imap-errors.ts';
 import type { Login } from './smtp.ts';
@@ -45,7 +46,7 @@ export class Line {
     if (this.stopped) throw new MailError('offline', 'Stopping');
     const c = this.live;
     // A connection that died while the computer slept or changed networks looks fine until it is used, so ask first.
-    if (c && (ask || Date.now() - this.used > 15_000)) {
+    if (c && (ask || ago(this.used) > 15_000)) {
       const enough = new AbortController();
       let answered = false;
       await Promise.race([c.noop().then(() => { answered = c.usable; }), pause(10_000, enough.signal)]);
