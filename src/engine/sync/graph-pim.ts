@@ -106,7 +106,7 @@ export class GraphPim {
   private async calendar() {
     let at = this.read<{ link: string; made: number; since?: number } | null>('calendar', null);
     // Microsoft doesn't say whether changes in somebody else's calendar can be asked for, and some have been turned away at the second time of asking. Then all of it is read each time.
-    const refused = (e: unknown) => this.http.mailbox !== null && e instanceof GraphError && e.status === 403;
+    const refused = (e: unknown) => this.http.mailbox !== null && e instanceof GraphError && e.kind === 'rejected' && e.status === 403;
     let since = at?.link === '' && Date.now() - (at.since ?? 0) < 30 * DAY ? at.since! : 0;
     // The window is fixed when we first ask, so move it along every month.
     if (at && Date.now() - at.made > 30 * DAY) at = null;
@@ -219,7 +219,7 @@ export class GraphPim {
     catch (e) {
       // It won't be sent, so read everything again and show what the server has.
       if (e instanceof MailError && e.kind === 'rejected' && op.kind === 'event-save') this.pim.giveUp(op.payload.id);
-      if (e instanceof GraphError && this.http.mailbox && e.status === 403 && /AccessDenied/i.test(e.code)) { this.write('calendar', null); throw new GraphError('rejected', `You can look at the calendar of ${this.http.mailbox}, but not change it. Ask your IT admin if you should be able to.`, { status: 403, code: e.code }); }
+      if (e instanceof GraphError && this.http.mailbox && e.kind === 'rejected' && e.status === 403 && /AccessDenied/i.test(e.code)) { this.write('calendar', null); throw new GraphError('rejected', `You can look at the calendar of ${this.http.mailbox}, but not change it. Ask your IT admin if you should be able to.`, { status: 403, code: e.code }); }
       if (e instanceof MailError && e.kind === 'rejected') this.write(op.kind.startsWith('event') ? 'calendar' : op.kind.startsWith('contact') ? 'contacts' : 'tasks', null);
       throw e;
     }

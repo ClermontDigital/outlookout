@@ -121,7 +121,10 @@ export async function widen(ctx: SecretHolder, app: OAuthApp, permissions: strin
   const scopes = [...new Set([...(s.scopes ?? app.scopes).split(' '), ...permissions])].join(' ');
   let next: Secret;
   try { next = toSecret(app, await callToken(app, { grant_type: 'refresh_token', refresh_token: s.refreshToken, scope: scopes }), scopes, s); }
-  catch (e) { if (e instanceof MailError && e.kind === 'auth') return false; throw e; }
+  catch (e) {
+    if (!(e instanceof MailError) || e.kind !== 'auth') throw e;
+    return (await ctx.secret()).refreshToken !== s.refreshToken && widen(ctx, app, permissions); // renewed meanwhile, which can use up the one we had
+  }
   const now = await ctx.secret();
   // Somebody may have signed in again, or the token been renewed, while this was on its way: then that one is the one to keep.
   if (now.refreshToken !== s.refreshToken) return covers(now, app, permissions);

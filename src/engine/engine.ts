@@ -9,7 +9,7 @@ import { Invites, type Invitation } from './invites.ts';
 import { Manager } from './manager.ts';
 import { bodyDocument, esc, hasRemoteImages, parseMail, previewOf, summarize, together, textOf, type Parsed } from './mime.ts';
 import { Reminders } from './reminders.ts';
-import { mayOpen, openShared } from './shared.ts';
+import { mayOpen, openShared, opensShared } from './shared.ts';
 import { isDamage, isStorage, trouble, type Row } from './store/db.ts';
 import { ContentAway, sha256 } from './store/content.ts';
 import { MailStore, type Change, type Secret } from './store/mailstore.ts';
@@ -277,7 +277,7 @@ export function createEngine(o: EngineOptions) {
       manager.signedIn(id);
     },
     'accounts.can': async (id, what) => {
-      const a = store.account(id); if (o.demo && what === 'shared') return !isShared(a) && a.email.endsWith('@harrowfinch.example') ? 'yes' : 'no';
+      const a = store.account(id); if (o.demo && what === 'shared') return opensShared(a, true) ? 'yes' : 'no';
       if (a.kind !== 'graph' || (what !== 'replies' && isPersonal(a.email)) || (what !== 'directory' && isShared(a))) return 'no'; // Microsoft lets nobody but an administrator set another mailbox's replies
       return await widen(manager.secrets(id), microsoft(), PERMISSIONS[what]) ? 'yes' : 'ask';
     },
@@ -290,12 +290,12 @@ export function createEngine(o: EngineOptions) {
       if (!covers(r.secret, microsoft(), PERMISSIONS[what])) throw new Error('Microsoft didn\'t give Outlookout that permission. Your organisation may not allow it. Ask your IT admin.');
     },
     'accounts.addShared': async (id, address, name) => {
-      const typed = address.trim(), check = (email: string) => mayOpen(store.account(id), email, store.accounts()), add = (kind: 'graph' | 'local', m: { email: string; name: string }) => store.addAccount({ kind, email: m.email, name: name?.trim() || m.name, config: { sharedFrom: id } });
+      const typed = address.trim(), check = (email: string) => mayOpen(store.account(id), email, store.accounts(), o.demo), add = (kind: 'graph' | 'local', m: { email: string; name: string }) => store.addAccount({ kind, email: m.email, name: name?.trim() || m.name, config: { sharedFrom: id } });
       check(typed);
       if (o.demo) return shown(store.account(await (await import('./demo.ts')).openSample(store, typed, m => add('local', m))));
       const signal = signingIn();
       if (!await widen(manager.secrets(id), microsoft(), PERMISSIONS.shared)) throw new Error('Microsoft needs your permission first before Outlookout can open shared mailboxes.');
-      const m = await openShared(mailbox => new GraphHttp({ ...manager.secrets(id), signal: AbortSignal.any([halt.signal, signal]) }, { ...o.graph, clientId: oauth('microsoft').clientId, mailbox }), typed);
+      const m = await openShared(mailbox => new GraphHttp({ ...manager.secrets(id), signal: AbortSignal.any([halt.signal, signal]) }, { ...o.graph, clientId: oauth('microsoft').clientId, mailbox }), typed).catch(e => { signal.throwIfAborted(); throw e; });
       signal.throwIfAborted(); check(m.email); // a lot can have happened meanwhile
       const made = add('graph', m); manager.add(made);
       return shown(store.account(made));

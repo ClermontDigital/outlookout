@@ -7,14 +7,16 @@ import { isPersonal } from './sync/oauth.ts';
 type Known = Pick<Account, 'id' | 'kind' | 'email' | 'config'>;
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
+/** Only organisations have mailboxes that people share. In the sample, that is the office. */
+export const opensShared = (a: Known, demo = false) => !isShared(a) && (demo ? a.email.endsWith('@harrowfinch.example') : a.kind === 'graph' && !isPersonal(a.email));
 /** Throws if this mailbox can't be opened with this account's sign-in, whatever Microsoft says. */
-export function mayOpen(owner: Known, email: string, all: Known[]) {
+export function mayOpen(owner: Known, email: string, all: Known[], demo = false) {
   if (isShared(owner)) throw new Error('Choose your own account to open it with.');
   if (!/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(email)) throw new Error('Enter the whole address, such as info@contoso.com.');
   if (same(owner.email, email)) throw new Error('That’s your own mailbox, and it’s open already.');
   const had = all.find(a => same(a.email, email));
   if (had) throw new Error(isShared(had) ? `${had.email} is open already.` : `${had.email} is one of your own accounts, and it’s open already.`);
-  if (owner.kind === 'imap' || isPersonal(owner.email)) throw new Error('Shared mailboxes can only be opened with a work or school account from Microsoft 365.');
+  if (!opensShared(owner, demo)) throw new Error('Shared mailboxes can only be opened with a work or school account from Microsoft 365.');
 }
 
 /** What is wrong, for the person who typed the address. */

@@ -29,11 +29,23 @@ export interface Msg { key: string; folder: string; moves: number; rev: number; 
 export interface Ev { key: string; props: Json; every?: number; count?: number; cancelled: Set<number>; changed: Map<number, Json> }
 const dateNo = (d: number) => Number(new Date(d).toISOString().slice(0, 10).replace(/-/g, ''));
 interface Item extends Json { id: string }
+/** What the person signed in may do in a mailbox that isn't theirs, and what an administrator or Microsoft may have decided about it. */
+export interface Rights {
+  /** some: people can share single folders, which isn't the same as the mailbox. */
+  open: 'full' | 'some' | 'none'; send: boolean; calendar: 'write' | 'read' | 'none';
+  /** Where the copy of what was sent lands: "the sending user's Sent Items folder, the from user's Sent Items folder, or both. It can also not be saved at all". */
+  copy: 'theirs' | 'own' | 'both' | 'none';
+  /** The documentation doesn't say that these work with the .Shared permissions, so here they can be refused. */
+  refuses: ('mail delta' | 'calendar delta' | 'calendar delta later' | 'permanentDelete')[];
+}
 interface Fault { match: RegExp; times: number; act: Reply | 'drop' | 'lose' | ((r: Reply) => Reply) }
 
 class Refusal extends Error { reply: Reply; constructor(status: number, code: string, message = code, headers?: Record<string, string>) { super(message); this.reply = { status, headers, body: { error: { code, message, innerError: { date: new Date().toISOString() } } } }; } }
 const no = (status: number, code: string, message?: string): never => { throw new Refusal(status, code, message); };
 const lost = () => no(404, 'ErrorItemNotFound', 'The specified object was not found in the store.');
+const denied = () => no(403, 'ErrorAccessDenied', 'Access is denied. Check credentials and try again.');
+const OWN = ['User.Read', 'Mail.ReadWrite', 'Mail.Send', 'Calendars.ReadWrite', 'Contacts.ReadWrite', 'Tasks.ReadWrite', 'MailboxSettings.Read', 'MailboxSettings.ReadWrite', 'User.ReadBasic.All'];
+export const SHARED = ['Mail.ReadWrite.Shared', 'Mail.Send.Shared', 'Calendars.ReadWrite.Shared'];
 const LISTED = ['id', 'subject', 'from', 'sender', 'toRecipients', 'ccRecipients', 'bccRecipients', 'replyTo', 'receivedDateTime', 'sentDateTime', 'bodyPreview', 'body', 'isRead', 'isDraft', 'flag', 'importance', 'hasAttachments', 'categories', 'internetMessageId', 'conversationId', 'parentFolderId', 'changeKey', 'lastModifiedDateTime'];
 const KNOWN: [string, string][] = [['inbox', 'Inbox'], ['drafts', 'Drafts'], ['sentitems', 'Sent Items'], ['deleteditems', 'Deleted Items'], ['junkemail', 'Junk Email'], ['outbox', 'Outbox'], ['syncissues', 'Sync Issues'], ['archive', 'Archive'], ['searchfolders', 'Search Folders']];
 const ZONES: Record<string, number> = { UTC: 0, 'AUS Eastern Standard Time': 10, 'Pacific Standard Time': -8 };
@@ -69,18 +81,25 @@ export class GraphServer {
   faults: Fault[] = [];
   peak = 0; early = 0; refreshes = 0;
   // Ways a mailbox can differ or misbehave.
+  /** Mailboxes of other people and of nobody in particular, by address. */
+  others = new Map<string, { box: GraphServer; rights: Rights; name: string; /** The address on its mail, if this is another one. */ mail: string }>();
+  /** What has been approved, by the person or an administrator, and what the present access covers. */
+  approved = new Set(OWN); held = new Set(OWN);
   access = 'access-0'; refresh = `refresh-${randomUUID()}`; revoked = false; noPermanentDelete = false; noExtended = false; noAnswered = false; namedContacts = false; sameTransaction: 'return' | 'refuse' = 'return';
   /** Repeat items between pages and slip in empty pages, as the documentation warns can happen. */
   untidy = false; latency = 0; zone = 'AUS Eastern Standard Time'; me = 'me@contoso.com';
-  private seq = 0; private n = 0; private active = 0; private quiet = [0, 0];
+  private seq = 0; private n = 0; private active = 0; private lines = new Map<string, number>(); private quiet = [0, 0];
   private tokens = new Map<string, Token>();
   private uploads = new Map<string, { msg: string; file: Omit<File, 'data'>; size: number; got: Buffer[]; at: number }>();
   private server = createServer((q, r) => void this.serve(q, r));
 
-  async start() {
+  private seed() {
     for (const [known, name] of KNOWN) this.addFolder(name, null, { known, hidden: known === 'searchfolders' || known === 'syncissues' });
     this.contacts.set('contacts-main', { log: [], items: new Map() });
     this.lists.set('list-main', { log: [], items: new Map(), name: 'Tasks', known: 'defaultList' }); this.lists.set('list-flagged', { log: [], items: new Map(), name: 'Flagged Emails', known: 'flaggedEmails' });
+  }
+  async start() {
+    this.seed();
     await new Promise<void>(r => this.server.listen(0, '127.0.0.1', r));
     const base = `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`;
     this.url = `${base}/v1.0`; this.loginUrl = `${base}/token`;
@@ -124,18 +143,27 @@ export class GraphServer {
   putItem(kind: 'contacts' | 'lists', bag: string, p: Json, id = `AAk-${kind[0]}${++this.n}=`): string { const b = this.bag(kind, bag), old = b.items.get(id); b.items.set(id, { ...old, ...p, id }); this.note(b, id, old ? Object.keys(p) : null); return id; }
   dropItem(kind: 'contacts' | 'lists', id: string) { for (const b of this[kind].values()) if (b.items.delete(id)) { this.note(b, id, null); return true; } return false; }
 
+  /** Another mailbox in the same organisation. Without rights to it, it exists and stays shut. */
+  share(address: string, o: Partial<Rights> & { name?: string; mail?: string } = {}) {
+    const { name = address.split('@')[0]!, mail = address, ...r } = o, box = new GraphServer(); box.seed(); box.me = mail; box.url = this.url; box.loginUrl = this.loginUrl; box.n = 1000 * (this.others.size + 1); // ids are never the same in two mailboxes
+    box.delivered = this.delivered;
+    const x = { box, name, mail, rights: { open: 'full', send: true, calendar: 'write', copy: 'theirs', refuses: [], ...r } as Rights }; this.others.set(address.toLowerCase(), x); return x;
+  }
+
   // ---- the wire -----------------------------------------------------------------------------------------
   private async serve(q: IncomingMessage, r: ServerResponse) {
     const send = (x: Reply) => { if (r.destroyed) return; const raw = Buffer.isBuffer(x.body) ? x.body : x.body === undefined ? '' : JSON.stringify(x.body); r.writeHead(x.status, { 'content-type': Buffer.isBuffer(x.body) ? 'text/plain' : 'application/json', ...x.headers }).end(raw); };
     const chunks: Buffer[] = [], came = Date.now();
-    this.active++; this.peak = Math.max(this.peak, this.active);
+    this.active++; this.peak = Math.max(this.peak, this.active); let who = '';
     try {
       for await (const c of q) chunks.push(c);
       const data = Buffer.concat(chunks), url = new URL(q.url!, 'http://x'), headers = Object.fromEntries(Object.entries(q.headers).map(([k, v]) => [k, String(v)]));
+      // Four at a time for each mailbox.
+      who = /^\/v1\.0\/users\/([^/?]+)/.exec(q.url!)?.[1] ?? /"url":"\/users\/([^/"?]+)/.exec(url.pathname.endsWith('$batch') ? data.toString() : '')?.[1] ?? 'me'; this.lines.set(who, (this.lines.get(who) ?? 0) + 1);
       if (this.latency) await new Promise(f => setTimeout(f, this.latency));
       if (url.pathname === '/token') return send(this.token(new URLSearchParams(data.toString())));
       if (url.pathname.startsWith('/upload/')) return send(this.act(q.method!, url.pathname, () => this.upload(q.method!, url.pathname.slice(8), headers, data), r));
-      if (this.active > 4) return send(new Refusal(429, 'ApplicationThrottled', 'Application is over its MailboxConcurrency limit.', { 'Retry-After': '1' }).reply);
+      if (this.lines.get(who)! > 4) return send(new Refusal(429, 'ApplicationThrottled', 'Application is over its MailboxConcurrency limit.', { 'Retry-After': '1' }).reply);
       if (headers.authorization !== `Bearer ${this.access}`) return send({ status: 401, body: { error: { code: 'InvalidAuthenticationToken', message: 'Access token has expired or is not yet valid.' } } });
       if (data.length > 4 * 2 ** 20) return send(new Refusal(413, 'RequestEntityTooLarge').reply);
       if (came > this.quiet[0]! && came < this.quiet[1]!) this.early++;
@@ -144,7 +172,7 @@ export class GraphServer {
       if (path === '/$batch') { this.requests.push({ method: 'POST', path, headers, body, batched: false }); send(this.act('POST', path, () => null, r) ?? await this.batch(body)); return; }
       send(await this.one(q.method!, path, headers, body, false, r));
     } catch (e) { if (e instanceof Refusal) send(e.reply); else if (!r.destroyed) { console.error('fake Graph', q.method, q.url, e); send({ status: 500, body: { error: { code: 'InternalServerError', message: String(e) } } }); } }
-    finally { this.active--; }
+    finally { this.active--; if (who) this.lines.set(who, this.lines.get(who)! - 1); }
   }
   /** Run a request unless a fault has been arranged for it. */
   private act<T>(method: string, path: string, run: () => T, r?: ServerResponse): any {
@@ -176,8 +204,10 @@ export class GraphServer {
   private token(form: URLSearchParams): Reply {
     this.refreshes++;
     if (this.revoked || form.get('refresh_token') !== this.refresh) return { status: 400, body: { error: 'invalid_grant', error_description: 'AADSTS700082: The refresh token has expired due to inactivity.' } };
-    this.refresh = `refresh-${++this.n}`;
-    return { status: 200, body: { access_token: this.access, refresh_token: this.refresh, expires_in: 3600, token_type: 'Bearer' } };
+    const asked = (form.get('scope') ?? '').split(' ').filter(s => s.includes('.'));
+    if (asked.some(s => !this.approved.has(s))) return { status: 400, body: { error: 'invalid_grant', error_description: 'AADSTS65001: The user or administrator has not consented to use the application with ID \'app-1\'. Send an interactive authorization request for this user and resource.', suberror: 'consent_required' } };
+    this.refresh = `refresh-${++this.n}`; this.held = new Set(asked);
+    return { status: 200, body: { access_token: this.access, refresh_token: this.refresh, expires_in: 3600, token_type: 'Bearer', scope: asked.join(' ') } };
   }
 
   // ---- change tracking ------------------------------------------------------------------------------------
@@ -208,18 +238,51 @@ export class GraphServer {
   // ---- addresses ------------------------------------------------------------------------------------------
   private async route(method: string, full: string, headers: Record<string, string>, body: any): Promise<Reply> {
     const [path, query] = [full.split('?')[0]!, new URLSearchParams(full.split('?').slice(1).join('?'))], s = path.split('/').slice(1).map(decodeURIComponent);
-    if (s.shift() !== 'me') return no(400, 'BadRequest', `Resource not found for the segment '${path}'.`);
+    const root = s.shift(); if (root === 'users') return this.theirs(method, full, s, headers, body);
+    if (root !== 'me') return no(400, 'BadRequest', `Resource not found for the segment '${path}'.`);
     for (const k of query.keys()) if (k.startsWith('$') && !['$select', '$top', '$expand', '$filter', '$orderby', '$skiptoken', '$deltatoken', '$skip'].includes(k)) no(400, 'BadRequest', `Unknown option ${k}`);
     switch (s[0]) {
       case 'mailFolders': return this.mailFolders(method, path, s.slice(1), query, headers, body);
       case 'messages': return this.mail(method, path, s.slice(1), query, headers, body, null);
       case 'sendMail': { if (!Buffer.isBuffer(body)) no(400, 'BadRequest'); const m = await this.create(body, this.folder('drafts').id); this.dispatch(m); return { status: 202 }; }
+      case 'calendar': return s[1] || method !== 'GET' ? no(400, 'BadRequest') : { status: 200, body: { id: 'AAk-calendar=', name: 'Calendar', canEdit: true, canShare: true } };
       case 'mailboxSettings': return s[1] === 'timeZone' ? { status: 200, body: { value: this.zone } } : no(404, 'NotFound');
       case 'calendarView': case 'events': return this.diary(method, path, s, query, headers, body);
       case 'contactFolders': case 'contacts': return this.people(method, path, s, query, headers, body);
       case 'todo': return this.todo(method, path, s.slice(1), query, headers, body);
       default: return no(400, 'BadRequest', `Resource not found for the segment '${s[0]}'.`);
     }
+  }
+  /** What is asked about somebody by address. Refusals are worded the way Microsoft words them. */
+  private async theirs(method: string, full: string, s: string[], headers: Record<string, string>, body: any): Promise<Reply> {
+    const [path, query = ''] = [full.split('?')[0]!, full.split('?').slice(1).join('?')], who = s.shift()!, x = this.others.get(who.toLowerCase()) ?? [...this.others.values()].find(o => o.mail.toLowerCase() === who.toLowerCase()), may = (scope: string) => { if (!this.held.has(scope)) denied(); };
+    if (!s.length) { may('User.ReadBasic.All'); return !x ? no(404, 'Request_ResourceNotFound', `Resource '${who}' does not exist or one of its queried reference-property objects are not present.`) : { status: 200, body: Object.fromEntries((new URLSearchParams(query).get('$select') ?? 'displayName,mail').split(',').map(k => [k, k === 'displayName' ? x.name : k === 'mail' ? x.mail : null])) }; }
+    if (who.toLowerCase() === this.me.toLowerCase()) return this.route(method, full.replace(/^\/users\/[^/]+/, '/me'), headers, body);
+    const calendar = ['calendar', 'calendarView', 'events'].includes(s[0]!), send = s[0] === 'sendMail' || s[2] === 'send';
+    if (!calendar && !['mailFolders', 'messages', 'sendMail'].includes(s[0]!)) return denied(); // there's no permission for these in somebody else's mailbox
+    may(calendar ? 'Calendars.ReadWrite.Shared' : 'Mail.ReadWrite.Shared'); if (send) may('Mail.Send.Shared');
+    if (!x) return no(404, 'ErrorInvalidUser', `The requested user '${who}' is invalid.`);
+    const { box, rights } = x, first = rights.refuses;
+    if (calendar) {
+      if (rights.calendar === 'none') return denied();
+      if (s[0] === 'calendar') return { status: 200, body: { id: 'AAk-calendar=', name: 'Calendar', canEdit: rights.calendar === 'write', canShare: false } };
+      if (method !== 'GET' && rights.calendar === 'read') return denied();
+      if (s[1] === 'delta' && (first.includes('calendar delta') || (first.includes('calendar delta later') && /token=/.test(query)))) return denied();
+    } else {
+      if (rights.open === 'none') return denied();
+      if (rights.open === 'some' && !/^inbox$/i.test(s[1] ?? '')) return no(404, 'ErrorItemNotFound', 'The specified object was not found in the store., Default folder Root not found.');
+      if (s[3] === 'delta' && first.includes('mail delta')) return denied();
+      if (s.at(-1) === 'permanentDelete' && first.includes('permanentDelete')) return denied();
+      if (send && !rights.send) return no(403, 'ErrorSendAsDenied', 'The user account which was used to submit this request does not have the right to send mail on behalf of the specified sending account. Cannot submit message.');
+    }
+    const before = new Set(box.messages.keys()), sent = box.folder('sentitems').id, a = await box.route(method, `/me/${s.map(encodeURIComponent).join('/')}${query ? `?${query}` : ''}`, headers, body);
+    if (send) for (const m of box.in(sent)) if (s[0] === 'sendMail' ? !before.has(m.key) : m.key === /k\d+/.exec(s[1]!)![0]) {
+      if (rights.copy === 'own' || rights.copy === 'both') this.add('sentitems', structuredClone(m.props), m.raw);
+      if (rights.copy === 'own' || rights.copy === 'none') box.remove(m.key);
+    }
+    // Links lead back to where the question was asked.
+    for (const k of ['@odata.nextLink', '@odata.deltaLink']) if (a.body?.[k]) a.body[k] = a.body[k].replace(`${box.url}/me/`, `${this.url}${path.split('/').slice(0, 3).join('/')}/`);
+    return a;
   }
   private page(q: URLSearchParams, all: Json[], path: string): Reply {
     const top = Math.min(Number(q.get('$top') ?? 10), 1000), skip = Number(q.get('$skip') ?? 0), next = new URLSearchParams(q);
@@ -261,7 +324,7 @@ export class GraphServer {
     const m = this.find(s[0]!), home = this.folders.get(m.folder)!;
     if (s.length === 1) {
       if (method === 'GET') return { status: 200, body: this.view(m, q, headers) };
-      if (method === 'DELETE') { this.move(m.key, 'deleteditems'); return { status: 204 }; } // the less convenient of the two ways this is said to work
+      if (method === 'DELETE') { if (home.known === 'deleteditems') this.remove(m.key); else this.move(m.key, 'deleteditems'); return { status: 204 }; } // the less convenient of the two ways this is said to work
       if (method !== 'PATCH') no(405, 'Request_BadRequest');
       for (const p of body.singleValueExtendedProperties ?? []) { if (this.noAnswered) no(400, 'ErrorInvalidRequest', 'The property can only be set on a draft.'); m.ext.set(tag(p.id), String(p.value)); }
       const p = Object.fromEntries(Object.entries(body as Json).filter(([k]) => k !== 'singleValueExtendedProperties')); m.rev++;
@@ -292,7 +355,8 @@ export class GraphServer {
     return no(400, 'BadRequest', `Resource not found for the segment '${s[1]}'.`);
   }
   private upload(method: string, id: string, headers: Record<string, string>, data: Buffer): Reply {
-    const u = this.uploads.get(id), r = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(headers['content-range'] ?? '');
+    const u = this.uploads.get(id), r = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(headers['content-range'] ?? ''), theirs = [...this.others.values()].find(o => o.box.uploads.has(id));
+    if (theirs) return theirs.box.upload(method, id, headers, data);
     if (headers.authorization) return new Refusal(401, 'InvalidAudience', 'Do not send an Authorization header here.').reply;
     if (!u) return new Refusal(404, 'ErrorItemNotFound').reply;
     if (method === 'DELETE') { this.uploads.delete(id); return { status: 204 }; }
@@ -523,16 +587,25 @@ export class Connected {
   /** Outlookout is closed after this many more pauses. */
   stopIn = Infinity;
   private stopper = new AbortController();
-  constructor(server: GraphServer, dir: string) { this.server = server; this.secret = { refreshToken: server.refresh, accessToken: server.access, expires: Date.now() + 3_600_000 }; this.store = new MailStore(dir); this.account = this.store.addAccount({ kind: 'graph', email: server.me, name: 'Me', config: {} }); this.reopen(); }
+  private mailbox?: string; private owner?: Connected;
+  constructor(server: GraphServer, dir: string, shared?: { owner: Connected; address: string }) {
+    this.server = server; this.secret = { refreshToken: server.refresh, accessToken: server.access, expires: Date.now() + 3_600_000 }; this.owner = shared?.owner; this.mailbox = shared?.address;
+    this.store = shared?.owner.store ?? new MailStore(dir); this.account = this.store.addAccount({ kind: 'graph', email: shared?.address ?? server.me, name: shared ? 'Info' : 'Me', config: shared ? { sharedFrom: shared.owner.account } : {} }); this.reopen();
+  }
+  /** Somebody else's mailbox, opened next to one's own with the same sign-in. */
+  shared(address: string, o: Parameters<GraphServer['share']>[1] = {}) {
+    const x = this.server.share(address, o); for (const s of SHARED) { this.server.approved.add(s); this.server.held.add(s); } this.secret = { ...this.secret, scopes: [...this.server.held].join(' ') };
+    return Object.assign(new Connected(this.server, '', { owner: this, address }), { box: x.box, rights: x.rights });
+  }
   /** As if Outlookout had been closed and started again. */
   reopen() {
     this.stopper.abort(); this.stopper = new AbortController(); this.stopIn = Infinity;
     const { store, account: accountId } = this;
     const ctx: Context = {
-      store, accountId, signal: this.stopper.signal, secret: async () => this.secret, saveSecret: async s => { this.secret = s; }, status: s => { this.statuses.push(s); }, arrived: (ids, folder, first) => { this.arrived.push({ ids, folder: folder.name, first }); },
+      store, accountId, signal: this.stopper.signal, secret: async () => (this.owner ?? this).secret, saveSecret: async s => { (this.owner ?? this).secret = s; }, status: s => { this.statuses.push(s); }, arrived: (ids, folder, first) => { this.arrived.push({ ids, folder: folder.name, first }); },
       breathe: async () => { if (--this.stopIn < 0) { this.stopper.abort(); throw new MailError('offline', 'Stopping'); } await new Promise(r => setImmediate(r)); await this.flush(); },
     };
-    return this.provider = new GraphProvider(ctx, { clientId: 'app-1', baseUrl: this.server.url, endpoints: { authorize: '', token: this.server.loginUrl } });
+    return this.provider = new GraphProvider(ctx, { mailbox: this.mailbox, clientId: 'app-1', baseUrl: this.server.url, endpoints: { authorize: '', token: this.server.loginUrl } });
   }
   /** Send waiting changes as the manager does. */
   async flush() {

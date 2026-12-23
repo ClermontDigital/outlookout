@@ -759,7 +759,7 @@ export class GraphProvider implements Provider {
   async send(raw: Buffer, _envelope: Envelope): Promise<{ savedToSent: boolean }> {
     const key = this.kv(`sending:${sha256(raw).slice(0, 32)}`), before = this.store.kv(key);
     // Once it has gone, nothing that happens here may make it look as if it hadn't.
-    const sent = () => { this.sentDue = Date.now() + 2 * MINUTE; try { this.store.setKv(key, null); } catch (e) { console.error('sent, but the note about it could not be cleared', e); } return { savedToSent: true }; };
+    const sent = () => { this.sentDue = Date.now() + 2 * MINUTE; try { this.store.setKv(key, null); } catch (e) { console.error('sent, but the note about it could not be cleared', e); } return this.http.mailbox ? this.filed(raw) : { savedToSent: true }; };
     let begun: Begun | undefined;
     if (before?.startsWith('part ')) { const id = before === 'part ?' ? await this.search(header(raw, 'message-id'), DRAFTS, { subject: '', fromAddr: '', received: 0 }, 'drafts', 0) : before.slice(5); if (id) begun = readBegun(id); }
     else if (before) {
@@ -789,9 +789,14 @@ export class GraphProvider implements Provider {
     }
     return sent();
   }
+  /** What goes out from a shared mailbox is filed there, unless an organisation has it filed with whoever sent it, or nowhere. If there's no sign of a copy, ours is kept. */
+  private async filed(raw: Buffer): Promise<{ savedToSent: boolean; look?: boolean }> {
+    for (const ms of [0, 1000, 3000]) if (await sleep(ms, this.http.signal).then(() => this.went(raw, 'direct')).catch(() => null)) return { savedToSent: true };
+    return { savedToSent: false, look: true };
+  }
   /** Reading a shared mailbox and sending from it are two permissions, and only an administrator gives the second. */
   private whyNot(e: unknown) {
-    if (!this.http.mailbox || !(e instanceof GraphError) || e.status !== 403 || !/SendAsDenied|AccessDenied/i.test(e.code)) return e;
+    if (!this.http.mailbox || !(e instanceof GraphError) || e.kind !== 'rejected' || e.status !== 403 || !/SendAsDenied|AccessDenied/i.test(e.code)) return e;
     return new GraphError('rejected', `You can open ${this.http.mailbox}, but you aren't allowed to send from it. Ask your IT admin to give you Send As or Send on Behalf permission for it.`, { status: 403, code: e.code, detail: e.cause });
   }
   private unsure() { return new GraphError('offline', 'The connection dropped while this was being sent.', { uncertain: true }); }
@@ -806,7 +811,7 @@ export class GraphProvider implements Provider {
     const id = header(raw, 'message-id');
     if (!id) return null;
     const at = `/me/messages?$filter=internetMessageId%20eq%20${quote(id)}&$select=isDraft,parentFolderId`, r = (await this.http.get(at)).value;
-    // What goes out from a shared mailbox is filed there. An organisation can have it filed with whoever sent it as well, or instead.
+    // From a shared mailbox, the copy can be with whoever sent it.
     if (this.http.mailbox && !r.length) r.push(...(await this.http.get(at, { own: true })).value.filter((x: any) => !x.isDraft));
     return r.some((x: any) => !waiting(x)) ? true : r.length ? null : false;
   }

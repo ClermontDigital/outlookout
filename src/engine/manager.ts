@@ -43,7 +43,7 @@ class Runner {
   private closing = false;
   private sending: Promise<unknown> | null = null;
   /** Taken by the server but not filed here yet, and whether the server files its own copy. These must never be sent again. */
-  private accepted = new Map<number, boolean>();
+  private accepted = new Map<number, { savedToSent: boolean; look?: boolean }>();
   private swept = false;
   /** A shared mailbox that can't be opened any more. */
   private closed = false;
@@ -242,7 +242,7 @@ class Runner {
       store.db.run("UPDATE outbox SET state='sending', error=NULL WHERE message_id=?", id); this.touch(id);
       try {
         const sending = this.use().then(p => p.send(raw, { from: envelope.from, to: envelope.to })); this.sending = sending.catch(() => {});
-        const { savedToSent } = await sending; this.accepted.set(id, savedToSent);
+        this.accepted.set(id, await sending);
       } catch (e) {
         const err = e as MailError & { uncertain?: boolean };
         if (err.uncertain) again(id, 'uncertain', 'The connection dropped just as this was being sent, so it may or may not have gone. Check Sent Items before sending it again.');
@@ -261,12 +261,12 @@ class Runner {
   /** Out of the Outbox and into Sent Items. If this can't be written now it is done as soon as it can. */
   private fileAccepted() {
     const { store } = this.o;
-    for (const [id, savedToSent] of this.accepted) {
+    for (const [id, { savedToSent, look }] of this.accepted) {
       const m = store.message(id), sent = store.role(this.id, 'sent'), envelope = JSON.parse(store.db.get<Row>('SELECT envelope FROM outbox WHERE message_id=?', id)?.envelope ?? '{}') as { mode?: string; sourceId?: number | null };
       if (m) store.db.tx(() => {
         store.db.run('DELETE FROM outbox WHERE message_id=?', id);
         if (savedToSent) store.db.run('DELETE FROM messages WHERE id=?', id); // the server's own copy arrives in a moment
-        else { store.db.run('UPDATE messages SET folder_id=?, received=? WHERE id=?', sent.id, Date.now(), id); store.queue(this.id, 'append', id, null, { to: sent.id }); }
+        else { store.db.run('UPDATE messages SET folder_id=?, received=? WHERE id=?', sent.id, Date.now(), id); store.queue(this.id, 'append', id, null, { to: sent.id, ...(look && { look }) }); }
         if (envelope.sourceId && envelope.mode !== 'new') store.setAnswered(envelope.sourceId, envelope.mode === 'forward' ? 'forwarded' : 'answered');
       });
       this.accepted.delete(id);
