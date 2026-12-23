@@ -53,7 +53,7 @@ export class Jobs {
     this.live.set(id, { stop, over }); return id;
   }
 }
-const sofar = (t: Tally, stopped: boolean) => t.messages + t.events + t.contacts + t.tasks ? `${describe(t)} That is all still here, and importing the same file again carries on from there.` : stopped ? 'Nothing has been imported yet. Start the import again after that.' : '';
+const sofar = (t: Tally, stopped: boolean) => t.messages + t.events + t.contacts + t.tasks ? `${describe(t)} That is all still here, and importing the same file again carries on from there.` : stopped ? 'Nothing has been imported yet.' : '';
 /** What went wrong, for people. */
 function plain(e: unknown): string {
   const code = (e as { code?: string }).code ?? '', message = (e as Error).message || 'Something went wrong.', name = (e as { path?: string }).path;

@@ -10,7 +10,7 @@ export const breathe = () => new Promise<void>(done => setImmediate(done));
 const safe = (name: string) => name.replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, 200).trim() || 'Unnamed';
 
 /** Lookout's own files got in the way, not the file being imported. The job has to stop: going on would lose mail and call it unreadable. */
-export class StoreTrouble extends Error { constructor(e: unknown) { super(trouble(e), { cause: e }); } }
+export class StoreTrouble extends Error { constructor(e: unknown) { super(trouble(e, ', then start the import again'), { cause: e }); } }
 export function guard<T>(work: () => T): T { try { return work(); } catch (e) { throw isStorage(e) ? new StoreTrouble(e) : e; } }
 
 /** Where imported mail goes: "On this computer", in a folder named after the file, saved about a hundred at a time so a stop at any point keeps what is in. */
