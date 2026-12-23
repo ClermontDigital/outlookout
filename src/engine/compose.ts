@@ -55,6 +55,12 @@ export class Composer {
 
   private files(id: number): DraftAttachment[] { return this.store.db.all<Row>('SELECT id, name, mime, size, cid FROM draft_files WHERE message_id=? ORDER BY id', id).map(f => ({ id: f.id, name: f.name, mime: f.mime, size: f.size, cid: f.cid ?? undefined })); }
   private data(id: number): Data | null { const r = this.store.db.get<{ data: string }>('SELECT data FROM drafts WHERE message_id=?', id); return r ? JSON.parse(r.data) : null; }
+  /** A draft being written, in the form the reading pane shows. */
+  preview(id: number): Parsed | null {
+    const d = this.data(id); if (!d) return null;
+    const parts = this.store.db.all<Row>('SELECT name, mime, size, cid, content_hash h, content_shard s FROM draft_files WHERE message_id=? ORDER BY id', id).map(f => ({ name: f.name as string, mime: f.mime as string, size: f.size as number, cid: f.cid as string | null, inline: Boolean(f.cid), data: this.store.content.get({ hash: f.h, shard: f.s }) }));
+    return { html: d.html, text: '', parts, calendar: null, subject: d.subject, from: { name: '', address: '' }, to: d.to, cc: d.cc, bcc: d.bcc, replyTo: [], date: d.savedAt, messageId: null, inReplyTo: null, references: [], importance: d.importance, header: () => null };
+  }
   private draft(id: number, d: Data): Draft { return { id, accountId: this.store.message(id)!.accountId, ...d, attachments: this.files(id) }; }
 
   async load(id: number): Promise<Draft> {

@@ -94,3 +94,11 @@ test('drafts: kept on close, an untouched reply is not, attachments and inline p
   assert.deepEqual(new Map(again.attachments.map(a => [a.name, a.cid])), new Map([['plan.pdf', undefined], ['pic.png', 'pic@1']]));
   assert.equal(x.composer.file(d.id, 'pic@1')!.data.toString(), 'png!');
 });
+
+test('a move the server refuses puts the message back once, with no duplicate', async t => {
+  const x = setup(t, { execute: async op => { if (op.kind === 'move') throw new MailError('rejected', 'No permission'); } });
+  const inbox = x.store.role(x.id, 'inbox').id, archive = x.store.role(x.id, 'archive').id, [a] = x.store.upsert(inbox, [{ ...incoming(1), uid: 5, remoteId: `${inbox}:5` }]) as [number];
+  x.store.archive([a]); assert.equal(x.store.message(a)!.folderId, archive); x.manager.start();
+  await until(() => x.store.pendingOps(x.id) === 0); await until(() => x.store.message(a)!.folderId === inbox);
+  assert.deepEqual([x.store.message(a)!.uid, x.store.folder(inbox).total, x.store.folder(archive).total], [5, 1, 0]);
+});

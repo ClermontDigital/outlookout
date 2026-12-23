@@ -119,7 +119,7 @@ export function createEngine(o: EngineOptions) {
     const s = store.stats(), files = store.content.sizes();
     return { dataDir: o.dataDir, ...s, contentBytes: files.reduce((n, f) => n + f.bytes, 0), contentFiles: files.map(f => ({ ...f, ok: true })), backups: store.vault.backups(), lastCheck: store.vault.lastCheck, checking, events: store.vault.events };
   }
-  const parsed = async (id: number): Promise<Parsed | null> => { const raw = store.raw(id); return raw ? parseMail(raw, store.message(id)!.content!.hash) : null; };
+  const parsed = async (id: number): Promise<Parsed | null> => { const draft = composer.preview(id); if (draft) return draft; const raw = store.raw(id); return raw ? parseMail(raw, store.message(id)!.content!.hash) : null; };
   const need = async (id: number) => { const p = await parsed(id); if (!p) throw new Error('This message is still downloading. Try again in a moment.'); return p; };
 
   const api: Handlers<EngineApi> = {

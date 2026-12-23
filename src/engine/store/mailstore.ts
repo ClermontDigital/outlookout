@@ -601,6 +601,17 @@ export class MailStore {
   opDone(id: number) { this.db.run('DELETE FROM ops WHERE id=?', id); }
   opRetry(id: number, error: string, inMs: number) { this.db.run('UPDATE ops SET attempts=attempts+1, error=?, next_at=? WHERE id=?', error, Date.now() + inMs, id); }
 
+  /** The server refused a move, so put the message back where it still is. Returns false if more changes depend on it. */
+  undoMove(op: Op): boolean {
+    const m = op.messageId === null ? null : this.message(op.messageId);
+    if (!m || m.folderId !== op.payload.to || this.db.get('SELECT 1 FROM ops WHERE message_id=? AND id>?', m.id, op.id) || !this.db.get('SELECT 1 FROM folders WHERE id=?', op.payload.from)) return false;
+    // If a sync already re-listed the original, this copy is the spare.
+    if (op.remoteKey && this.db.get('SELECT 1 FROM messages WHERE account_id=? AND remote_id=? AND id<>?', m.accountId, op.remoteKey, m.id)) this.db.run('DELETE FROM messages WHERE id=?', m.id);
+    else this.db.run('UPDATE messages SET folder_id=?, remote_id=?, uid=? WHERE id=?', op.payload.from, op.remoteKey, op.payload.uid ?? null, m.id);
+    this.changed([m], [op.payload.from]);
+    return true;
+  }
+
   // ---- people recently written to ----------------------------------------------------------------
   remember(a: T.Address, at = Date.now()) {
     if (!a.address.includes('@')) return;

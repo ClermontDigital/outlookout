@@ -115,6 +115,7 @@ class Runner {
         if (kind === 'retry' && op.attempts < 8) { store.opRetry(op.id, (e as Error).message, (e as MailError).retryAfter ?? Math.min(2000 * 2 ** op.attempts, 120_000)); return; }
         // The server won't have it. Drop the change and re-read those folders so what's shown is the truth.
         console.error('change refused', op.kind, (e as Error).message);
+        if (op.kind === 'move') store.undoMove(op);
         store.opDone(op.id);
         for (const f of [op.payload.from, op.payload.to, op.messageId ? store.message(op.messageId)?.folderId : null]) if (typeof f === 'number') store.setFolderState(f, { cursor: null, modseq: null, complete: false });
         this.wantFull = true;
