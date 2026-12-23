@@ -20,6 +20,8 @@ export interface ImapOptions {
   inboxMs?: number;
   /** How often to compare every read and flagged mark on servers that keep no log of changes. */
   sweepMs?: number;
+  /** How long to leave the server in peace after the connection broke in the middle of a change. */
+  settleMs?: number;
   /** How long to wait before each new attempt when the connection breaks in the middle of something. */
   retryMs?: number[];
 }
@@ -53,6 +55,7 @@ export class ImapProvider implements Provider {
   private onNews: () => void = () => {};
   private inboxPath: string | null = null;
   private working = false;
+  private brokeAt = 0;
   private inboxAt = 0;
   private steps = 0;
   private hurt = new Map<string, number>();
@@ -399,9 +402,12 @@ export class ImapProvider implements Provider {
   async execute(op: Op): Promise<void> {
     let tries = 0;
     await this.steady(this.main, 1, async () => {
+      // The server may still be busy with what it was sent just before the connection broke, and the same move twice at once makes two copies.
+      const rest = this.brokeAt + (this.o.settleMs ?? 1500) - Date.now();
+      if (rest > 0) { await pause(rest, this.ctx.signal); this.check(); }
       this.working = true;
       // A second try means the first may have worked and only its answer was lost.
-      try { await this.changes.run({ ...op, attempts: op.attempts + tries++ }); } finally { this.working = false; }
+      try { await this.changes.run({ ...op, attempts: op.attempts + tries++ }); } catch (e) { if (!this.main.live) this.brokeAt = Date.now(); throw e; } finally { this.working = false; }
     });
   }
 

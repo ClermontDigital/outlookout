@@ -11,7 +11,7 @@ import { password, type Dovecot } from './server.ts';
 export const until = async (what: string, f: () => unknown, ms = 15_000) => { const end = Date.now() + ms; while (!await f()) { if (Date.now() > end) throw new Error(`Timed out waiting until ${what}`); await new Promise(r => setTimeout(r, 20)); } };
 let users = 0;
 export const newUser = () => `user${++users}`;
-const FAST: ImapOptions = { retryMs: [20, 50, 100, 200], pollMs: 150 };
+const FAST: ImapOptions = { retryMs: [20, 50, 100, 200], pollMs: 150, settleMs: 300 };
 
 /** Lookout's store and IMAP connection for one mailbox, with the part of the manager that replays changes. */
 export class App {
@@ -35,7 +35,7 @@ export class App {
   }
   async close() { this.stop.abort(); await this.provider.close(); this.store.close(); }
   /** As if the program was killed and started again. */
-  async reopen() { await this.close(); this.open(); }
+  async reopen() { await this.close(); await new Promise(r => setTimeout(r, 300)); this.open(); }
   async sync(quick = false) { await this.flush(); await this.provider.sync(quick); }
   /** Send queued changes the way the manager does. */
   async flush() {
