@@ -91,6 +91,6 @@ test('drafts: kept on close, an untouched reply is not, attachments and inline p
   x.composer.save({ ...d, subject: 'Plans', html: '<p>See <img src="cid:pic@1"></p>' }); await x.composer.close(d.id);
   assert.equal(x.store.folder(drafts).total, 1);
   const again = await x.composer.load(d.id);
-  assert.deepEqual(again.attachments.map(a => [a.name, a.cid]), [['plan.pdf', undefined], ['pic.png', 'pic@1']]);
+  assert.deepEqual(new Map(again.attachments.map(a => [a.name, a.cid])), new Map([['plan.pdf', undefined], ['pic.png', 'pic@1']]));
   assert.equal(x.composer.file(d.id, 'pic@1')!.data.toString(), 'png!');
 });
