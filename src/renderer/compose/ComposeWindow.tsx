@@ -10,6 +10,7 @@ import { bytes, clock } from '../mail/format.ts';
 import { Ribbon } from '../mail/Ribbon.tsx';
 import { parse } from '../../shared/themes.ts';
 import { canOpen } from '../../shared/unsafe.ts';
+import { lookingUp, openQuestions, unseen } from '../people/lookup.tsx';
 import { ask } from '../dialogs/ask.tsx';
 import { DialogHost } from '../dialogs/DialogHost.tsx';
 import { announceSend, askWhen } from '../dialogs/outbox.ts';
@@ -192,10 +193,19 @@ function Compose({ draft, source }: { draft: Draft; source: MessageDetail | null
     if (to === 'bcc') setShowBcc(true);
     update(without);
   };
+  const learn = (key: number, typed: string | null, what: Address[] | Partial<Token>, guess?: Token['guess']) => {
+    const v = now.current, name = (['to', 'cc', 'bcc'] as const).find(n => v[n].some(t => t.key === key && (typed === null || t.address === typed))); if (!name) return;
+    update({ [name]: v[name].flatMap(t => t.key !== key ? [t] : Array.isArray(what) ? what.filter(a => !v[name].some(b => b.key !== key && same(b, a))).map((a, i) => ({ ...token(a), guess, ...i ? {} : { key } })) : [{ ...t, ...what }]) });
+  };
   const choose = (field: FieldName) => {
     void Promise.all(Object.values(fields).map(r => r.current?.commit())).then(() => openDialog('recipients', {
       field, to: addresses(now.current.to), cc: addresses(now.current.cc), bcc: addresses(now.current.bcc),
-      onDone: (r: Record<FieldName, Address[]>) => { if (r.bcc.length) setShowBcc(true); update({ to: r.to.map(token), cc: r.cc.map(token), bcc: r.bcc.map(token) }); },
+onDone: (r: Record<FieldName, Address[]>) => {
+        // Whoever was there already stays as they were, with what is known about them.
+        const were = [...now.current.to, ...now.current.cc, ...now.current.bcc], back = (a: Address) => { const i = were.findIndex(t => t.name === a.name && t.address === a.address); return i < 0 ? token(a) : were.splice(i, 1)[0]!; };
+        if (r.bcc.length) setShowBcc(true); update({ to: r.to.map(back), cc: r.cc.map(back), bcc: r.bcc.map(back) });
+        for (const f of Object.values(fields)) void f.current?.commit(true);
+      },
     }));
   };
 
@@ -213,16 +223,18 @@ function Compose({ draft, source }: { draft: Draft; source: MessageDetail | null
   /** Whether the message can go as it is. Asks about what looks forgotten. */
   const ready = async (): Promise<boolean> => {
     await arrived();
-    const names = Promise.all(Object.values(fields).map(r => r.current?.commit(true))), CHECKING = 'Checking names…', slow = setTimeout(() => setStatus(CHECKING), 250);
-    await names; clearTimeout(slow); setStatus(s => s === CHECKING ? '' : s);
-    const v = now.current, people = [...v.to, ...v.cc, ...v.bcc], unsure = people.filter(p => p.choices), bad = people.filter(p => !isValid(p.address) && !p.choices);
-    if (unsure.length && !bad.length) {
-      setNotice(`Several people match ${unsure.slice(0, 3).map(b => `“${display(b)}”`).join(', ')}. Click the name to choose who you mean, then send again.`);
-      document.querySelector<HTMLElement>('.cw-token.many')?.focus();
-      return false;
-    }
-    if (bad.length) {
-      setNotice(`${bad.slice(0, 3).map(b => `“${display(b)}”`).join(', ')}${bad.length > 3 ? ` and ${bad.length - 3} more` : ''} ${bad.length > 1 ? 'aren’t complete email addresses' : 'isn’t a complete email address'}. Fix or remove ${bad.length > 1 ? 'them' : 'it'}, then send again.`);
+    const since = Date.now(), all = Object.values(fields).flatMap(r => r.current ?? []), CHECKING = 'Checking names…', slow = setTimeout(() => setStatus(CHECKING), 250);
+    await Promise.all(all.map(f => f.commit(true)));
+    for (let more; (more = lookingUp());) await more;
+    clearTimeout(slow); setStatus(s => s === CHECKING ? '' : s); if (done.current) return false; // closed meanwhile
+    // Somebody is writing in there again. Half an address can be another one, so what it is so far isn't taken.
+    const writing = all.find(f => f.pending()); if (writing) { setNotice('You were changing who this goes to while names were being checked. Finish that, then send again.'); writing.focus(); return false; }
+    const v = now.current, people = [...v.to, ...v.cc, ...v.bcc], open = people.filter(p => !isValid(p.address)), typed = (some: Token[]) => some.map(display), guessed = people.filter(p => unseen(p.guess, since));
+    const told = openQuestions({ unknown: typed(open.filter(p => !p.choices)), several: typed(open.filter(p => p.choices && p.choices.length > 1)), unclear: typed(open.filter(p => p.choices?.length === 1)), guessed }, 'then send again.');
+    if (told) {
+      // They have been told about those now, so sending again is a yes.
+      if (guessed.length) { const known = (l: Token[]) => l.map(t => guessed.includes(t) ? { ...t, guess: undefined } : t); update({ to: known(v.to), cc: known(v.cc), bcc: known(v.bcc) }); }
+      setNotice(told); document.querySelector<HTMLElement>('.cw-token.many')?.focus();
       return false;
     }
     if (!people.length) { setNotice('Add at least one person to To, Cc or Bcc, then send again.'); fields.to.current?.focus(); return false; }
@@ -319,7 +331,7 @@ function Compose({ draft, source }: { draft: Draft; source: MessageDetail | null
   const everyone = [...f.to, ...f.cc, ...f.bcc], isSender = (a: Address) => same(a, { name: '', address: source!.fromAddr });
   const elsewhere = source ? everyone.filter(a => !isSender(a) && source.replyTo.some(r => same(r, a))).map(a => readable(a.address)) : [];
   const account = accounts.find(a => a.id === f.accountId);
-  const field = (name: FieldName, next: () => void) => <RecipientField ref={fields[name]} name={name} tokens={f[name]} onChange={t => update({ [name]: t })} onMove={move} onPick={() => choose(name)} onNext={next} />;
+  const field = (name: FieldName, next: () => void) => <RecipientField ref={fields[name]} name={name} tokens={f[name]} now={now} onLearn={learn} onChange={t => update({ [name]: t })} onMove={move} onPick={() => choose(name)} onNext={next} />;
   const hasFiles = (e: React.DragEvent) => e.dataTransfer.types.includes('Files');
 
   return <div className="cw" onDragEnter={e => { if (hasFiles(e)) setDropping(true); }} onDragOver={e => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } }}

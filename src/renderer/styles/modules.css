@@ -23,7 +23,7 @@
 .popup:focus { outline: 0; }
 .popup.options { padding: 4px; } .option { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 28px; padding: 2px 8px; border-radius: var(--radius); white-space: nowrap; } .option > span { overflow: hidden; text-overflow: ellipsis; }
 .option.far { display: block; padding: 3px 8px; } .option.far > small { color: var(--text2); font-size: 12px; } .option-from { margin-top: 4px; padding: 6px 8px 2px; border-top: 1px solid var(--border); color: var(--text2); font-size: 12px; font-weight: 600; } .option-from:first-child { margin: 0; border: 0; }
-.option:hover { background: var(--hover); } .option[aria-selected=true] { background: var(--selected); } .option-note { color: var(--text3); font-size: 12px; } .option[aria-selected=true] .option-note { color: var(--text2); }
+.option:hover { background: var(--hover); } .option[aria-selected=true] { background: var(--selected); } .option-note { color: var(--text3); font-size: 12px; overflow-wrap: anywhere; } .option[aria-selected=true] .option-note { color: var(--text2); }
 
 .mini { padding-bottom: 8px; } .mini-head { display: grid; grid-template-columns: 28px 1fr 28px; align-items: center; height: 32px; } .mini-title { text-align: center; font-weight: 600; }
 .mini-row { display: grid; grid-template-columns: repeat(7, 1fr); height: 24px; text-align: center; } .weeks .mini-row { grid-template-columns: 24px repeat(7, 1fr); } .mini-row > * { display: grid; min-width: 0; }
