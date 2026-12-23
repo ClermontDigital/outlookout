@@ -71,14 +71,21 @@ test('a list nobody can vouch for is ignored', async t => {
     'another workflow': { workflow: '.github/workflows/other.yml' }, 'another branch': { ref: 'refs/heads/try' }, 'a pull request': { ref: 'refs/pull/7/merge' }, 'a tag': { ref: 'refs/tags/v0.2.1' },
     'a name that only looks alike': { identity: 'https://github.com/ClermontDigital/outlookout/xgithub/workflows/build.yml@refs/heads/main' }, 'a longer name': { identity: 'https://github.com/ClermontDigital/outlookout/.github/workflows/build.yml@refs/heads/main2' },
     'somebody who isn’t GitHub': { issuer: 'https://accounts.google.com' }, 'another kind of statement': { predicateType: 'https://example.com/other' }, 'a file with another name': { name: 'Outlookout-Mac-arm64.dmg' },
+    'our workflow, run for another branch': { branch: 'refs/heads/try' }, 'nothing about it in the public log': { without: 'log' }, 'nothing about its certificate in the public log': { without: 'certificate log' }, 'nobody who says when it was made': { without: 'time' },
   };
   for (const [name, by] of Object.entries(who)) { const x = setup(t), u = x.make(); await x.release('0.2.1', data, by); await u.start(true); const s = await look(u); assert.equal(s.state, 'failed', name); assert.match(s.message!, /no proof/); assert.equal(x.downloads(), 0, name); }
+});
+
+test('an answer far longer than a list of files isn’t read to its end', async t => {
+  for (const [spaces, state] of [[2 ** 19, 'ready'], [2 ** 20, 'failed']] as const) { const x = setup(t), u = x.make(), at = `${BASE}download/v0.2.1/${OFFER}`; await x.release('0.2.1', data); const page = x.pages.get(at)!; x.pages.set(at, h => ({ ...page(h), body: (async function* () { yield* page(h).body; yield Buffer.alloc(spaces, ' '); })() })); await u.start(true); assert.equal((await look(u)).state, state); }
 });
 
 test('a proof doesn’t fit a changed list, other keys, or a changed statement', async () => {
   const list = listOf('0.2.1', data), good = JSON.parse(await own.offer(list)) as { list: string; proof: typeof real }, no = (o: unknown, keys: unknown = own.keys) => assert.throws(() => readRelease(JSON.stringify(o), keys));
   assert.equal(readRelease(JSON.stringify(good), own.keys).version, '0.2.1');
   no({ ...good, list: list.replace('0.2.1', '0.2.2') }); no({ ...good, list: list + ' ' }); no({ ...good, list: { version: '0.2.1' } }); no({ list }); no(good, stranger.keys); no(good, KEYS); no({ list, proof: await stranger.vouch(list) });
+  // Each of these is asked for by itself, and not only refused because something else about it happens to be odd.
+  for (const [without, why] of [['log', /expected 1 tlog/], ['certificate log', /expected 1 SCTs/], ['time', /expected 1 timestamps/]] as const) { const text = await own.offer(list, { without }); assert.throws(() => readRelease(text, own.keys), why); }
   const statement = Buffer.from(good.proof.dsseEnvelope.payload, 'base64').toString(), other = statement.replace(sha256(list), sha256('x')); assert.notEqual(statement, other);
   no({ list: 'x', proof: { ...good.proof, dsseEnvelope: { ...good.proof.dsseEnvelope, payload: Buffer.from(other).toString('base64') } } });
   for (const bad of ['{"version":"0.2.1-beta","files":{}}', '{"version":"../../x","files":{}}', '{"version":"0.2.1"}', `{"version":"0.2.1","files":{"a":{"size":-1,"sha256":"${'0'.repeat(64)}"}}}`, '{"version":"0.2.1","files":{"a":{"size":1,"sha256":"x"}}}']) no({ list: bad, proof: await own.vouch(bad) });
@@ -97,6 +104,7 @@ test('a file that isn’t what the list says is thrown away, and not fetched for
   assert.equal((await look(u)).state, 'failed'); assert.equal(x.downloads(), 2);
   assert.equal((await look(u)).state, 'manual', 'after that it is left to the person'); const again = x.make(); await again.start(true); assert.equal((await look(again)).state, 'manual'); assert.equal(x.downloads(), 2);
   await x.release('0.2.1', data); assert.equal((await look(again)).state, 'manual', 'same list, same answer'); assert.equal((await look(again, true)).state, 'ready', 'unless somebody asks for it');
+  const huge = setup(t), h = huge.make(), at = await huge.release('0.2.1', data); let sent = 0; huge.pages.set(at, () => ({ status: 200, body: (async function* () { for (; sent < 5000; sent++) yield data.subarray(0, 1000); })() })); await h.start(true); assert.equal((await look(h)).state, 'failed'); assert.ok(sent <= 60, 'nor taken in for longer than it should be');
   const longer = setup(t), v = longer.make(); await longer.release('0.2.1', data, undefined, Buffer.concat([data, data])); await v.start(true); assert.equal((await look(v)).state, 'failed', 'more than was announced isn’t kept either');
 });
 
