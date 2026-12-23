@@ -1,8 +1,11 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Address, Attendee } from '../../shared/types.ts';
 import { call } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { useStore } from '../lib/store.ts';
+import { openMenu } from '../lib/ui.tsx';
+import { misleads, readable, same } from '../compose/addresses.ts';
+import { checkName, choices, GAL, isSure, useColleagues, Who, type Found } from '../people/lookup.tsx';
 import * as L from './layout.ts';
 import { fmt, lengthText, longDay, time } from './store.ts';
 
@@ -144,22 +147,36 @@ export const isEmail = (s: string) => /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.t
 const RESPONSES: Record<Attendee['response'], string> = { none: 'No reply yet', accepted: 'Accepted', tentative: 'Tentative', declined: 'Declined', organizer: 'Organizer' };
 export const responseText = (r: Attendee['response']) => RESPONSES[r];
 
-/** People to invite, as removable tokens with suggestions from contacts and past mail. */
+/** People to invite, as removable tokens with suggestions from contacts, past mail and the organisation's directory. */
 export function AttendeeField({ value, onChange, id, describedBy }: { value: Attendee[]; onChange: (a: Attendee[]) => void; id: string; describedBy?: string }) {
-  const [text, setText] = useState(''), [found, setFound] = useState<Address[]>([]), [at, setAt] = useState(0);
-  const input = useRef<HTMLInputElement>(null), list = useRef<HTMLDivElement>(null), box = useRef<HTMLDivElement>(null);
+  const [text, setText] = useState(''), [near, setNear] = useState<Address[]>([]), [closed, setClosed] = useState(false), [active, setActive] = useState(0);
+  /** Typed names that several people have, and those still being looked up. */
+  const [unsure, setUnsure] = useState<Record<string, Found[] | 'looking'>>({});
+  const input = useRef<HTMLInputElement>(null), list = useRef<HTMLDivElement>(null), box = useRef<HTMLDivElement>(null), latest = useRef(value); latest.current = value;
   const listId = useId();
+  // Whoever comes from the directory follows below the others, and is only chosen when somebody goes there, so Enter does what it did.
+  const far = useColleagues(closed ? '' : text, [...near, ...value], 6), found: Found[] = closed ? [] : [...near, ...far], at = active < found.length ? active : -1;
+  const setFound = (n: Address[]) => { setNear(n); setActive(n.length ? 0 : -1); };
+  const change = (next: Attendee[]) => { latest.current = next; onChange(next); };
   const add = (people: Address[]) => {
-    const next = [...value];
-    for (const p of people) if (p.address && !next.some(a => a.address.toLowerCase() === p.address.toLowerCase())) next.push({ ...p, response: 'none' });
-    onChange(next); setText(''); setFound([]);
+    const next = [...latest.current], isNew = (p: Address) => p.address && !next.some(a => a.address.toLowerCase() === p.address.toLowerCase());
+    for (const p of people) if (isNew(p)) next.push({ name: readable(p.name), address: p.address, response: 'none' });
+    change(next); setText(''); setFound([]);
   };
-  const addTyped = (typed = text) => add(typed.split(/[;,\n]+/).map(s => s.trim()).filter(Boolean).map(s => { const m = /^(.*?)\s*<([^>]+)>$/.exec(s); return m ? { name: m[1]!.replace(/^"|"$/g, ''), address: m[2]! } : { name: '', address: s }; }));
+  const know = (typed: string, who?: Found[] | 'looking') => setUnsure(({ [typed]: _, ...rest }) => who?.length ? { ...rest, [typed]: who } : rest);
+  /** Puts who was meant in place of a typed name, if that is still there. */
+  const settle = (typed: string, who: Found) => { const all = latest.current, i = all.findIndex(a => a.address === typed); if (i >= 0) change(all.flatMap((a, n) => n !== i ? [a] : all.some(b => same(b, who)) ? [] : [{ name: readable(who.name), address: who.address, response: 'none' as const }])); };
+  const check = (typed: string) => { know(typed, 'looking'); void checkName(typed).then(who => { if (isSure(who)) settle(typed, who[0]!); know(typed, isSure(who) ? undefined : who); }, () => know(typed)); };
+  const addTyped = (typed = text) => {
+    const people = typed.split(/[;,\n]+/).map(s => s.trim()).filter(Boolean).map(s => { const m = /^(.*?)\s*<([^>]+)>$/.exec(s); return m ? { name: m[1]!.replace(/^"|"$/g, ''), address: m[2]! } : { name: '', address: s }; });
+    add(people); for (const p of people) if (!p.address.includes('@')) check(p.address);
+  };
+  useEffect(() => { setClosed(false); }, [text]);
   useEffect(() => {
     const q = text.trim();
     if (!q) { setFound([]); return; }
     let live = true;
-    const t = setTimeout(() => { void call('contacts.suggest', q).then(r => { if (live) { setFound(r.filter(p => !value.some(a => a.address.toLowerCase() === p.address.toLowerCase())).slice(0, 6)); setAt(0); } }).catch(() => { /* typing an address still works without suggestions */ }); }, 80);
+    const t = setTimeout(() => { void call('contacts.suggest', q).then(r => { if (live) setFound(r.filter(p => !value.some(a => a.address.toLowerCase() === p.address.toLowerCase())).slice(0, 6)); }).catch(() => { /* typing an address still works without suggestions */ }); }, 80);
     return () => { live = false; clearTimeout(t); };
   }, [text, value]);
   const open = found.length > 0;
@@ -167,24 +184,31 @@ export function AttendeeField({ value, onChange, id, describedBy }: { value: Att
     if (!open) return;
     const el = list.current!, a = box.current!.getBoundingClientRect();
     if (!el.matches(':popover-open')) el.showPopover();
-    Object.assign(el.style, { left: `${a.left}px`, width: `${Math.min(a.width, 420)}px`, top: `${a.bottom + el.offsetHeight + 8 > innerHeight ? a.top - el.offsetHeight - 2 : a.bottom + 2}px` });
-  }, [open, found, value]);
+    Object.assign(el.style, { left: `${a.left}px`, width: `${Math.min(a.width, 460)}px`, maxHeight: `${Math.max(120, Math.min(360, Math.max(innerHeight - a.bottom, a.top) - 12))}px` });
+    el.style.top = `${a.bottom + el.offsetHeight + 8 > innerHeight ? a.top - el.offsetHeight - 2 : a.bottom + 2}px`;
+  }, [open, found.length, near, value]);
+  const go = (n: number) => { setActive(n); list.current?.querySelectorAll('[role=option]')[n]?.scrollIntoView({ block: 'nearest' }); };
   return <div className="tokens" ref={box} onClick={e => { if (e.target === e.currentTarget) input.current?.focus(); }}>
-    {value.map((a, i) => <span key={a.address} className={'token' + (isEmail(a.address) ? '' : ' bad')} title={a.name ? `${a.name} <${a.address}>` : a.address}>
-      <span className="token-text">{a.name || a.address}</span>
-      <button type="button" className="token-x" aria-label={`Remove ${a.name || a.address}`} onClick={() => { onChange(value.filter((_, n) => n !== i)); input.current?.focus(); }}><Icon name="dismiss" size={12} /></button>
-    </span>)}
-    <input ref={input} id={id} role="combobox" aria-expanded={open} aria-controls={listId} aria-autocomplete="list" aria-activedescendant={open ? `${listId}-${at}` : undefined} aria-describedby={describedBy} autoComplete="off" spellCheck={false}
+    {value.map((a, i) => {
+      const ok = isEmail(a.address), who = ok ? undefined : unsure[a.address], many = Array.isArray(who) ? who : null, label = readable(a.name) || a.address;
+      return <span key={a.address} className={'token' + (ok || who === 'looking' ? '' : many ? ' many' : ' bad')} title={many ? `Several people match “${a.address}”. Click to choose who you mean.` : a.name ? `${readable(a.name)} <${a.address}>` : a.address}>
+        {many ? <button type="button" className="token-text" aria-haspopup="menu" aria-label={`${a.address}, ${many.length} people match. Choose who you mean.`} onClick={e => openMenu(e.currentTarget, choices(many, p => { settle(a.address, p); know(a.address); input.current?.focus(); }))}>{label}</button>
+          : <span className="token-text">{label}{misleads(a) && ` <${readable(a.address)}>`}</span>}
+        <button type="button" className="token-x" aria-label={`Remove ${label}`} onClick={() => { change(value.filter((_, n) => n !== i)); input.current?.focus(); }}><Icon name="dismiss" size={12} /></button>
+      </span>;
+    })}
+    <input ref={input} id={id} role="combobox" aria-expanded={open} aria-controls={listId} aria-autocomplete="list" aria-activedescendant={open && at >= 0 ? `${listId}-${at}` : undefined} aria-describedby={describedBy} autoComplete="off" spellCheck={false}
       placeholder={value.length ? '' : 'Name or email address'} value={text} onChange={e => { const v = e.target.value; if (/[;,]\s*$/.test(v)) addTyped(v); else setText(v); }}
       onBlur={() => { if (text.trim()) addTyped(); setFound([]); }}
       onKeyDown={e => {
-        if (open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); setAt((at + (e.key === 'ArrowDown' ? 1 : found.length - 1)) % found.length); }
-        else if ((e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) && (open || text.trim())) { e.preventDefault(); if (open && !isEmail(text.trim())) add([found[at]!]); else addTyped(); }
-        else if (e.key === 'Escape' && open) { e.preventDefault(); e.stopPropagation(); setFound([]); }
-        else if (e.key === 'Backspace' && !text && value.length) onChange(value.slice(0, -1));
+        if (open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); go(e.key === 'ArrowDown' ? (at + 1) % found.length : (at < 1 ? found.length : at) - 1); }
+        else if ((e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) && (at >= 0 || text.trim())) { e.preventDefault(); if (at >= 0 && !isEmail(text.trim())) add([found[at]!]); else addTyped(); }
+        else if (e.key === 'Escape' && open) { e.preventDefault(); e.stopPropagation(); setFound([]); setClosed(true); }
+        else if (e.key === 'Backspace' && !text && value.length) change(value.slice(0, -1));
       }} />
     {open && <div ref={list} id={listId} role="listbox" aria-label="Suggestions" popover="manual" className="popup options" onPointerDown={e => e.preventDefault()}>
-      {found.map((p, i) => <div key={p.address} id={`${listId}-${i}`} role="option" aria-selected={i === at} className="option" onClick={() => add([p])}><span>{p.name || p.address}</span>{p.name && <span className="option-note">{p.address}</span>}</div>)}
+      {found.map((p, i) => <Fragment key={p.address}>{i === near.length && <div role="presentation" className="option-from">{GAL}</div>}
+        <div id={`${listId}-${i}`} role="option" aria-selected={i === at} className={`option${p.about === undefined ? '' : ' far'}`} onClick={() => add([p])}><span><bdi>{readable(p.name) || p.address}</bdi></span>{p.about !== undefined ? <small><Who a={p} /></small> : p.name && <span className="option-note">{p.address}</span>}</div></Fragment>)}
     </div>}
   </div>;
 }

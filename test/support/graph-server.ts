@@ -71,7 +71,12 @@ export class GraphServer {
   // Ways a mailbox can differ or misbehave.
   access = 'access-0'; refresh = `refresh-${randomUUID()}`; revoked = false; noPermanentDelete = false; noExtended = false; noAnswered = false; namedContacts = false; sameTransaction: 'return' | 'refuse' = 'return';
   /** Repeat items between pages and slip in empty pages, as the documentation warns can happen. */
-  untidy = false; latency = 0; zone = 'AUS Eastern Standard Time'; me = 'me@contoso.com';
+  untidy = false; latency = 0;
+  /** Everyone in the organisation. A sign-in without its permission is refused, here and when it asks for it. */
+  users: User[] = []; denied: string[] = [];
+  /** What somebody who may only read basic profiles gets for a title or a phone number. */
+  beyondBasic: 'given' | 'empty' | 'refused' = 'given';
+  zone = 'AUS Eastern Standard Time'; me = 'me@contoso.com';
   private seq = 0; private n = 0; private active = 0; private quiet = [0, 0];
   private tokens = new Map<string, Token>();
   private uploads = new Map<string, { msg: string; file: Omit<File, 'data'>; size: number; got: Buffer[]; at: number }>();
@@ -176,6 +181,7 @@ export class GraphServer {
   private token(form: URLSearchParams): Reply {
     this.refreshes++;
     if (this.revoked || form.get('refresh_token') !== this.refresh) return { status: 400, body: { error: 'invalid_grant', error_description: 'AADSTS700082: The refresh token has expired due to inactivity.' } };
+    if (this.denied.some(p => form.get('scope')?.split(' ').includes(p))) return { status: 400, body: { error: 'invalid_grant', error_description: 'AADSTS65001: The user or administrator has not consented to use the application.' } };
     this.refresh = `refresh-${++this.n}`;
     return { status: 200, body: { access_token: this.access, refresh_token: this.refresh, expires_in: 3600, token_type: 'Bearer' } };
   }
@@ -208,6 +214,7 @@ export class GraphServer {
   // ---- addresses ------------------------------------------------------------------------------------------
   private async route(method: string, full: string, headers: Record<string, string>, body: any): Promise<Reply> {
     const [path, query] = [full.split('?')[0]!, new URLSearchParams(full.split('?').slice(1).join('?'))], s = path.split('/').slice(1).map(decodeURIComponent);
+    if (path === '/users') return this.directory(method, query, headers);
     if (s.shift() !== 'me') return no(400, 'BadRequest', `Resource not found for the segment '${path}'.`);
     for (const k of query.keys()) if (k.startsWith('$') && !['$select', '$top', '$expand', '$filter', '$orderby', '$skiptoken', '$deltatoken', '$skip'].includes(k)) no(400, 'BadRequest', `Unknown option ${k}`);
     switch (s[0]) {
@@ -473,6 +480,28 @@ export class GraphServer {
     return { status: 200, body: this.eventJson(id, headers)! };
   }
 
+  // ---- the directory -----------------------------------------------------------------------------------------
+  private directory(method: string, q: URLSearchParams, headers: Record<string, string>): Reply {
+    if (method !== 'GET' || this.denied.includes('User.ReadBasic.All')) no(403, 'Authorization_RequestDenied', 'Insufficient privileges to complete the operation.');
+    for (const k of q.keys()) if (!['$select', '$top', '$filter', '$orderby', '$search', '$count'].includes(k)) no(400, 'Request_UnsupportedQuery', `Unrecognized query argument specified: '${k}'.`);
+    const search = q.get('$search'), filter = q.get('$filter'), order = q.get('$orderby'), top = Number(q.get('$top') ?? 100), eventual = headers.consistencylevel === 'eventual', wide = eventual && q.get('$count') === 'true';
+    if (search !== null && !eventual) no(400, 'Request_UnsupportedQuery', "Request with $search query parameter only works through MSGraph with a special request header: 'ConsistencyLevel: eventual'");
+    if (search !== null && !wide) no(400, 'Request_UnsupportedQuery', '$count=true is required with $search.');
+    if (filter && order && !wide) no(400, 'Request_UnsupportedQuery', 'Sorting not supported for current query.');
+    if (order && !/^(displayName|userPrincipalName)( desc)?$/.test(order)) no(400, 'Request_UnsupportedQuery', 'Sorting not supported for current query.');
+    if (!(top >= 1 && top <= 999)) no(400, 'Request_BadRequest', 'Invalid page size specified. Must be between 1 and 999 inclusive.');
+    const pick = q.get('$select')?.split(',') ?? ['id', 'displayName', 'mail', 'userPrincipalName', 'jobTitle', 'officeLocation', 'businessPhones', 'mobilePhone', 'givenName', 'surname'];
+    for (const k of pick) if (!(k in NOBODY)) no(400, 'Request_BadRequest', `Could not find a property named '${k}' on type 'microsoft.graph.user'.`);
+    const basic = ['id', 'displayName', 'givenName', 'surname', 'mail', 'userPrincipalName', 'photo', 'securityIdentifier'], beyond = pick.filter(k => !basic.includes(k));
+    if (beyond.length && this.beyondBasic === 'refused') no(403, 'Authorization_RequestDenied', 'Insufficient privileges to complete the operation.');
+    let match = (_: User): boolean => true;
+    if (search !== null) match = searchOf(search);
+    if (filter) { const m = /^mail eq '((?:[^']|'')*)' or userPrincipalName eq '((?:[^']|'')*)'$/.exec(filter) ?? no(400, 'Request_UnsupportedQuery', 'Unsupported or invalid query filter clause specified.'), is = (a: string | null, b: string) => a !== null && loosely(a) === loosely(b.replace(/''/g, "'")); match = u => is(u.mail, m[1]!) || is(u.userPrincipalName, m[2]!); }
+    const found = this.users.map(u => ({ ...NOBODY, id: `id-${u.userPrincipalName}`, ...u })).filter(match); if (order) found.sort((a, b) => a.displayName.localeCompare(b.displayName));
+    const value = found.slice(0, top).map(u => Object.fromEntries(pick.map(k => [k, beyond.includes(k) && this.beyondBasic === 'empty' ? k === 'businessPhones' ? [] : null : u[k as keyof User]])));
+    return { status: 200, body: { '@odata.context': `${this.url}/$metadata#users`, ...(wide ? { '@odata.count': found.length } : {}), value, ...(found.length > top ? { '@odata.nextLink': `${this.url}/users?$skiptoken=more` } : {}) } };
+  }
+
   // ---- contacts and To Do ------------------------------------------------------------------------------------
   private marked(q: URLSearchParams, items: Item[]) { const f = q.get('$filter'); if (!f) return items; const m = /^singleValueExtendedProperties\/Any\(ep: ep\/id eq '(.+)' and ep\/value eq '(.+)'\)$/.exec(f) ?? no(400, 'ErrorInvalidUrlQueryFilter', f); return items.filter(i => i.singleValueExtendedProperties?.some((p: any) => p.id === m[1] && p.value === m[2])); }
   private itemJson(x: Item, q: URLSearchParams, only: Set<string> | null = null): Json { const pick = q.get('$select')?.split(','), { singleValueExtendedProperties: _, ...rest } = x; return Object.fromEntries(Object.entries(rest).filter(([k]) => k === 'id' || ((!pick || pick.includes(k)) && (!only || only.has(k))))); }
@@ -512,6 +541,33 @@ export class GraphServer {
   }
 }
 function mime(text: string): Buffer { if (!/^[A-Za-z0-9+/=\r\n]+$/.test(text)) no(400, 'ErrorMimeContentInvalidBase64String', 'Invalid base64 string for MIME content.'); return Buffer.from(text, 'base64'); }
+
+// ---- searching the directory ----------------------------------------------------------------------------------------
+export interface User { displayName: string; userPrincipalName: string; mail: string | null; id?: string; givenName?: string | null; surname?: string | null; jobTitle?: string | null; department?: string | null; officeLocation?: string | null; companyName?: string | null; businessPhones?: string[]; mobilePhone?: string | null }
+const NOBODY: Required<User> = { displayName: '', userPrincipalName: '', mail: null, id: '', givenName: null, surname: null, jobTitle: null, department: null, officeLocation: null, companyName: null, businessPhones: [], mobilePhone: null };
+/** It takes letters with and without accents for the same. */
+const loosely = (s: string) => s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+/** "Extracts words using spaces, numbers, different casing, and symbols", and also combines those with only symbols between them. */
+const tokens = (s: string) => s.split(/\s+/).flatMap(w => { const parts = w.replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2').match(/[\p{L}\p{M}]+|\p{N}+/gu) ?? []; return [...parts, ...(/[^\p{L}\p{M}\p{N}]/u.test(w) ? [w.replace(/[^\p{L}\p{M}\p{N}]/gu, '')] : [])]; }).filter(Boolean).map(loosely);
+/** "clause" AND ("clause" OR "clause"), each "property:text" with quotes and backslashes escaped. Anything else is refused. */
+function searchOf(text: string): (u: User) => boolean {
+  if (text.includes('&')) no(400, 'BadRequest', "Unrecognized query argument specified: ''."); // a known issue of theirs
+  const bad = () => no(400, 'Request_BadRequest', `Syntax error in $search: ${text}`), parts: string[] = [];
+  for (let at = 0; at < text.length;) { const m = /^(?:"(?:[^"\\]|\\["\\])*"|AND(?=[\s(])|OR(?=[\s(])|[()]|\s+)/.exec(text.slice(at)) ?? bad(); if (m[0].trim()) parts.push(m[0]); at += m[0].length; }
+  let i = 0;
+  const either = (): (u: User) => boolean => { let a = both(); while (parts[i] === 'OR') { i++; const x = a, b = both(); a = u => x(u) || b(u); } return a; };
+  const both = (): (u: User) => boolean => { let a = one(); while (parts[i] === 'AND') { i++; const x = a, b = one(); a = u => x(u) && b(u); } return a; };
+  const one = (): (u: User) => boolean => {
+    const p = parts[i++]; if (p === '(') { const a = either(); if (parts[i++] !== ')') bad(); return a; }
+    const m = /^"(\w+):([^]+)"$/.exec(p ?? '') ?? bad(), field = m[1] as keyof User, want = m[2]!.replace(/\\(.)/g, '$1');
+    if (!['displayName', 'givenName', 'surname', 'mail', 'userPrincipalName'].includes(field)) no(400, 'Request_UnsupportedQuery', `Property '${field}' isn't searchable.`);
+    if (field !== 'displayName') return u => typeof u[field] === 'string' && loosely(u[field] as string).startsWith(loosely(want));
+    const words = tokens(want); if (!words.length) bad();
+    return u => { const have = tokens(u.displayName); return words.every(w => have.some(h => h.startsWith(w))); };
+  };
+  const all = either(); if (i !== parts.length) bad();
+  return all;
+}
 
 // ---- a Outlookout account connected to it -----------------------------------------------------------------------
 export class Connected {

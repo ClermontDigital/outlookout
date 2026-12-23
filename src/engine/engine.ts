@@ -1,7 +1,9 @@
 import type { EngineApi, Handlers } from '../shared/api.ts';
 import type { HealthStatus, OutlookoutEvent, MessageDetail, MessageQuery } from '../shared/types.ts';
+import { domainOf } from '../shared/people.ts';
 import { canOpen } from '../shared/unsafe.ts';
 import { Composer } from './compose.ts';
+import { Directory } from './directory.ts';
 import { Jobs } from './importers/index.ts';
 import { runVerify } from './importers/worker-client.ts';
 import { Invites, type Invitation } from './invites.ts';
@@ -90,6 +92,7 @@ export function createEngine(o: EngineOptions) {
     return g;
   };
   const microsoft = () => ({ ...oauth('microsoft'), scopes: GRAPH_SCOPES_BEFORE });
+  const directory = new Directory({ accounts: () => store.accounts(), can: id => Promise.resolve(api['accounts.can'](id, 'directory')), graph });
   const jobs = new Jobs(store, job => o.emit({ type: 'job', job }));
 
   // ---- background upkeep ----------------------------------------------------------------------------
@@ -263,9 +266,10 @@ export function createEngine(o: EngineOptions) {
         if (r.email.toLowerCase() !== a.email.toLowerCase()) throw new Error(`You signed in as ${r.email}, but this account is ${a.email}.`);
         store.updateAccount(id, { secret: await o.encrypt(JSON.stringify(r.secret)) });
       }
-      manager.signedIn(id);
+      manager.signedIn(id); directory.forget(id);
     },
     'accounts.can': async (id, what) => {
+      if (what === 'directory' && directory.isInvented(id)) return 'yes';
       const a = store.account(id); if (a.kind !== 'graph' || (what !== 'replies' && isPersonal(a.email)) || (what !== 'directory' && a.config.sharedFrom)) return 'no'; // Microsoft lets nobody but an administrator set another mailbox's replies
       return await widen(manager.secrets(id), microsoft(), PERMISSIONS[what]) ? 'yes' : 'ask';
     },
@@ -274,13 +278,13 @@ export function createEngine(o: EngineOptions) {
       const r = await signIn({ ...oauth('microsoft'), scopes: asked, loginHint: a.email, openUrl: o.openUrl, signal: signingIn() });
       if (r.email.toLowerCase() !== a.email.toLowerCase()) throw new Error(`You signed in as ${r.email}, but this account is ${a.email}.`);
       store.updateAccount(a.id, { secret: await o.encrypt(JSON.stringify(r.secret)) });
-      manager.signedIn(a.id);
+      manager.signedIn(a.id); directory.forget(a.id);
       if (!covers(r.secret, microsoft(), PERMISSIONS[what])) throw new Error('Microsoft didn\'t give Outlookout that permission. Your organisation may not allow it. Ask your IT admin.');
     },
     'accounts.addShared': () => { throw new Error('Not here yet.'); },
     'accounts.cancelSignIn': () => browser.abort(new Error('Signing in was cancelled.')),
     'accounts.update': (id, p) => store.updateAccount(id, { name: p.name?.trim() || undefined, position: p.position }),
-    'accounts.remove': async id => { if (store.account(id).kind === 'local') throw new Error('Mail stored on this computer can\'t be removed as an account.'); await manager.remove(id); await store.removeAccount(id); void forget().catch(fatal); },
+    'accounts.remove': async id => { if (store.account(id).kind === 'local') throw new Error('Mail stored on this computer can\'t be removed as an account.'); directory.forget(id); await manager.remove(id); await store.removeAccount(id); void forget().catch(fatal); },
 
     'folders.list': () => store.folders().map(({ id, accountId, parentId, name, role, total, unread, favorite, position }) => ({ id, accountId, parentId, name, role, total, unread, favorite, position, ...(role === 'trash' && store.flatTrash(accountId) ? { flat: true } : {}) })),
     'folders.create': (a, p, n) => store.createFolder(a, p, n), 'folders.rename': (id, n) => store.renameFolder(id, n), 'folders.move': (id, p) => store.moveFolder(id, p), 'folders.delete': id => store.deleteFolder(id),
@@ -325,8 +329,8 @@ export function createEngine(o: EngineOptions) {
     'body.print': async ids => { await arrived(ids); const docs: string[] = []; for (const id of ids) docs.push(await api['body.html'](id, { print: true })); return together(docs); },
     'body.part': async (id, cid) => { const f = composer.file(id, cid); if (f) return f; const p = await parsed(id, p => p.parts.find(x => x.cid === cid)); return p ? { mime: p.mime, data: p.data } : null; },
 
-    'contacts.list': s => pim.contacts(s), 'contacts.save': c => pim.saveContact(c), 'contacts.delete': id => pim.deleteContact(id), 'contacts.suggest': p => pim.suggest(p), 
-    'directory.search': () => { throw new Error('Not here yet.'); }, 'directory.person': () => { throw new Error('Not here yet.'); },
+    'contacts.list': s => pim.contacts(s), 'contacts.save': c => pim.saveContact(c), 'contacts.delete': id => pim.deleteContact(id), 'contacts.suggest': p => pim.suggest(p),
+    'directory.search': (text, id) => directory.search(text, id), 'directory.person': address => directory.person(address),
     'replies.get': () => { throw new Error('Not here yet.'); }, 'replies.set': () => { throw new Error('Not here yet.'); }, 'replies.on': () => [],
     'groups.list': () => pim.groups(), 'groups.save': g => pim.saveGroup(g), 'groups.delete': id => pim.deleteGroup(id),
     'events.range': (a, b) => pim.events(a, b), 'events.get': id => pim.getEvent(id), 'events.series': (id, following) => pim.eventSeries(id, following), 'events.search': text => pim.searchEvents(text),
@@ -369,6 +373,7 @@ export function createEngine(o: EngineOptions) {
     /** Ready to answer when this returns. Anything a restored index is missing is put back while people carry on, and the servers come after that. */
     async start() {
       if (o.demo && !store.kv('demo')) { if (!store.vault.restored) await (await import('./demo.ts')).seedDemo(store); store.setKv('demo', '1'); }
+      if (o.demo) { const { COLLEAGUES, PEOPLE } = await import('./demo-content.ts'); directory.invent(domainOf(PEOPLE.me.address), COLLEAGUES); }
       if (store.vault.restored) mending = mend(); else begin();
     },
     async call(method: string, args: unknown[]): Promise<unknown> {

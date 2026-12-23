@@ -212,8 +212,14 @@ function Compose({ draft, source }: { draft: Draft; source: MessageDetail | null
   /** Whether the message can go as it is. Asks about what looks forgotten. */
   const ready = async (): Promise<boolean> => {
     await arrived();
-    await Promise.all(Object.values(fields).map(r => r.current?.commit()));
-    const v = now.current, people = [...v.to, ...v.cc, ...v.bcc], bad = people.filter(p => !isValid(p.address));
+    const names = Promise.all(Object.values(fields).map(r => r.current?.commit(true))), CHECKING = 'Checking names…', slow = setTimeout(() => setStatus(CHECKING), 250);
+    await names; clearTimeout(slow); setStatus(s => s === CHECKING ? '' : s);
+    const v = now.current, people = [...v.to, ...v.cc, ...v.bcc], unsure = people.filter(p => p.choices), bad = people.filter(p => !isValid(p.address) && !p.choices);
+    if (unsure.length && !bad.length) {
+      setNotice(`Several people match ${unsure.slice(0, 3).map(b => `“${display(b)}”`).join(', ')}. Click the name to choose who you mean, then send again.`);
+      document.querySelector<HTMLElement>('.cw-token.many')?.focus();
+      return false;
+    }
     if (bad.length) {
       setNotice(`${bad.slice(0, 3).map(b => `“${display(b)}”`).join(', ')}${bad.length > 3 ? ` and ${bad.length - 3} more` : ''} ${bad.length > 1 ? 'aren’t complete email addresses' : 'isn’t a complete email address'}. Fix or remove ${bad.length > 1 ? 'them' : 'it'}, then send again.`);
       return false;

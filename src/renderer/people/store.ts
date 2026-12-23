@@ -1,23 +1,29 @@
-import type { Address, Contact, ContactGroup, ContactInput } from '../../shared/types.ts';
+import type { Address, Contact, ContactGroup, ContactInput, DirectoryPerson } from '../../shared/types.ts';
 import { call } from '../lib/api.ts';
 import { attempt, get as app, toast } from '../lib/store.ts';
 import { createRows, createStore } from '../lib/rows.ts';
 import { newEvent } from '../calendar/store.ts';
+import { asContact } from './lookup.tsx';
 
-/** A row in the list. Groups are among the people; what a group has instead of an account is GROUPS. */
-export type Person = Contact & { members?: Address[] };
+/** A row in the list. Groups are among the people; what a group has instead of an account is GROUPS. entry: someone from the directory, who isn't in the contacts. */
+export type Person = Contact & { members?: Address[]; entry?: DirectoryPerson };
 export type Group = Person & { members: Address[] };
 export const GROUPS = 'groups';
 /** Its number is below zero, to keep it apart from the contacts. */
 export const asPerson = (g: ContactGroup): Group => ({ id: -g.id, accountId: GROUPS, name: g.name, company: '', title: '', emails: g.members.map(m => m.address), phones: [], address: '', notes: '', members: g.members });
+const numbers = new Map<string, number>();
+/** Numbers far below those of groups, the same one for the same person. */
+export const asEntry = (p: DirectoryPerson): Person => { const key = p.address.toLowerCase(); if (!numbers.has(key)) numbers.set(key, -(2 ** 40) - numbers.size); return { ...asContact(p), notes: '', id: numbers.get(key)!, entry: p }; };
 interface PeopleState {
   /** An account id, GROUPS, or null for everyone. */
   account: string | null;
   search: string; selected: number | null;
   /** The form being filled in, in place of the card. */
   editing: ContactInput & { members?: Address[] } | null;
+  /** Those in the directory who fit the search. */
+  entries: Person[];
 }
-export const people = createStore<PeopleState>({ account: null, search: '', selected: null, editing: null });
+export const people = createStore<PeopleState>({ account: null, search: '', selected: null, editing: null, entries: [] });
 export const contacts = createRows<Person>(async () => { const [people, groups] = await Promise.all([call('contacts.list'), call('groups.list')]); return [...people, ...groups.map(asPerson)]; },
   (from, to) => { if (people.get().selected === from) people.set({ selected: to }); });
 
@@ -54,10 +60,19 @@ export async function newContact() {
 }
 export async function newGroup(members: Address[] = []) { if (await leaveForm()) people.set({ editing: { accountId: GROUPS, name: '', company: '', title: '', emails: [], phones: [], address: '', notes: '', members } }); }
 export async function editContact(asked: Person) {
+  if (asked.entry) return;
   const before = people.get().editing, c = await contacts.known(asked); if (!c || people.get().editing !== before) return;
   people.set({ selected: c.id, editing: { ...c, emails: c.emails.length ? c.emails : [''], phones: c.phones.length ? c.phones : [{ label: 'Mobile', number: '' }] } });
 }
+/** Someone from the directory becomes a contact, whose card then takes the place of the other. */
+export async function keepContact(c: Person) {
+  if (!c.entry) return;
+  const saved = await attempt(call('contacts.save', asContact(c.entry))); if (!saved) return;
+  contacts.put(saved); if (people.get().selected === c.id) people.set({ selected: saved.id });
+  toast(`${nameOf(saved)} is in your contacts now.`);
+}
 export async function removeContact(c: Person) {
+  if (c.entry) return;
   let gone = c.id;
   if (!await contacts.remove(c.id, id => { gone = id; return c.members ? call('groups.delete', -id) : call('contacts.delete', id); })) return;
   // A form that was opened meanwhile, for someone else, stays.
