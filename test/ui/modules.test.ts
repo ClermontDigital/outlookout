@@ -8,7 +8,7 @@ import { launch } from './app.ts';
 let app: ElectronApplication, page: Page;
 const problems: string[] = [];
 const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.lookout.call(m as string, a as unknown[]), [method, args] as const) as Promise<T>;
-const until = async (what: string, fn: () => Promise<unknown>, ms = 5000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 40))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
+const until = async (what: string, fn: () => Promise<unknown>, ms = 20_000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 40))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
 const module = async (name: 'Calendar' | 'People' | 'Tasks') => { await page.getByRole('navigation', { name: 'Apps' }).getByRole('button', { name }).click(); await page.locator(`.mod.${name.toLowerCase()}`).waitFor(); };
 const view = (name: string) => page.locator('.cal-views').getByRole('radio', { name, exact: true }).click();
 const size = (width: number, height: number) => app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0]!.setContentSize(w!, h!), [width, height]);
@@ -18,6 +18,15 @@ const point = async (l: Locator, fx = .5, fy = .5) => { await l.scrollIntoViewIf
 async function drag(from: readonly [number, number], to: readonly [number, number]) { await page.mouse.move(...from); await page.mouse.down(); await page.mouse.move(...to, { steps: 6 }); await page.mouse.up(); }
 const found = async (subject: string) => (await call<CalendarEvent[]>('events.range', Date.now() - 400 * 864e5, Date.now() + 400 * 864e5)).find(e => e.subject === subject);
 const clock = (t: number) => { const d = new Date(t); return `${d.getDay()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`; };
+/** Press keys faster than the screen redraws, which is what ordinary typing is on a slow computer. None may get lost. */
+const quickly = (...keys: string[]) => page.evaluate(async keys => {
+  for (const k of keys) {
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: k.split('+').at(-1)!, altKey: k.includes('Alt+'), shiftKey: k.includes('Shift+'), bubbles: true, cancelable: true }));
+    for (let i = 0; i < 20; i++) await null;
+  }
+}, keys);
+/** Ten weeks on there is nothing in the sample calendar, so nothing gets in the way. */
+const tenWeeksOn = () => page.getByRole('button', { name: 'Forward one week' }).evaluate(async el => { for (let i = 0; i < 10; i++) { (el as HTMLElement).click(); await new Promise(r => setTimeout(r)); } });
 /** Make one engine call fail, or stop it failing. */
 const fail = (method: string | null) => app.evaluate((_e, m) => { (globalThis as { failing?: string | null }).failing = m; }, method);
 /** Answer the system's questions with yes or no, and tell what was asked since the last time. */
@@ -25,7 +34,7 @@ const answer = (yes: boolean) => app.evaluate((_e, yes) => { const g = globalThi
 
 before(async () => {
   ({ app, page } = await launch());
-  page.setDefaultTimeout(5000);
+  page.setDefaultTimeout(20_000);
   page.on('pageerror', e => problems.push(e.message));
   page.on('console', m => { if (m.type() === 'error') problems.push(m.text()); });
   // Stand between the window and the engine: some calls can be told to fail, and system questions answer yes.
@@ -49,8 +58,7 @@ beforeEach(async () => { await fail(null); });
 
 test('calendar: add by typing, move, resize and delete, all kept by the engine', async () => {
   await module('Calendar'); await view('Work Week');
-  // Ten weeks on there is nothing in the sample calendar, so nothing gets in the way.
-  for (let i = 0; i < 10; i++) await page.getByRole('button', { name: 'Forward one week' }).click();
+  await tenWeeksOn();
   await drag(await point(cell(0, 600)), await point(cell(0, 660)));
   await page.keyboard.type('Survey the bridge'); await page.keyboard.press('Enter');
   await until('the new event', () => found('Survey the bridge'));
@@ -60,7 +68,6 @@ test('calendar: add by typing, move, resize and delete, all kept by the engine',
   const [x, y] = await point(chip('Survey'), .5, .4), day = (await cell(0, 600).boundingBox())!.width;
   await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + day * 2, y + 48, { steps: 6 });
   // What is under the pointer has to be there, solid and still, for as long as the button is down.
-  await page.waitForTimeout(250);
   const [from, held] = [(await chip('Survey').boundingBox())!, (await page.locator('.chip.floating').boundingBox())!];
   assert.ok(Math.abs(held.x - from.x - day * 2) < 3 && Math.abs(held.y - from.y - 48) < 3, `the preview is ${held.x - from.x}, ${held.y - from.y} away`);
   assert.deepEqual(await page.locator('.chip.floating').evaluate(el => [Number(getComputedStyle(el).opacity) > .8, el.getAnimations().length]), [true, 0]);
@@ -73,6 +80,10 @@ test('calendar: add by typing, move, resize and delete, all kept by the engine',
   await page.keyboard.press('Alt+ArrowLeft'); await page.keyboard.press('Alt+ArrowUp'); await page.keyboard.press('Alt+Shift+ArrowUp');
   await until('the keyboard move', async () => { e = (await found('Survey the bridge'))!; return clock(e.start) === '2 10:45' && clock(e.end) === '2 13:00'; });
   assert.ok(await chip('Survey').evaluate(el => el === document.activeElement), 'the moved event keeps the focus');
+  await quickly('Alt+ArrowRight', 'Alt+ArrowDown', 'Alt+ArrowRight', 'Alt+Shift+ArrowDown');
+  await until('all four quick keys', async () => { e = (await found('Survey the bridge'))!; return clock(e.start) === '4 11:00' && clock(e.end) === '4 13:30'; });
+  await quickly('Alt+Shift+ArrowUp', 'Alt+ArrowLeft', 'Alt+ArrowUp', 'Alt+ArrowLeft');
+  await until('the way back', async () => { e = (await found('Survey the bridge'))!; return clock(e.start) === '2 10:45' && clock(e.end) === '2 13:00'; });
 
   await page.keyboard.press('Delete');
   await until('the delete', async () => !await found('Survey the bridge'));
@@ -81,7 +92,7 @@ test('calendar: add by typing, move, resize and delete, all kept by the engine',
 });
 
 test('calendar: a move the engine refuses goes back where it was and says why', async () => {
-  const c = chip('Survey'); await c.scrollIntoViewIfNeeded();
+  const c = chip('Survey'); await c.evaluate(el => el.scrollIntoView({ block: 'center' })); // dragging near an edge scrolls
   const was = (await c.boundingBox())!;
   await fail('events.save');
   await drag([was.x + 40, was.y + 20], [was.x + 40, was.y + 92]);
@@ -110,7 +121,7 @@ test('calendar: a meeting that Microsoft 365 would tell people about only moves 
   await app.evaluate(() => { (globalThis as { microsoft?: boolean }).microsoft = true; });
   const at = (await found('Survey the bridge'))!.start;
   await page.reload(); await page.locator('.ribbon').first().waitFor(); await module('Calendar'); await view('Work Week');
-  for (let i = 0; i < 10; i++) await page.getByRole('button', { name: 'Forward one week' }).click();
+  await tenWeeksOn();
   await answer(false);
   const by = async (y: number) => { const p = await point(chip('Survey'), .5, .4); await drag(p, [p[0], p[1] + y]); };
   await by(48);
@@ -118,13 +129,12 @@ test('calendar: a meeting that Microsoft 365 would tell people about only moves 
   assert.deepEqual(await answer(true), ['Change the time of “Survey the bridge”?']);
   assert.equal((await found('Survey the bridge'))!.start, at, 'no means it stays');
   await by(48); await until('the move', async () => (await found('Survey the bridge'))!.start === at + 36e5);
-  await chip('Survey').focus(); await page.keyboard.press('Alt+ArrowUp'); await page.waitForTimeout(100);
-  for (let i = 0; i < 3; i++) { await chip('Survey').focus(); await page.keyboard.press('Alt+ArrowUp'); await page.waitForTimeout(100); }
-  await until('the way back', async () => (await found('Survey the bridge'))!.start === at);
+  await chip('Survey').focus();
+  for (let i = 3; i >= 0; i--) { await page.keyboard.press('Alt+ArrowUp'); await until('a quarter hour back', async () => (await found('Survey the bridge'))!.start === at + i * 9e5); }
   assert.equal((await answer(true)).length, 5);
   await app.evaluate(() => { (globalThis as { microsoft?: boolean }).microsoft = false; });
   await page.reload(); await page.locator('.ribbon').first().waitFor(); await module('Calendar'); await view('Work Week');
-  for (let i = 0; i < 10; i++) await page.getByRole('button', { name: 'Forward one week' }).click();
+  await tenWeeksOn();
   await cell(0, 480).click();
 });
 
@@ -163,11 +173,15 @@ test('tasks: add, put off, complete, and follow a flagged message', async () => 
   const row = page.locator('.task', { hasText: 'Check the tripod' });
   await row.locator('.due').click(); await page.getByRole('menuitem', { name: 'Tomorrow' }).click();
   await until('the due date', async () => (await mine())?.due === new Date(new Date().getFullYear(), new Date().getMonth(), new Date().getDate() + 1).getTime());
-  await row.focus(); await page.keyboard.press('Space');
-  await until('done', async () => (await mine())?.done);
   // It is struck through at once, stays long enough to take back, and then the list closes up.
-  assert.equal(await row.evaluate(el => el.classList.contains('leaving') && getComputedStyle(el).opacity), '1');
+  await row.focus(); await quickly(' ');
+  assert.deepEqual(await row.evaluate(el => [el.classList.contains('leaving'), getComputedStyle(el).opacity]), [true, '1']);
+  await until('done', async () => (await mine())?.done);
   await row.waitFor({ state: 'detached' });
+
+  const at = () => page.locator('.task').evaluateAll(all => all.indexOf(document.activeElement as HTMLElement));
+  await page.locator('.task').first().focus(); await quickly('ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowUp');
+  assert.equal(await at(), 2, 'every arrow key counts');
 
   const flagged = (await call<Task[]>('tasks.list')).find(t => t.messageId !== null)!;
   await page.locator('.mod-nav', { hasText: 'Flagged email' }).click();

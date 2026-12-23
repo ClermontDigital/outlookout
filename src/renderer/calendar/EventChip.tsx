@@ -2,7 +2,7 @@ import { useRef, type CSSProperties, type PointerEvent as Pointer } from 'react'
 import type { CalendarEvent, Category } from '../../shared/types.ts';
 import { Icon } from '../lib/icons.tsx';
 import { get as app } from '../lib/store.ts';
-import { openMenu, type MenuItem } from '../lib/ui.tsx';
+import { focusAfter, openMenu, type MenuItem } from '../lib/ui.tsx';
 import * as L from './layout.ts';
 import { SHOW_AS, cal, change, describe, edit, goTo, remove, time } from './store.ts';
 
@@ -36,11 +36,10 @@ function nudge(e: CalendarEvent, key: string, resize: boolean): CalendarEvent | 
 }
 
 /** Moving an event to another day draws it somewhere new; keep the focus on it, and bring it into view if it left the screen. */
-function follow(e: CalendarEvent, again = true) {
-  requestAnimationFrame(() => {
-    const el = document.querySelector<HTMLElement>(`.cal-view [data-event="${e.id}"]:not(.floating)`);
-    if (el) el.focus(); else if (again) { goTo(e.start); follow(e, false); }
-  });
+function follow(e: CalendarEvent) {
+  const find = () => document.querySelector<HTMLElement>(`.cal-view [data-event="${e.id}"]:not(.floating)`);
+  focusAfter(() => {}, find);
+  if (!find()) focusAfter(() => goTo(e.start), find);
 }
 
 export function EventChip({ event, kind, color, style, before, after, short, slim, dimmed, ghost, onGrab }: ChipProps) {
@@ -114,10 +113,10 @@ export function track(start: Pointer, scroller: HTMLElement | null, on: { move: 
   frame = requestAnimationFrame(scroll);
 }
 
-/** Type a subject straight into the grid. Enter keeps it, Escape doesn't. */
-export function QuickAdd({ initial, onDone }: { initial: string; onDone: (subject: string | null) => void }) {
+/** Type a subject straight into the grid. Enter and clicking elsewhere keep it, Escape doesn't. After a key, the focus belongs back in the grid; after a click, it is where the click put it. */
+export function QuickAdd({ initial, onDone }: { initial: string; onDone: (subject: string | null, byKey: boolean) => void }) {
   const settled = useRef(false);
-  const finish = (v: string | null) => { if (!settled.current) { settled.current = true; onDone(v?.trim() || null); } };
+  const finish = (v: string | null, byKey: boolean) => { if (!settled.current) { settled.current = true; onDone(v?.trim() || null, byKey); } };
   return <input className="quick-add" autoFocus aria-label="Subject of the new event" placeholder="Subject" defaultValue={initial} onPointerDown={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}
-    onBlur={e => finish(e.target.value)} onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter') finish(e.currentTarget.value); else if (e.key === 'Escape') finish(null); }} />;
+    onBlur={e => finish(e.target.value, false)} onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter') finish(e.currentTarget.value, true); else if (e.key === 'Escape') finish(null, true); }} />;
 }

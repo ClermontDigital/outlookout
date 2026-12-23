@@ -6,7 +6,7 @@ import { mod, on, shortcut } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { useArrive } from '../lib/motion.ts';
 import { get as app, saveSettings, useStore } from '../lib/store.ts';
-import { Button, openMenu } from '../lib/ui.tsx';
+import { Button, focusAfter, openMenu } from '../lib/ui.tsx';
 import { Agenda } from './Agenda.tsx';
 import { categoryMenu } from './EventChip.tsx';
 import { EventDialog } from './EventDialog.tsx';
@@ -34,6 +34,8 @@ export default function CalendarModule() {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       const v = ({ Digit1: 'day', Digit2: 'workweek', Digit3: 'week', Digit4: 'month' } as Record<string, L.CalendarView>)[e.code];
+      // On many keyboards the right Alt key counts as Ctrl+Alt, and with a digit it types @ or #.
+      if (e.getModifierState('AltGraph') && (e.target as Element).matches('input, textarea')) return;
       if (v && e.altKey && mod(e) && !e.shiftKey && !document.querySelector('dialog[open]')) { e.preventDefault(); setView(v); }
     };
     addEventListener('keydown', key);
@@ -74,7 +76,7 @@ export default function CalendarModule() {
         <h1 className="cal-title"><button aria-haspopup="dialog" title="Go to a date" onClick={e => setPicking(e.currentTarget)}><span className="wide">{rangeTitle(view, days, day)}</span><span className="narrow">{rangeTitle(view, days, day, true)}</span><Icon name="chevron_down" size={16} /></button></h1>
         <div className="cal-views" role="radiogroup" aria-label="View" onKeyDown={e => {
           const by = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
-          if (by) { e.preventDefault(); setView(VIEWS[(VIEWS.indexOf(viewName) + by + VIEWS.length) % VIEWS.length]!.id); requestAnimationFrame(() => (e.target as Element).parentElement?.querySelector<HTMLElement>('[aria-checked=true]')?.focus()); }
+          if (by) { e.preventDefault(); const bar = e.currentTarget; focusAfter(() => setView(VIEWS[(VIEWS.indexOf(viewName) + by + VIEWS.length) % VIEWS.length]!.id), () => bar.querySelector<HTMLElement>('[aria-checked=true]')); }
         }}>{VIEWS.map(v => <button key={v.id} role="radio" aria-checked={v.id === view} tabIndex={v.id === view ? 0 : -1} onClick={() => setView(v.id)}>{v.label}</button>)}</div>
         <button className="btn cal-view-menu" aria-haspopup="menu" aria-label={`View: ${viewName.label}`} onClick={e => openMenu(e.currentTarget, VIEWS.map(v => ({ label: v.label, checked: v.id === view, run: () => setView(v.id) })))}>{viewName.label}<Icon name="chevron_down" size={12} /></button>
       </header>
@@ -98,7 +100,7 @@ export function useCalendarRibbon(): RibbonTab[] {
   const home: RibbonTab = { id: 'home', label: 'Home', groups: [
     { label: 'New', items: [
       { id: 'new-appointment', label: 'New Appointment', icon: 'calendar_add', size: 'large', tone: 'blue', tip: `New appointment (${shortcut('Ctrl+N')})`, run: () => newEvent() },
-      { id: 'new-meeting', label: 'New Meeting', icon: 'people_add', size: 'large', tone: 'blue', tip: 'New event with people invited', run: () => { newEvent(); requestAnimationFrame(() => requestAnimationFrame(() => document.querySelector<HTMLElement>('.event-dialog .tokens input')?.focus())); } },
+      { id: 'new-meeting', label: 'New Meeting', icon: 'people_add', size: 'large', tone: 'blue', tip: 'New event with people invited', run: () => focusAfter(newEvent, () => document.querySelector<HTMLElement>('.event-dialog .tokens input')) },
       { id: 'new-event', label: 'All Day Event', icon: 'calendar_day', tone: 'blue', run: () => { const start = L.startOfDay((cal.get().slot ?? defaultSlot()).start); newEvent({}, { start, end: L.addDays(start, 1), allDay: true }); } },
     ] },
     { label: 'Go To', items: [

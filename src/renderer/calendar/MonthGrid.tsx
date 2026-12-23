@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as Pointer } from 'react';
 import type { CalendarEvent } from '../../shared/types.ts';
-import { openMenu } from '../lib/ui.tsx';
+import { focusAfter, openMenu } from '../lib/ui.tsx';
 import { EventChip, QuickAdd, track } from './EventChip.tsx';
 import * as L from './layout.ts';
 import { Popup } from './pickers.tsx';
@@ -96,7 +96,7 @@ export function MonthGrid({ days, events, now, month }: { days: number[]; events
               {shown.filter(b => b.col === i).map(b => <EventChip key={`${b.event.id}:${b.event.start}`} event={b.event} kind="bar" color={color(b.event)} before={b.before} after={b.after} dimmed={ghost?.id === b.event.id} onGrab={grab} style={{ top: TOP + b.lane * BAR, width: `calc(${b.span * 100}% - 6px)` }} />)}
               {ghosts[w]?.col === i && <EventChip event={ghosts[w]!.event} kind="bar" color={color(ghosts[w]!.event)} before={ghosts[w]!.before} after={ghosts[w]!.after} ghost style={{ top: TOP, width: `calc(${ghosts[w]!.span * 100}% - 6px)` }} />}
               {rest[i]! > 0 && <button className="more" style={{ top: TOP + (lines - 1) * BAR }} aria-label={`+${rest[i]} more on ${longDay(d)}`} onPointerDown={e => e.stopPropagation()} onClick={e => setMore({ day: d, anchor: e.currentTarget })}>+{rest[i]} more</button>}
-              {typing !== null && slot && L.sameDay(slot.start, d) && <QuickAdd initial={typing} onDone={subject => { setTyping(null); if (subject) quickAdd(subject, slot.allDay ? slot : wholeDay(d)); requestAnimationFrame(() => box.current?.querySelector<HTMLElement>('[data-cell][tabindex="0"]')?.focus()); }} />}
+              {typing !== null && slot && L.sameDay(slot.start, d) && <QuickAdd initial={typing} onDone={(subject, byKey) => { const done = () => { setTyping(null); if (subject) quickAdd(subject, slot.allDay ? slot : wholeDay(d)); }; if (byKey) focusAfter(done, () => box.current?.querySelector<HTMLElement>('[data-cell][tabindex="0"]')); else done(); }} />}
             </div>;
           })}
         </div>)}

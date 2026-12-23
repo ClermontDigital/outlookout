@@ -7,7 +7,7 @@ import { on, shortcut } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { useGlide } from '../lib/motion.ts';
 import { get as app, saveSettings, useStore } from '../lib/store.ts';
-import { Button, openMenu } from '../lib/ui.tsx';
+import { Button, focusAfter, openMenu } from '../lib/ui.tsx';
 import * as L from '../calendar/layout.ts';
 import { MonthNavigator, Popup } from '../calendar/pickers.tsx';
 import { useNow } from '../calendar/store.ts';
@@ -56,7 +56,7 @@ export default function TasksModule() {
   useGlide(rows.length > 300 ? [] : groups.flatMap(g => [...(view === 'done' ? [] : [{ id: `tasks-${g.id}`, y: (y += HEAD) - HEAD }]), ...open(g).map(t => ({ id: `task-${t.id}`, y: (y += row) - row }))]), `${view} ${row}`);
 
   const grid = useRef<HTMLDivElement>(null);
-  const focusRow = (id?: number) => { if (id === undefined) return; todo.set({ selected: id }); requestAnimationFrame(() => grid.current?.querySelector<HTMLElement>(`[data-task="${id}"]`)?.focus()); };
+  const focusRow = (id?: number) => { if (id !== undefined) focusAfter(() => todo.set({ selected: id }), () => grid.current?.querySelector<HTMLElement>(`[data-task="${id}"]`)); };
   const key = (e: React.KeyboardEvent, t: Task) => {
     const onRow = e.target === e.currentTarget, i = rows.indexOf(t);
     if (e.key === 'ArrowDown') focusRow(rows[Math.min(rows.length - 1, i + 1)]?.id);
@@ -68,7 +68,7 @@ export default function TasksModule() {
     else if (e.key === 'Home') focusRow(rows[0]?.id);
     else if (e.key === 'End') focusRow(rows.at(-1)?.id);
     else if (e.key === ' ') void complete(t);
-    else if (e.key === 'Enter') { if (t.messageId !== null) openMessage(t); else { todo.set({ selected: t.id }); requestAnimationFrame(() => document.querySelector<HTMLElement>('.detail-name')?.focus()); } }
+    else if (e.key === 'Enter') { if (t.messageId !== null) openMessage(t); else focusAfter(() => todo.set({ selected: t.id }), () => document.querySelector<HTMLElement>('.detail-name')); }
     else if (e.key === 'Delete' || e.key === 'Backspace') { focusRow(rows[i + 1]?.id ?? rows[i - 1]?.id); void remove(t); }
     else if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) { const r = e.currentTarget.getBoundingClientRect(); openMenu({ x: r.left + 40, y: r.bottom }, taskMenu(t, e.currentTarget)); }
     else return;
@@ -123,7 +123,7 @@ export function useTasksRibbon(): RibbonTab[] {
   const own = task && task.messageId === null ? task : undefined;
   const views = VIEWS.map(v => ({ id: `view-${v.id}`, label: v.label, icon: v.icon, active: v.id === view, run: () => setView(v.id) }));
   return [{ id: 'home', label: 'Home', groups: [
-    { label: 'New', items: [{ id: 'new-task', label: 'New Task', icon: 'task_list_add', size: 'large', tone: 'blue', tip: `New task (${shortcut('Ctrl+N')})`, run: () => { if (todo.get().view === 'done' || todo.get().view === 'flagged') setView('all'); requestAnimationFrame(() => document.querySelector<HTMLElement>('.quick-task input')?.focus()); } }] },
+    { label: 'New', items: [{ id: 'new-task', label: 'New Task', icon: 'task_list_add', size: 'large', tone: 'blue', tip: `New task (${shortcut('Ctrl+N')})`, run: () => focusAfter(() => { if (todo.get().view === 'done' || todo.get().view === 'flagged') setView('all'); }, () => document.querySelector<HTMLElement>('.quick-task input')) }] },
     { label: 'Manage Task', items: [
       { id: 'complete', label: task?.done ? 'Not Complete' : 'Mark Complete', icon: 'checkmark_circle', size: 'large', tone: 'green', disabled: !task, run: () => { if (task) void complete(task); } },
       { id: 'delete', label: task && !own ? 'Remove Flag' : 'Delete', icon: task && !own ? 'flag_off' : 'delete', size: 'large', disabled: !task, run: () => { if (task) void remove(task); } },

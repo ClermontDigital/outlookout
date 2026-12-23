@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import { Icon } from './icons.tsx';
 import { useLeave } from './motion.ts';
 
@@ -80,6 +80,9 @@ export function Dialog({ title, onClose, children, footer, width = 520, classNam
     {footer && <footer className="dialog-foot">{footer}</footer>}
   </dialog>;
 }
+
+/** Draw a change now and move the focus along with it. Waiting for the next frame loses every key pressed before it, which on a slow computer is several. */
+export function focusAfter(change: () => void, find: () => HTMLElement | null | undefined) { flushSync(change); find()?.focus(); }
 
 export function Button({ primary, danger, icon, children, ...rest }: { primary?: boolean; danger?: boolean; icon?: string; children?: ReactNode } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
   return <button type="button" {...rest} className={`btn${primary ? ' primary' : ''}${danger ? ' danger' : ''} ${rest.className ?? ''}`}>{icon && <Icon name={icon} size={16} />}{children}</button>;

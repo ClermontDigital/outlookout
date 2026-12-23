@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as Pointer } from 'react';
 import type { CalendarEvent } from '../../shared/types.ts';
 import { useStore } from '../lib/store.ts';
-import { openMenu } from '../lib/ui.tsx';
+import { focusAfter, openMenu } from '../lib/ui.tsx';
 import { EventChip, QuickAdd, track } from './EventChip.tsx';
 import { MorePopup } from './MonthGrid.tsx';
 import * as L from './layout.ts';
@@ -106,8 +106,8 @@ export function TimeGrid({ days, events, now }: { days: number[]; events: Calend
       default: if (e.key.length === 1 && e.key !== ' ') { e.preventDefault(); e.stopPropagation(); startTyping(e.key); }
     }
   };
-  const refocus = () => scroller.current?.querySelector<HTMLElement>('[data-cell][tabindex="0"]')?.focus();
-  const quick = typing !== null && slot && <QuickAdd initial={typing} onDone={subject => { setTyping(null); if (subject) quickAdd(subject, slot); requestAnimationFrame(refocus); }} />;
+  const firstStop = () => scroller.current?.querySelector<HTMLElement>('[data-cell][tabindex="0"]');
+  const quick = typing !== null && slot && <QuickAdd initial={typing} onDone={(subject, byKey) => { const done = () => { setTyping(null); if (subject) quickAdd(subject, slot); }; if (byKey) focusAfter(done, firstStop); else done(); }} />;
   const menu = (e: React.MouseEvent, at: L.Span) => {
     e.preventDefault();
     const span = slot && at.start >= slot.start && at.start < slot.end && at.allDay === slot.allDay ? slot : at;
