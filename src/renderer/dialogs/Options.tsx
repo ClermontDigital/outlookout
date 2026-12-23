@@ -9,6 +9,7 @@ import { Button, Check, Field } from '../lib/ui.tsx';
 import { Dialog } from './Frame.tsx';
 import { AccountList } from './Accounts.tsx';
 import { Appearance, Segments } from './Appearance.tsx';
+import { Updates } from '../mail/Updates.tsx';
 import { useInfo } from './Help.tsx';
 import { Signatures } from './Signatures.tsx';
 
@@ -22,6 +23,7 @@ function General() {
     <div className="bar"><Button onClick={() => void attempt(call('host.setDefaultMailApp')).then(r => setDone(r ?? false))}>Make {APP_NAME} the default</Button>{done !== null && <span role="status">{done ? 'Done. Your computer may ask you to confirm.' : `Choose ${APP_NAME} in your computer’s default apps settings.`}</span>}</div>
     <h3>Reading</h3>
     {num('Text size in messages', s.zoom, [80, 90, 100, 110, 125, 150, 175, 200].map(z => [z, `${z}%`]), zoom => void saveSettings({ zoom }))}
+    <Updates />
     <h3>More</h3>
     <div className="bar"><Button icon="keyboard" onClick={() => openDialog('shortcuts')}>Keyboard shortcuts</Button><Button icon="heart_pulse" onClick={() => openDialog('health')}>Mailbox health</Button><Button icon="info" onClick={() => openDialog('about')}>About {APP_NAME}</Button></div></>;
 }

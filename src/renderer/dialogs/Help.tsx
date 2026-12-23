@@ -5,6 +5,7 @@ import { call, isMac } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { attempt, openDialog } from '../lib/store.ts';
 import { Button } from '../lib/ui.tsx';
+import { Updates } from '../mail/Updates.tsx';
 import { Dialog } from './Frame.tsx';
 
 const KEYS: [string, [string, string][]][] = [
@@ -31,8 +32,9 @@ export function AboutText() {
     <div className="about-head"><div className="welcome-mark" aria-hidden="true"><Icon name="mail" filled size={32} /></div><div><h3>{APP_NAME}</h3><p className="muted selectable">Version {info?.version ?? '…'}{info?.demo ? ' (sample mail)' : ''}</p></div></div>
     <p>A fast email program for Windows and Mac that keeps your mail safe on your own computer.</p>
     <p>{APP_NAME} is free, open-source software under the MIT licence. It isn’t made by or connected with Microsoft.</p>
+    <Updates heading="h4" />
     <h4>Made with</h4>
-    <p className="muted">Electron, React, DOMPurify, ImapFlow, Nodemailer, MailParser and PST Extractor (MIT, MPL-2.0 or Apache-2.0). Icons: Fluent System Icons by Microsoft (MIT). Poppins typeface by the Poppins Project Authors (SIL Open Font License 1.1).</p>
+    <p className="muted">Electron, React, DOMPurify, ImapFlow, Nodemailer, MailParser, PST Extractor and Sigstore (MIT, MPL-2.0 or Apache-2.0). Icons: Fluent System Icons by Microsoft (MIT). Poppins typeface by the Poppins Project Authors (SIL Open Font License 1.1).</p>
     <p className="muted">The full licence texts come with the program.</p>
   </div>;
 }
