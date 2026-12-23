@@ -18,7 +18,8 @@ interface TasksState {
 }
 export const todo = createStore<TasksState>({ view: 'all', selected: null, leaving: [], picking: null });
 // Flagged messages aren't stored as tasks, so they are listed under their message's number, below zero to keep them apart.
-export const tasks = createRows<Task>(async () => (await call('tasks.list')).map(t => t.messageId === null ? t : { ...t, id: -t.messageId }));
+export const tasks = createRows<Task>(async () => (await call('tasks.list')).map(t => t.messageId === null ? t : { ...t, id: -t.messageId }),
+  (from, to) => { const { selected, leaving } = todo.get(); todo.set({ selected: selected === from ? to : selected, leaving: leaving.map(id => id === from ? to : id) }); });
 
 export const VIEWS: { id: TaskView; label: string; icon: string }[] = [
   { id: 'today', label: 'Today', icon: 'weather_sunny' }, { id: 'flagged', label: 'Flagged email', icon: 'flag' },
@@ -27,8 +28,8 @@ export const VIEWS: { id: TaskView; label: string; icon: string }[] = [
 export const setView = (view: TaskView) => todo.set({ view, selected: null, leaving: [] });
 export const inView = (t: Task, view: TaskView, now: number) => view === 'done' ? t.done : !t.done && (view === 'all' || (view === 'flagged' ? t.messageId !== null : t.due !== null && L.daysBetween(now, t.due) <= 0));
 
-const update = (t: Task, next: Task) => { const { messageId: _, ...input } = next; return tasks.save(next, () => call('tasks.save', input)); };
-export const change = (t: Task, patch: Partial<Task>) => t.messageId === null ? update(t, { ...t, ...patch }) : undefined;
+const update = (next: Task) => tasks.save(next, ({ messageId: _, ...input }) => call('tasks.save', input));
+export const change = (t: Task, patch: Partial<Task>) => t.messageId === null ? update({ ...t, ...patch }) : undefined;
 
 export function add(subject: string) {
   const account = app().accounts[0], { view } = todo.get();
@@ -41,10 +42,11 @@ export function add(subject: string) {
 export const follow = (t: Task, when: Partial<FollowUp> = {}) => { const next = { ...t, done: false, due: when.flagDue === undefined ? t.due : when.flagDue }; return tasks.save(next, async () => { await call('messages.setFlag', [t.messageId!], 1, when); return next; }); };
 export const followMenu = (t: Task): MenuItem[] => followItems((flag, when) => void (flag === 1 ? follow(t, when) : flag ? complete(t, true) : remove(t)), () => call('messages.get', t.messageId!), true);
 export async function complete(t: Task, done = !t.done) {
-  if (done) { todo.set({ leaving: [...todo.get().leaving, t.id] }); setTimeout(() => todo.set({ leaving: todo.get().leaving.filter(id => id !== t.id) }), 2500); }
-  else todo.set({ leaving: todo.get().leaving.filter(id => id !== t.id) });
+  const others = () => todo.get().leaving.filter(id => tasks.keyOf(id) !== tasks.keyOf(t.id));
+  if (done) { todo.set({ leaving: [...todo.get().leaving, t.id] }); setTimeout(() => todo.set({ leaving: others() }), 2500); }
+  else todo.set({ leaving: others() });
   const next = { ...t, done };
-  await (t.messageId === null ? update(t, next) : tasks.save(next, async () => { await call('messages.setFlag', [t.messageId!], done ? 2 : 1); return next; }));
+  await (t.messageId === null ? update(next) : tasks.save(next, async () => { await call('messages.setFlag', [t.messageId!], done ? 2 : 1); return next; }));
 }
 export async function remove(t: Task) {
   const { messageId, id: _, ...input } = t;
@@ -55,8 +57,9 @@ export async function remove(t: Task) {
     offerUndo('Flag removed. The message is still in your mailbox.', flag); return;
   }
   const undo = () => void tasks.save({ ...t, id: 0 }, () => call('tasks.save', input));
-  if (!await tasks.remove(t.id, () => call('tasks.delete', t.id))) return;
-  if (todo.get().selected === t.id) todo.set({ selected: null });
+  let gone = t.id;
+  if (!await tasks.remove(t.id, id => call('tasks.delete', gone = id))) return;
+  if (todo.get().selected === gone) todo.set({ selected: null });
   toast(`Deleted ${t.subject || 'the task'}`, { action: { label: 'Undo', run: undo } });
 }
 export const openMessage = (t: Task) => { if (t.messageId !== null) void attempt(call('host.openMessage', t.messageId)); };

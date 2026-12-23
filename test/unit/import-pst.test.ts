@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { Worker } from 'node:worker_threads';
 import { simpleParser } from 'mailparser';
 import { Jobs } from '../../src/engine/importers/index.ts';
 import { checksum, PstFile, signature } from '../../src/engine/importers/pst-file.ts';
@@ -202,4 +203,13 @@ test('the worker waits for a slow reader, and a crash or a hang costs one item',
   const got: number[] = [], lost: number[] = []; for await (const i of streamPst(file, never, { worker: bad, stall: 1500 })) if (i.type === 'message') got.push(i.at); else if (i.type === 'bad') lost.push(i.at);
   assert.deepEqual(lost, [40, 200]); assert.deepEqual(got, all.map(i => i.at).filter(a => a !== 40 && a !== 200));
   const stop = new AbortController(); let k = 0; await assert.rejects(async () => { for await (const _ of streamPst(file, stop.signal)) if (++k === 60) stop.abort(); }, { name: 'AbortError' });
+});
+
+test('an import that is stopped lets its worker end by itself, wherever it is', async t => {
+  const b = writePst(many()), file = save(b), cut = save(b.subarray(0, u64(b, 224) - 5 * 512)), forced = t.mock.method(Worker.prototype, 'terminate'); // only a damaged file has to be searched
+  for (const [what, wait] of [['scan', 0], ['plan', 0], ['message', 0], ['message', 60]] as const) { // with a wait, the worker is waiting too
+    const stop = new AbortController(); await assert.rejects(async () => { for await (const i of streamPst(what === 'scan' ? cut : file, stop.signal)) if (i.type === what) { await new Promise(r => setTimeout(r, wait)); stop.abort(); } }, { name: 'AbortError' }, what);
+  }
+  await assert.rejects(async () => { for await (const i of streamPst(file, new AbortController().signal)) if (i.type === 'message') throw new Error('the disk is full'); }, /disk is full/);
+  assert.equal(forced.mock.callCount(), 0);
 });

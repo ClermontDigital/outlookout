@@ -23,17 +23,18 @@ export function runVerify(file: string): Promise<string[] | null> {
   });
 }
 
-const AT = 0, BEAT = 1, USED = 2, WAITING = 3; // as in worker.ts, which can't be loaded here without starting it
+const AT = 0, BEAT = 1, USED = 2, WAITING = 3, STOP = 4; // as in worker.ts, which can't be loaded here without starting it
 export type StreamItem = { type: 'scan'; done: number; total: number } | ({ type: 'plan' } & PstPlan) | PstItem;
 
 /** Everything in an Outlook data file, read in a worker no faster than it is used. If the worker dies or gets stuck on an item, that item is given up and the rest still comes. */
 export async function* streamPst(file: string, signal: AbortSignal, opts: { stall?: number; worker?: string } = {}): AsyncGenerator<StreamItem> {
   const skip: number[] = [], stall = opts.stall ?? 600_000; let next = 0, planned = false;
   for (;;) {
-    const shared = new Int32Array(new SharedArrayBuffer(16)), queue: PstMessage[] = []; let wake = () => {}, gone = false, beat = -1, quiet = Date.now();
+    const shared = new Int32Array(new SharedArrayBuffer(20)), queue: PstMessage[] = []; let wake = () => {}, gone = false, beat = -1, quiet = Date.now();
     shared[AT] = -1;
     const w = new Worker(opts.worker ?? workerFile(), { workerData: { kind: 'pst', path: file, from: next, skip, shared } satisfies Work, resourceLimits: { maxOldGenerationSizeMb: 1024 } });
-    w.on('message', (m: PstMessage) => { queue.push(m); wake(); }); w.on('error', () => { gone = true; wake(); }); w.on('exit', () => { gone = true; wake(); });
+    w.on('message', (m: PstMessage) => { queue.push(m); wake(); }); w.on('error', () => { gone = true; wake(); });
+    const over = new Promise<void>(done => w.on('exit', () => { gone = true; wake(); done(); }));
     const watch = setInterval(() => { const b = Atomics.load(shared, BEAT); if (b !== beat || Atomics.load(shared, WAITING)) { beat = b; quiet = Date.now(); } else if (Date.now() - quiet > stall) void w.terminate(); }, Math.min(1000, stall / 4)), aborted = () => wake();
     signal.addEventListener('abort', aborted);
     try {
@@ -46,7 +47,13 @@ export async function* streamPst(file: string, signal: AbortSignal, opts: { stal
         if (m.type === 'items') { for (const i of m.items) { yield i; next = i.at + 1; } Atomics.add(shared, USED, 1); Atomics.notify(shared, USED); }
         else if (m.type === 'scan' || !planned) { yield m; planned ||= m.type === 'plan'; }
       }
-    } finally { clearInterval(watch); signal.removeEventListener('abort', aborted); await w.terminate(); }
+    } finally {
+      clearInterval(watch); signal.removeEventListener('abort', aborted);
+      // It stops by itself before its next item. Node 24 brings down this whole process when a worker is ended from outside
+      // just as it starts to compress something, so that is only for one that no longer answers.
+      Atomics.store(shared, STOP, 1); Atomics.add(shared, USED, 1); Atomics.notify(shared, USED);
+      const force = setTimeout(() => void w.terminate(), 10_000); await over; clearTimeout(force);
+    }
     const at = Atomics.load(shared, AT);
     if (!planned || at < next || skip.includes(at) || skip.length >= 100) throw new Error('The reader stopped working on this file, and starting it again did not help.');
     skip.push(at);

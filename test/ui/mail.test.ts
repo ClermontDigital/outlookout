@@ -4,7 +4,7 @@ import { after, before, beforeEach, test } from 'node:test';
 import type { ElectronApplication, Page } from 'playwright-core';
 import { SKINS, THEMES } from '../../src/shared/themes.ts';
 import type { Folder, MessageRow } from '../../src/shared/types.ts';
-import { launch } from './app.ts';
+import { launch, slowly } from './app.ts';
 
 let app: ElectronApplication, page: Page, data: string;
 const problems: string[] = [], MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
@@ -22,22 +22,27 @@ const set = (patch: object) => call('settings.set', patch);
 const size = (w: number, h: number) => app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0]!.setContentSize(w!, h!), [w, h]);
 /** Do something that opens a window, wait for it to show `ready`, look at it, then close it. */
 async function opens(act: () => Promise<unknown>, ready: string, look: (w: Page) => Promise<unknown> = async () => {}) {
-  const [w] = await Promise.all([app.waitForEvent('window', { timeout: 30_000 }), act()]);
+  const [w] = await Promise.all([app.waitForEvent('window', { timeout: 60_000 }), act()]);
   await w.locator(ready).first().waitFor(); await look(w);
   if (!w.isClosed()) await app.evaluate(({ BrowserWindow }, url) => BrowserWindow.getAllWindows().find(b => b.webContents.getURL() === url)?.close(), w.url());
   await until('the window to close', async () => w.isClosed());
 }
 
 before(async () => {
-  ({ app, page, data } = await launch()); page.setDefaultTimeout(30_000);
+  ({ app, page, data } = await launch()); page.setDefaultTimeout(60_000);
   page.on('pageerror', e => problems.push(e.message)); // Pictures from the web being blocked is the app doing its job, but the browser logs it as an error.
   page.on('console', m => { if (m.type() === 'error' && !/^Loading the image '.*Content Security Policy/.test(m.text())) problems.push(m.text()); });
-  await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 30_000 });
+  await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 60_000 });
   await set({ markReadSeconds: 1 }); await size(1440, 900);
 });
 after(async () => { await app?.close(); if (data) rmSync(data, { recursive: true, force: true }); });
 /** Every test starts in All Inboxes with nothing filtered. */
-beforeEach(async () => { await line('All Inboxes').click(); await page.getByRole('button', { name: 'All', exact: true }).click(); await until('the inbox', async () => await row(0).count() && !(await page.locator('.menu:not(.ghost)').count())); });
+beforeEach(async () => {
+  await line('All Inboxes').click(); await page.getByRole('button', { name: 'All', exact: true }).click();
+  const ids = (await inbox()).map(m => `m-${m.id}`);
+  // The rows of the folder before may still be there for a moment.
+  await until('the inbox', async () => await row(0).count() && ids.includes(await row(0).getAttribute('id') ?? '') && !(await page.locator('.menu:not(.ghost)').count()));
+});
 
 test('a message is marked read only after someone has had it open long enough', async () => {
   const first = await idAt(0); assert.equal((await message(first))!.isRead, false, 'the sample inbox starts with unread mail');
@@ -59,6 +64,73 @@ test('deleting moves to the next message and Undo brings it back', async () => {
   await page.locator('.toast', { hasText: 'Deleted Items' }).getByRole('button', { name: 'Undo' }).click();
   await until('the message to return', () => page.locator(`#m-${id}`).count());
   assert.equal((await message(id))!.folderId, was);
+});
+
+test('on a slow computer, a message clicked while its list is still being read is the one that is deleted', async () => {
+  await slowly(app, 60); await pause(700);
+  /** Click something, and then messages within the same moment, before the first answer is in. */
+  const both = (first: ReturnType<typeof line>, ...ids: number[]) => first.evaluate((el, ids) => {
+    (el as HTMLElement).click();
+    return new Promise<void>(r => setTimeout(() => { ids.forEach((id, i) => { for (const type of ['pointerdown', 'pointerup', 'click']) document.getElementById(`m-${id}`)!.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, shiftKey: i > 0 })); }); r(); }, 40));
+  }, ids);
+  const chosen = async () => { await pause(900); return page.locator('.mw-row.mw-sel').evaluateAll(e => e.map(x => Number(x.id.slice(2)))); };
+  try {
+    const all = page.getByRole('button', { name: 'All', exact: true }), here = Number((await line('Inbox').getAttribute('data-key'))!.replace(/\D+/, '')), [a, b, c] = (await inbox()).slice(1, 4).map(m => m.id) as [number, number, number];
+    await both(all, a, c); assert.deepEqual(await chosen(), [a, b, c], 'the same list once more');
+    const [d, e] = (await inbox()).slice(1).filter(m => m.folderId === here).map(m => m.id) as [number, number];
+    await both(line('Inbox'), e); assert.deepEqual(await chosen(), [e], 'another folder it is in as well');
+    await line('All Inboxes').click(); await pause(900); await page.locator(`#m-${d}`).click(); await both(line('Inbox'), d); assert.deepEqual(await chosen(), [d], 'it was selected already');
+    await page.keyboard.press('Delete'); await until('the message to go', async () => !(await page.locator(`#m-${d}`).count()));
+    await call('messages.undo'); await until('the message to return', () => page.locator(`#m-${d}`).count());
+  } finally { await slowly(app); }
+});
+
+test('while the next folder is on its way, Delete does not reach what can no longer be seen', async () => {
+  const id = await idAt(2), bin = (await folder('Deleted Items')).id; await row(2).click(); await page.keyboard.press('Delete'); await until('the message to go', async () => (await message(id))!.folderId === (bin) || !(await page.locator(`#m-${id}`).count()));
+  const at = (await message(id))!.folderId; await page.locator(`.mw-line[data-key="f:${at}"]`).click(); await page.locator(`#m-${id}`).click(); await pause(300);
+  await app.evaluate(({ dialog }) => { const g = globalThis as { asked?: string[]; realBox?: unknown }; g.asked = []; g.realBox = dialog.showMessageBox; Object.assign(dialog, { showMessageBox: async (...a: unknown[]) => { g.asked!.push((a.at(-1) as { message: string }).message); return { response: 1, checkboxChecked: false }; } }); });
+  await slowly(app, 400);
+  try {
+    await line('All Inboxes').click(); await page.locator('.mw-skeleton').first().waitFor(); await page.keyboard.press('Delete'); await page.keyboard.press(`${MOD}+d`);
+    assert.equal(await page.locator('.mw-skeleton').count() > 0, true, 'still on its way');
+  } finally { await slowly(app); }
+  await until('the inbox', async () => (await row(0).count()) && !(await page.locator('.mw-skeleton').count())); await pause(500);
+  assert.equal((await message(id))?.folderId, at, 'still in Deleted Items'); assert.deepEqual(await app.evaluate(({ dialog }) => { const g = globalThis as { asked?: string[]; realBox?: unknown }; Object.assign(dialog, { showMessageBox: g.realBox }); return g.asked; }), []);
+  await call('messages.undo'); await until('the message to return', () => page.locator(`#m-${id}`).count());
+});
+
+test('a selection that was still being worked out does not come back over another folder', async () => {
+  await row(1).click(); await slowly(app, 250);
+  try {
+    await page.keyboard.press(`${MOD}+a`); await line('Sent Items').click(); await page.locator('.mw-skeleton').first().waitFor();
+    for (let i = 0; i < 8; i++) { assert.equal(await page.locator('.mw-many').count(), 0, 'nothing is selected behind an empty list'); await pause(40); }
+  } finally { await slowly(app); }
+  await until('Sent Items', async () => (await picked()).join() === '0'); assert.equal(await page.locator('.mw-many').count(), 0);
+});
+
+test('the reading pane keeps the focus while another folder opens', async () => {
+  await row(1).click(); await page.locator('article.mw-reading').focus(); await slowly(app, 250);
+  try { await line('Sent Items').evaluate(el => (el as HTMLElement).click()); await page.locator('.mw-skeleton').first().waitFor(); await until('the message', () => page.locator('article.mw-reading').count()); await pause(300); }
+  finally { await slowly(app); }
+  assert.equal(await page.evaluate(() => document.activeElement?.matches('article.mw-reading')), true);
+});
+
+test('Shift goes on counting from the right message when mail comes in at that moment', async () => {
+  const top = await idAt(0); await row(0).click(); await page.keyboard.press('Delete'); await until('it to go', async () => !(await page.locator(`#m-${top}`).count())); await pause(400);
+  await row(1).click(); await row(3).click({ modifiers: ['Shift'] }); const id = await idAt(3), last = await idAt(5); await slowly(app, 200);
+  try {
+    await page.evaluate(() => { void window.outlookout.call('messages.undo' as never, [] as never); }); await pause(900); await page.locator(`#m-${id}`).click();
+    await until('the message to be back', () => page.locator(`#m-${top}`).count());
+  } finally { await slowly(app); }
+  await page.locator(`#m-${last}`).click({ modifiers: ['Shift'] }); assert.deepEqual(await picked(), [4, 5, 6]);
+});
+
+test('a list arrives however much is changing at the time', async () => {
+  await slowly(app, 250); await line('Sent Items').click(); await page.locator('.mw-skeleton').first().waitFor();
+  const stop = await app.evaluateHandle(({ BrowserWindow }) => { const t = setInterval(() => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('event', { type: 'messages', folderIds: Array.from({ length: 60 }, (_, i) => i) }); }, 110); return () => clearInterval(t); });
+  try { await until('Sent Items', async () => (await row(0).count()) && !(await page.locator('.mw-skeleton').count()), 4000); }
+  finally { await stop.evaluate(f => f()); await slowly(app); }
+  await pause(600);
 });
 
 test('messages are picked the way every list does it', async () => {

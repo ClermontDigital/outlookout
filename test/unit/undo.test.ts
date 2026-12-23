@@ -22,6 +22,18 @@ test('each action can be undone on its own, in any order', t => {
   assert.deepEqual([s.undo(), s.undoable()], [null, null]);
 });
 
+test('nothing goes for good unless someone was asked about it', t => {
+  const { s, add, at } = open(t), { ids, box, id } = add('me@example.com'), [a, b, c, d] = ids as [number, number, number, number];
+  s.remove([a]); assert.equal(at(a), 'trash');
+  // As when Delete is pressed twice before the list has caught up, or another device was quicker.
+  assert.equal(s.remove([a]), null); assert.equal(at(a), 'trash', 'a second time changes nothing'); s.remove([a, b]); assert.deepEqual([a, b].map(at), ['trash', 'trash']);
+  s.remove([a, c], 'needed'); assert.equal(s.message(a), null, 'asked about, and it can go nowhere else'); assert.equal(at(c), 'trash', 'this one still had somewhere to go');
+  s.remove([d], true); assert.equal(s.message(d), null);
+  const e = ids[4]!; s.db.run("INSERT INTO outbox(message_id,account_id,state,send_after,envelope) VALUES(?,?,'queued',0,'{}')", e, id);
+  assert.throws(() => s.remove([e]), /still waiting to be sent/); assert.ok(s.message(e)); s.remove([e], 'needed'); assert.equal(s.message(e), null);
+  assert.deepEqual(s.foldersOf(ids).sort(), [box('inbox'), box('trash')].sort()); assert.deepEqual(s.foldersOf([a]), []);
+});
+
 test('undoing an earlier move leaves nothing behind that would move the message again', t => {
   const { s, add, at } = open(t), [a, b] = add('me@example.com').ids as [number, number];
   const first = s.archive([a])!; s.remove([a, b]); s.setFlag([a], 1);

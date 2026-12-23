@@ -28,11 +28,11 @@ async function show(subject: string, html: string) {
 const systemKey = (key: string, ...modifiers: 'shift'[]) => app.evaluate(({ BrowserWindow }, [keyCode, modifiers]) => { const c = BrowserWindow.getAllWindows()[0]!.webContents; for (const type of ['keyDown', 'keyUp'] as const) c.sendInputEvent({ type, keyCode, modifiers }); }, [key, modifiers] as const);
 
 before(async () => {
-  ({ app, page } = await launch()); page.setDefaultTimeout(30_000);
+  ({ app, page } = await launch()); page.setDefaultTimeout(60_000);
   page.on('pageerror', e => problems.push(e.message));
   // Looking inside a message with evaluate() leaves listeners of the test's own behind, and the sandbox refuses to run them.
   page.on('console', m => { if (m.type() === 'error' && !/^Loading the image '.*Content Security Policy|^Blocked script execution in 'outlookout:\/\/mail\//.test(m.text())) problems.push(m.text()); });
-  await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 30_000 });
+  await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 60_000 });
 });
 after(async () => { await app?.close(); });
 

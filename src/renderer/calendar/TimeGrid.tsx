@@ -5,7 +5,7 @@ import { focusAfter, openMenu } from '../lib/ui.tsx';
 import { EventChip, QuickAdd, track } from './EventChip.tsx';
 import { MorePopup } from './MonthGrid.tsx';
 import * as L from './layout.ts';
-import { cal, change, fmt, goTo, longDay, newEvent, quickAdd, setView, time, useEventColor } from './store.ts';
+import { cal, change, fmt, goTo, keyOf, longDay, newEvent, quickAdd, setView, time, useEventColor } from './store.ts';
 
 const HOUR_PX = 48, BAR = 24, HEAD = 48, LANES = 4;
 /** How tall a block is, and how many lines of its title fit. */
@@ -135,7 +135,7 @@ export function TimeGrid({ days, events, now }: { days: number[]; events: Calend
           <span role="rowheader" className="tg-label"><span className="sr">All day</span></span>
           {days.map((d, i) => <div key={i} role="gridcell" data-cell tabIndex={home.day === d && home.minute < 0 ? 0 : -1} aria-label={`${longDay(d)}, all day`} aria-selected={Boolean(slot?.allDay && d >= slot.start && d < slot.end)}
             className="tg-cell day" onPointerDown={e => choose(e, { day: d, minute: 0, allDay: true })} onDoubleClick={() => newEvent({}, { start: d, end: L.addDays(d, 1), allDay: true })} onContextMenu={e => menu(e, { start: d, end: L.addDays(d, 1), allDay: true })}>
-            {lanes.shown.filter(b => b.col === i).map(b => <EventChip key={`${b.event.id}:${b.event.start}`} event={b.event} kind="bar" color={color(b.event)} before={b.before} after={b.after} dimmed={ghost?.id === b.event.id} onGrab={grab} style={{ top: b.lane * BAR + 2, width: `calc(${b.span * 100}% - 4px)` }} />)}
+            {lanes.shown.filter(b => b.col === i).map(b => <EventChip key={keyOf(b.event)} event={b.event} kind="bar" color={color(b.event)} before={b.before} after={b.after} dimmed={ghost?.id === b.event.id} onGrab={grab} style={{ top: b.lane * BAR + 2, width: `calc(${b.span * 100}% - 4px)` }} />)}
             {ghostBar?.col === i && <EventChip event={ghostBar.event} kind="bar" color={color(ghostBar.event)} ghost style={{ top: 2, width: `calc(${ghostBar.span * 100}% - 4px)` }} />}
             {lanes.more[i]! > 0 && <button className="more" style={{ top: (LANES - 1) * BAR + 2 }} onPointerDown={e => e.stopPropagation()} onClick={e => setMore({ day: d, anchor: e.currentTarget })}>+{lanes.more[i]} more</button>}
             {slot?.allDay && L.sameDay(slot.start, d) && quick}
@@ -152,7 +152,7 @@ export function TimeGrid({ days, events, now }: { days: number[]; events: Calend
               return <div key={i} role="gridcell" data-cell tabIndex={home.day === d && home.minute === minute ? 0 : -1} aria-label={`${longDay(d)}, ${time(from)}`} aria-selected={Boolean(inSlot(from, to))}
                 className={'tg-cell' + (work && !L.isWeekend(d) ? ' work' : '') + (L.sameDay(d, now) ? ' today' : '')}
                 onPointerDown={e => choose(e, hit(e.clientX, e.clientY))} onDoubleClick={() => newEvent({}, slot ?? { start: from, end: to, allDay: false })} onContextMenu={e => menu(e, { start: from, end: to, allDay: false })}>
-                {segments[i]!.filter(s => Math.min(47, Math.floor(s.from / 30)) === r).map(s => <EventChip key={`${s.event.id}:${s.event.start}`} event={s.event} kind="block" color={color(s.event)} before={s.before} after={s.after} short={s.to - s.from < 60} slim={s.cols - s.span > (s.to - s.from < 60 ? 0 : 1)} dimmed={ghost?.id === s.event.id} onGrab={grab}
+                {segments[i]!.filter(s => Math.min(47, Math.floor(s.from / 30)) === r).map(s => <EventChip key={keyOf(s.event)} event={s.event} kind="block" color={color(s.event)} before={s.before} after={s.after} short={s.to - s.from < 60} slim={s.cols - s.span > (s.to - s.from < 60 ? 0 : 1)} dimmed={ghost?.id === s.event.id} onGrab={grab}
                   style={{ top: (s.from - minute) / 60 * HOUR_PX, ...size(s), left: `calc((100% - 10px) * ${s.col / s.cols} + 1px)`, width: `calc((100% - 10px) * ${s.span / s.cols} - 2px)` }} />)}
                 {slot && !slot.allDay && slot.start >= from && slot.start < to && quick && <div className="quick-slot" style={{ height: Math.max(24, (Math.min(slot.end, L.addDays(d, 1)) - slot.start) / L.HOUR * HOUR_PX) }}>{quick}</div>}
               </div>;

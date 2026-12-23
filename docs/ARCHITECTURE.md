@@ -47,6 +47,7 @@ What this can't protect: mail that exists *only* on this computer and sits in th
 
 - **A deleted folder moves under Deleted Items** with everything in it, and Undo or moving it brings it back. Some servers can't keep folders in there. For those only the mail goes to Deleted Items and the folder is removed, and Undo makes it again under its old number, so rules still find it.
 - **A rule whose folder is deleted does nothing at all**, and Mailbox Health says so. Half a rule could mark mail as read that nobody would see.
+- **Nothing is deleted for good unasked.** `messages.delete` leaves alone what is in Deleted Items already, unless the call says that someone was asked about it. So a second press of Delete, or a list that hasn't caught up yet, can't destroy anything.
 - **Copies share one stored item.** Its label lists each copy that no server could bring back under `also`, so a rebuild makes them again. A copy deleted after the last backup returns if that backup has to be used: that's better than the chance of losing real mail.
 - **Search** (`store/query.ts`) turns what was typed into a query, plus the words to mark and a note for anything it didn't understand. Dates are read in the order this computer uses. Searching a whole mailbox leaves out Junk Email and Deleted Items, and says how many more are in there.
 

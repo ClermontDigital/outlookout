@@ -76,18 +76,18 @@ function show(what: string, id: number) {
 }
 
 export default function MainWindow() {
-  const ready = useStore(s => s.ready), module = useStore(s => s.module), skin = useStore(s => s.settings?.skin), backstage = useUi(u => u.backstage);
+  const ready = useStore(s => s.ready), engine = useStore(s => s.engine), module = useStore(s => s.module), skin = useStore(s => s.settings?.skin), backstage = useUi(u => u.backstage);
   const [error, setError] = useState('');
-  useEffect(() => { boot().then(() => {
+  useEffect(() => { void boot(setError).then(() => {
     const real = get().accounts.filter(isMailbox);
     // One account opens straight to its own inbox, as Outlook does.
     if (real.length === 1) { const i = get().folders.find(f => f.role === 'inbox' && f.accountId === real[0]!.id); if (i) set(s => ({ query: { ...s.query, folder: i.id } })); }
     if (!real.length) openDialog('add-account', { firstRun: true });
     const asked = /^(\w+):(-?\d+)$/.exec(new URLSearchParams(location.search).get('show') ?? ''); if (asked) show(asked[1]!, Number(asked[2]));
-  }, e => setError((e as Error).message)); }, []);
+  }); }, []);
   useEffect(() => on('show', e => show(e.what, e.id)), []);
   useMainKeys();
-  if (!ready) return error ? <div className="mw-reading mw-none"><Icon name="warning" size={48} /><p>{error}</p></div> : null;
+  if (!ready) return error ? <div className="mw-reading mw-none"><Icon name="warning" size={48} /><p>{engine.state !== 'ready' && engine.message || error}</p></div> : null;
   return <Ready module={module} skin={skin} backstage={backstage} />;
 }
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { after, before, beforeEach, test } from 'node:test';
 import type { ElectronApplication, Page } from 'playwright-core';
 import type { Folder, ListLayout, MessageRow } from '../../src/shared/types.ts';
-import { launch } from './app.ts';
+import { launch, slowly } from './app.ts';
 
 let app: ElectronApplication, page: Page;
 const problems: string[] = [], MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
@@ -22,9 +22,9 @@ const place = () => page.evaluate(() => {
 });
 
 before(async () => {
-  ({ app, page } = await launch()); page.setDefaultTimeout(30_000);
+  ({ app, page } = await launch()); page.setDefaultTimeout(60_000);
   page.on('pageerror', e => problems.push(e.message));
-  await rows().first().waitFor({ timeout: 30_000 });
+  await rows().first().waitFor({ timeout: 60_000 });
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1440, 900));
 });
 after(async () => { await app?.close(); });
@@ -44,6 +44,12 @@ test('a date of two words needs no quotes, and each result says which folder it 
   await shot('search-message');
 });
 
+test('leaving a search before its last letters were looked for does not bring it back', async () => {
+  await search('br'); await results(); await page.keyboard.type('idge');
+  await page.locator('.mw-list-scroll').dispatchEvent('keydown', { key: 'Escape' }); await page.waitForTimeout(700);
+  assert.match((await status())!, /^Items/); assert.equal(await box().inputValue(), '');
+});
+
 test('dates and folders are suggested while they are typed', async () => {
   await search('received:'); const hints = page.getByRole('option').filter({ hasText: 'Received' });
   await until('the dates', async () => (await hints.count()) === 8); await shot('search-dates');
@@ -51,7 +57,7 @@ test('dates and folders are suggested while they are typed', async () => {
   await page.waitForTimeout(500); assert.match((await status())!, /^Items/, 'half a date is not searched for');
   await page.getByRole('option', { name: /Received last month/ }).click(); await results(); assert.equal((await box().inputValue()).trim(), 'received:last month');
   await page.getByRole('button', { name: 'Clear search' }).click();
-  await search('in:sen'); await page.getByRole('option', { name: /Sent Items/ }).click(); await results();
+  await search('in:sen'); await page.locator('.mw-search-hints').getByRole('option', { name: /Sent Items/ }).click(); await results();
   for (const n of await page.locator('.mw-in').allTextContents()) assert.equal(n, 'Sent Items');
 });
 

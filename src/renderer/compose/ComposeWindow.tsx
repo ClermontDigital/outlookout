@@ -34,7 +34,9 @@ export default function ComposeWindow({ id }: { id: number }) {
       if (d.sourceId !== null && (d.mode === 'reply' || d.mode === 'replyAll')) setSource(await call('messages.get', d.sourceId).catch(() => null));
       return d;
     };
-    Promise.all([boot(), load()]).then(([, d]) => setDraft(d), e => setFailed((e as Error).message));
+    // When the engine wasn't there yet, the draft is asked for once more after it is.
+    const first = load(); first.catch(() => {});
+    void boot().then(() => first).catch(load).then(setDraft, e => setFailed((e as Error).message));
   }, [id]);
   if (failed) return <div className="cw"><header className="cw-title"><span>Message</span></header><div className="cw-failed"><Icon name="error_circle" size={32} /><p>{failed}</p><Button onClick={() => window.close()}>Close</Button></div></div>;
   return ready && draft ? <Compose draft={draft} source={source} /> : null;

@@ -53,7 +53,7 @@ export async function changes(flavour: Flavour) {
   test('deleting goes to the bin, emptying the bin is for good, and marks left by another program are not acted on', { skip }, async t => {
     const { a, c, real, settle } = await begin(t); await c.mailboxOpen('INBOX'); await c.messageFlagsAdd('9', ['\\Deleted'], { uid: true });
     a.store.remove(ids(a, 'Inbox', 'm1', 'm2', 'm3')); await a.sync(); assert.deepEqual((await real('Trash')).sort(), ['m1 unread', 'm2 unread', 'm3 unread']);
-    a.store.remove(ids(a, 'Trash', 'm1')); a.store.remove(ids(a, 'Inbox', 'm4'), true); await a.flush(); assert.deepEqual((await real('Trash')).sort(), ['m2 unread', 'm3 unread']);
+    a.store.remove(ids(a, 'Trash', 'm1'), 'needed'); a.store.remove(ids(a, 'Inbox', 'm4'), true); await a.flush(); assert.deepEqual((await real('Trash')).sort(), ['m2 unread', 'm3 unread']);
     await c.mailboxOpen('INBOX'); assert.equal((await c.search({ deleted: true }, { uid: true }) as number[]).includes(9), true, 'still there for the program that marked it');
     await a.store.emptyFolder(a.role('trash').id); await settle(); assert.deepEqual(await real('Trash'), []); assert.equal((await real('INBOX')).length, 7);
   });
@@ -63,7 +63,7 @@ export async function changes(flavour: Flavour) {
     await assert.rejects(a.sync(), (e: { kind: string }) => e.kind === 'offline');
     const work = a.folder('Work').id, later = a.folder('Later').id, [m1, m2, m3, m4, m5] = ids(a, 'Inbox', 'm1', 'm2', 'm3', 'm4', 'm5') as [number, number, number, number, number];
     a.store.setRead([m1], true); a.store.move([m1], work); a.store.move([m1], later); a.store.setFlag([m1], 1);
-    a.store.remove([m2]); a.store.remove([m2]); a.store.move([m3], work); a.store.undo(); a.store.archive([m4]);
+    a.store.remove([m2]); a.store.remove([m2], 'needed'); a.store.move([m3], work); a.store.undo(); a.store.archive([m4]);
     const fresh = a.store.createFolder(a.id, null, 'Fresh'), inside = a.store.createFolder(a.id, fresh.id, 'Inside'); a.store.move([m5], inside.id); a.store.renameFolder(fresh.id, 'Fresher');
     const brief = a.store.createFolder(a.id, null, 'Brief'); a.store.move(ids(a, 'Inbox', 'm6'), brief.id); await a.store.deleteFolder(brief.id);
     await c.append('INBOX', 'Subject: meanwhile\r\nMessage-ID: <mw@example.com>\r\n\r\nx'); await c.mailboxOpen('INBOX'); await c.messageDelete('7', { uid: true }); a.store.move(ids(a, 'Inbox', 'm7'), work);

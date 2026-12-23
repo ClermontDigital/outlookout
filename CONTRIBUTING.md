@@ -9,6 +9,8 @@ npm run test:imap       # against a real Dovecot server; needs Docker
 npm run test:ui         # drives the real app
 ```
 
+On a quick computer some mistakes never show. `OUTLOOKOUT_SLOW=40 npm run test:ui` makes the mail engine take 40 milliseconds for every answer, and `TZ=Etc/GMT+12` (or another zone) in front of a test shows whether it only works at this time of day.
+
 A few things we hold to:
 
 - **Never risk someone's mail.** Changes under `src/engine/store` or `src/engine/sync` need a test that would fail without them, including what happens if the app is killed halfway.

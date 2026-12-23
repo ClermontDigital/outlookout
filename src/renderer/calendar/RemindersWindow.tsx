@@ -33,7 +33,7 @@ export default function RemindersWindow() {
   const list = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const load = () => void attempt(call('reminders.list')).then(r => { if (r) setDue(r); });
-    void attempt(boot()); load();
+    void boot(); load();
     const off = [on('reminders', e => setDue(e.due)), on('engine', e => { if (e.state === 'ready') load(); })];
     return () => off.forEach(f => f());
   }, []);

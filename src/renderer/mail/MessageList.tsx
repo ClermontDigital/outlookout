@@ -139,7 +139,7 @@ export function MessageList() {
     const i = hit(e); if (i < 0) return;
     const id = l.row(i)?.id;
     // A plain press on something already selected waits for the click, so a group of messages can be dragged.
-    if (id !== undefined && picked.has(id) && !mod(e) && !e.shiftKey) { if (l.auto) void l.pick({ row: i }, picked.size > 1 ? 'focus' : 'only', id); return; }
+    if (id !== undefined && picked.has(id) && !mod(e) && !e.shiftKey) { void l.pick({ row: i }, picked.size > 1 ? 'focus' : 'only', id); return; }
     if (e.button === 2) { void l.pick({ row: i }, 'only', id); return; }
     if (e.button === 0) void l.pick({ row: i }, e.shiftKey ? (mod(e) ? 'add' : 'range') : mod(e) ? 'toggle' : 'only', id).then(() => l.reveal());
   };

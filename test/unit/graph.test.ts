@@ -372,14 +372,15 @@ test('hundreds of folders: asked about in turn, within what Microsoft allows', a
   await c.sync(); for (let i = 0; i < 12; i++) store.view(c.folder(`F${i}`).id);
   // Half an hour: a round every 20 seconds, a full pass every five minutes.
   server.requests = []; const keys = server.in('F300').concat(server.in('F400')).map(m => m.key); for (const k of keys) server.change(k, { flag: { flagStatus: 'flagged' } });
-  let most = 0;
+  // Every write on its own waits for the disk, which adds up to minutes on a slow one.
+  let most = 0, writes = 0; const run = store.db.run; store.db.run = (...a) => { if (!store.db.raw.isTransaction) writes++; return run.apply(store.db, a); };
   for (let pass = 0; pass < 6; pass++) {
     const before = server.requests.length;
     store.db.run('UPDATE folders SET synced_at=synced_at-300000'); await c.sync();
     for (let i = 0; i < 3; i++) await c.sync(true);
     most = Math.max(most, server.requests.length - before);
   }
-  assert.ok(most < 300, `${most} requests in one full pass and three rounds`);
+  assert.ok(most < 300, `${most} requests in one full pass and three rounds`); assert.ok(writes < 300, `${writes} separate writes in six passes with next to nothing new`);
   assert.deepEqual(keys.map(k => c.msg(k)!.flag), [1, 1]);
   assert.ok(store.folders(c.account).every(f => !f.remoteId || Date.now() - f.syncedAt! < 20 * 60_000), 'none has been left out');
   assert.ok(server.peak <= 4);

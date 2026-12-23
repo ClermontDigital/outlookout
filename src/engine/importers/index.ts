@@ -37,6 +37,8 @@ export class Jobs {
     return this.start('export', `Exporting ${this.store.folder(folderId).name}`, run => exportFolder(this.store, folderId, format, target, run), () => '');
   }
   cancel(id: string) { this.live.get(id)?.stop.abort(); }
+  /** Stop everything, keeping what is in. */
+  stop() { for (const j of this.live.values()) j.stop.abort(); return this.idle(); }
   /** Resolves once nothing is running. */
   async idle() { while (this.live.size) await Promise.all([...this.live.values()].map(j => j.over)); }
 

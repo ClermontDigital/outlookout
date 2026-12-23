@@ -18,7 +18,8 @@ interface PeopleState {
   editing: ContactInput & { members?: Address[] } | null;
 }
 export const people = createStore<PeopleState>({ account: null, search: '', selected: null, editing: null });
-export const contacts = createRows<Person>(async () => { const [people, groups] = await Promise.all([call('contacts.list'), call('groups.list')]); return [...people, ...groups.map(asPerson)]; });
+export const contacts = createRows<Person>(async () => { const [people, groups] = await Promise.all([call('contacts.list'), call('groups.list')]); return [...people, ...groups.map(asPerson)]; },
+  (from, to) => { if (people.get().selected === from) people.set({ selected: to }); });
 
 export const nameOf = (c: Pick<Contact, 'name' | 'company' | 'emails'>) => c.name || c.company || c.emails[0] || 'No name';
 const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
@@ -52,12 +53,21 @@ export async function newContact() {
   if (await leaveForm()) people.set({ editing: { accountId: account.id, name: '', company: '', title: '', emails: [''], phones: [{ label: 'Mobile', number: '' }], address: '', notes: '' } });
 }
 export async function newGroup(members: Address[] = []) { if (await leaveForm()) people.set({ editing: { accountId: GROUPS, name: '', company: '', title: '', emails: [], phones: [], address: '', notes: '', members } }); }
-export const editContact = (c: Person) => people.set({ selected: c.id, editing: { ...c, emails: c.emails.length ? c.emails : [''], phones: c.phones.length ? c.phones : [{ label: 'Mobile', number: '' }] } });
+export async function editContact(asked: Person) {
+  const before = people.get().editing, c = await contacts.known(asked); if (!c || people.get().editing !== before) return;
+  people.set({ selected: c.id, editing: { ...c, emails: c.emails.length ? c.emails : [''], phones: c.phones.length ? c.phones : [{ label: 'Mobile', number: '' }] } });
+}
 export async function removeContact(c: Person) {
-  if (!await contacts.remove(c.id, () => c.members ? call('groups.delete', -c.id) : call('contacts.delete', c.id))) return;
-  if (people.get().selected === c.id) people.set({ selected: null, editing: null });
+  let gone = c.id;
+  if (!await contacts.remove(c.id, id => { gone = id; return c.members ? call('groups.delete', -id) : call('contacts.delete', id); })) return;
+  // A form that was opened meanwhile, for someone else, stays.
+  const { selected, editing } = people.get();
+  if (selected === gone) people.set({ selected: null, editing: editing?.id === gone ? null : editing });
   const { id: _, ...input } = c;
-  toast(`Deleted ${nameOf(c)}`, { action: { label: 'Undo', run: () => void contacts.save({ ...c, id: 0 }, () => c.members ? call('groups.save', { id: -c.id, name: c.name, members: c.members }).then(asPerson) : call('contacts.save', input)).then(saved => { if (saved) people.set({ selected: saved.id }); }) } });
+  toast(`Deleted ${nameOf(c)}`, { action: { label: 'Undo', run: () => {
+    const was = people.get().selected;
+    void contacts.save({ ...c, id: 0 }, () => c.members ? call('groups.save', { id: -gone, name: c.name, members: c.members }).then(asPerson) : call('contacts.save', input)).then(saved => { if (saved && people.get().selected === was) people.set({ selected: saved.id }); });
+  } } });
 }
 export const email = (c: Person, address = c.emails[0]) => { if (address) void attempt(call('host.compose', { mode: 'new', to: c.members ?? [{ name: c.name, address }] })); };
 export const meet = (c: Person) => { if (c.emails[0]) newEvent({ attendees: (c.members ?? [{ name: c.name, address: c.emails[0] }]).map(m => ({ ...m, response: 'none' })) }); };

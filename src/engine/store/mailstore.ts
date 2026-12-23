@@ -251,8 +251,9 @@ export class MailStore {
     return this.folder(id);
   }
   setFolderState(id: number, s: { remoteId?: string | null; uidvalidity?: string | null; modseq?: string | null; cursor?: string | null; complete?: boolean; syncedAt?: number }) {
-    for (const [k, col] of [['remoteId', 'remote_id'], ['uidvalidity', 'uidvalidity'], ['modseq', 'modseq'], ['cursor', 'cursor'], ['complete', 'complete'], ['syncedAt', 'synced_at']] as const)
-      if (s[k] !== undefined) this.db.run(`UPDATE folders SET ${col}=? WHERE id=?`, typeof s[k] === 'boolean' ? Number(s[k]) : s[k] as Param, id);
+    const now = ([['remoteId', 'remote_id'], ['uidvalidity', 'uidvalidity'], ['modseq', 'modseq'], ['cursor', 'cursor'], ['complete', 'complete'], ['syncedAt', 'synced_at']] as const).filter(([k]) => s[k] !== undefined);
+    // All in one go: every write waits for the disk, and with hundreds of folders that adds up.
+    if (now.length) this.db.run(`UPDATE folders SET ${now.map(([, col]) => `${col}=?`).join()} WHERE id=?`, ...now.map(([k]) => typeof s[k] === 'boolean' ? Number(s[k]) : s[k] as Param), id);
   }
   /** Folders somebody looked at, the latest first. That one may well still be on screen. */
   viewed: { id: number; at: number }[] = [];
@@ -431,14 +432,13 @@ export class MailStore {
   }
   private where(q: T.MessageQuery): { sql: string; params: Param[]; /** Without leaving out Junk Email and Deleted Items, and the ids of those folders. */ all: string; aside: number[]; found?: ParsedSearch } {
     const parts: string[] = [], params: Param[] = [], search = q.search?.trim();
-    const inboxes = () => this.db.all<{ id: number }>("SELECT f.id FROM folders f JOIN accounts a ON a.id=f.account_id WHERE f.role='inbox' AND a.removed=0").map(f => f.id);
     const account = q.folder === 'inboxes' || q.scope === 'all' ? null : this.folder(q.folder).accountId;
     const found = search ? parseSearch(search, { folders: name => this.called(name, account), categories: this.categories().map(c => c.name) }) : undefined;
     const wide = !!found && (found.place || (!!q.scope && q.scope !== 'folder'));
     if (wide) {
       if (account) { parts.push('m.account_id=?'); params.push(account); }
       else parts.push('m.account_id IN (SELECT id FROM accounts WHERE removed=0)');
-    } else if (q.folder === 'inboxes') { const ids = inboxes(); parts.push(`m.folder_id IN (${marks(ids.length)})`); params.push(...ids); }
+    } else if (q.folder === 'inboxes') { const ids = this.inboxes(); parts.push(`m.folder_id IN (${marks(ids.length)})`); params.push(...ids); }
     else { parts.push('m.folder_id=?'); params.push(q.folder); }
     if (q.filter === 'unread') parts.push('m.is_read=0');
     if (q.filter === 'flagged') parts.push('m.flag=1');
@@ -486,6 +486,10 @@ export class MailStore {
   }
   message(id: number): MessageRec | null { const r = this.db.get(`SELECT ${REC} FROM messages m WHERE m.id=?`, id); return r ? toRec(r) : null; }
   messages(ids: number[]): MessageRec[] { return chunk(ids).flatMap(c => this.db.all(`SELECT ${REC} FROM messages m WHERE m.id IN (${marks(c.length)})`, ...c).map(toRec)); }
+  /** The inboxes of all accounts, which All Inboxes shows together. */
+  inboxes(): number[] { return this.db.all<{ id: number }>("SELECT f.id FROM folders f JOIN accounts a ON a.id=f.account_id WHERE f.role='inbox' AND a.removed=0").map(f => f.id); }
+  /** The folders these are in, each once. */
+  foldersOf(ids: number[]): number[] { return [...new Set(chunk(ids).flatMap(c => this.db.all<{ f: number }>(`SELECT DISTINCT folder_id f FROM messages WHERE id IN (${marks(c.length)})`, ...c).map(r => r.f)))]; }
   recipients(id: number): Recipients { return { to: [], cc: [], bcc: [], replyTo: [], ...JSON.parse(this.db.get<{ recipients: string }>('SELECT recipients FROM messages WHERE id=?', id)?.recipients ?? '{}') }; }
   related(id: number): T.MessageRow[] {
     const m = this.db.get<Row>('SELECT account_id, thread_key FROM messages WHERE id=?', id);
@@ -1109,13 +1113,17 @@ export class MailStore {
     if (items.length) try { this.content.label(items); } catch (e) { if (isDamage(e)) throw e; console.error('labels not updated', (e as Error).message); }
   }
 
-  /** To Deleted Items; for good if asked, or if already there. */
-  remove(ids: number[], permanent = false): number | null {
+  /**
+   * To Deleted Items. What is there already, or still to be sent, can only go for good. That takes 'needed', which means someone was
+   * asked about it. Otherwise it stays where it is. With true, all of them go for good.
+   */
+  remove(ids: number[], forGood: boolean | 'needed' = false): number | null {
     if (ids.some(i => this.leaving(i))) throw new Error(ids.length === 1 ? 'This message is being sent right now, so it\'s too late to delete it. It will be in Sent Items in a moment.' : 'One of these messages is being sent right now, so nothing was deleted. Try again in a moment.');
     const ms = this.messages(ids), binned = new Map([...new Set(ms.map(m => m.folderId))].map(f => [f, this.inTrash(f)]));
-    const forever = ms.filter(m => permanent || binned.get(m.folderId) || this.db.get('SELECT 1 FROM outbox WHERE message_id=?', m.id));
-    const undo = this.moveAll(ms.filter(m => !forever.includes(m)), this.own('trash'), n => `Delete ${messages(n)}`);
-    this.destroy(forever);
+    const last = new Set(ms.filter(m => forGood === true || binned.get(m.folderId) || this.db.get('SELECT 1 FROM outbox WHERE message_id=?', m.id)));
+    if (!forGood && ms.some(m => last.has(m) && !binned.get(m.folderId))) throw new Error(`${ids.length === 1 ? 'This message' : 'One of these messages'} is still waiting to be sent. To delete it, open it and choose Stop and edit first.`);
+    const undo = this.moveAll(ms.filter(m => !last.has(m)), this.own('trash'), n => `Delete ${messages(n)}`);
+    if (forGood) this.destroy([...last]);
     return undo;
   }
   /** With the server at this moment. It can't be called back, so it stays until it's known what became of it. */

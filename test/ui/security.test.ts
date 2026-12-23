@@ -49,8 +49,8 @@ before(async () => {
   const gone = Number(execFileSync(process.execPath, ['-p', 'process.pid'], { encoding: 'utf8' }));
   leftover = mkdtempSync(path.join(tmpdir(), `outlookout-open-${gone}-`)); writeFileSync(path.join(leftover, 'private.txt'), 'x'); inUse = mkdtempSync(path.join(tmpdir(), `outlookout-open-${process.pid}-`));
   const names = ['switch', 'seen', 'nested', 'split', 'unclosed'].map(n => `MAP ${n}.leak.test ${n}.localhost`);
-  ({ app, page, data } = await launch({ args: [`--log-net-log=${log}`, `--host-resolver-rules=${names.join(' , ')} , MAP * ~NOTFOUND , EXCLUDE 127.0.0.1`] })); page.setDefaultTimeout(30_000);
-  await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 30_000 });
+  ({ app, page, data } = await launch({ args: [`--log-net-log=${log}`, `--host-resolver-rules=${names.join(' , ')} , MAP * ~NOTFOUND , EXCLUDE 127.0.0.1`] })); page.setDefaultTimeout(60_000);
+  await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 60_000 });
   await app.evaluate(({ shell }) => { const g = globalThis as unknown as { opened: string[] }; g.opened = []; shell.openExternal = async u => { g.opened.push(u); }; shell.openPath = async p => { g.opened.push(p); return ''; }; });
 });
 after(async () => { server.close(); await app?.close().catch(() => {}); for (const d of [files, leftover, inUse]) rmSync(d, { recursive: true, force: true }); if (data) rmSync(data, { recursive: true, force: true }); });

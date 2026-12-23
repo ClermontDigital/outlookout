@@ -33,13 +33,15 @@ async function leave(t: Target, work: () => Promise<number | null>, done: string
 
 export async function remove(t: Target, permanent = false) {
   if (!t.ids.length) return;
+  // Where they are decides what to ask. The list may not have all of them at hand, and may be showing another folder by now, so then the engine is asked.
+  const places = t.rows.length === t.ids.length ? t.rows.map(r => r.folderId) : await attempt(call('messages.folders', t.ids)); if (!places?.length) return;
   // From the Outbox it's for good as well. Search results can hold some of each.
   const roleOf = (id: number | 'inboxes' | undefined) => inTrash(id) ? 'trash' : folderById(id ?? null)?.role;
-  const roles = t.rows.length ? t.rows.map(r => roleOf(r.folderId)) : [roleOf(get().query.folder)], unsent = roles.includes('outbox'), some = permanent || unsent || roles.includes('trash'), forGood = permanent || some && roles.every(r => r === 'trash' || r === 'outbox');
+  const roles = places.map(roleOf), unsent = roles.includes('outbox'), some = permanent || unsent || roles.includes('trash'), forGood = permanent || some && roles.every(r => r === 'trash' || r === 'outbox');
   const one = t.ids.length === 1, lost = unsent ? one ? "It hasn't been sent, and you" : 'Some of it hasn\'t been sent, and you' : 'You';
   const keep = unsent && one ? ' To keep it, open it and choose Stop and edit.' : '';
   if (some && !await call('host.confirm', { message: `${forGood && !unsent ? 'Permanently delete' : 'Delete'} ${one ? 'this message' : items(t)}${roles.every(r => r === 'outbox') ? ' without sending' : ''}?`, detail: forGood ? `${lost} won't be able to get ${one ? 'it' : 'them'} back.${keep}` : `${lost} won't be able to get back what is in ${unsent ? 'the Outbox or Deleted Items' : 'Deleted Items'} now.`, ok: 'Delete', danger: true })) return;
-  await leave(t, () => call('messages.delete', t.ids, forGood), forGood ? `${items(t)} permanently deleted` : some ? `${items(t)} deleted` : `${items(t)} moved to Deleted Items`);
+  await leave(t, () => call('messages.delete', t.ids, forGood || (some && 'needed')), forGood ? `${items(t)} permanently deleted` : some ? `${items(t)} deleted` : `${items(t)} moved to Deleted Items`);
 }
 export const archive = (t: Target) => leave(t, () => call('messages.archive', t.ids), `${items(t)} archived`);
 export const junk = (t: Target, on: boolean) => leave(t, () => call('messages.junk', t.ids, on), on ? `${items(t)} moved to Junk Email` : `${items(t)} moved to Inbox`);

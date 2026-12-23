@@ -39,7 +39,10 @@ export const cal = createStore<CalendarState>({
 
 // ---- events -------------------------------------------------------------------------------------
 let range: [number, number] = [0, 0], open = false, stale = false;
-export const events = createRows<CalendarEvent>(() => call('events.range', ...range));
+export const events = createRows<CalendarEvent>(() => call('events.range', ...range),
+  (from, to) => { const { selected, peek } = cal.get(); cal.set({ selected: selected === from ? to : selected, peek: peek?.id === from ? { ...peek, id: to } : peek }); });
+/** Tells the events on screen apart. It stays the same when a new one is saved. */
+export const keyOf = (e: CalendarEvent) => `${events.keyOf(e.id)}:${e.start}`;
 /** What a search found, which can be from any time. */
 export const found = createRows<CalendarEvent>(async () => { const { text } = search.get(); return text.trim() ? call('events.search', text) : []; });
 /** Load from one time to another. Does nothing when that is already loaded and still right. */
@@ -94,8 +97,11 @@ export async function edit(event: CalendarEvent) {
   if (part) await openEditor(event, part);
 }
 export async function openEditor(event: CalendarEvent, part: Part) {
-  const e = part === 'one' ? event : await attempt(call('events.series', event.id, part === 'following'));
-  if (e) cal.set({ editor: { event: e, draft: toInput(e, part !== 'one'), part }, peek: null, selected: event.id });
+  cal.set({ peek: null, selected: event.id });
+  const before = cal.get().editor, e = part === 'one' ? await events.known(event) : await attempt(call('events.series', event.id, part === 'following'));
+  // Never in the place of something that was opened or chosen while this was on its way.
+  const { editor, selected } = cal.get(); if (!e || editor !== before || (selected !== event.id && selected !== e.id)) return;
+  cal.set({ editor: { event: e, draft: toInput(e, part !== 'one'), part } });
 }
 /** Show an event that was asked for somewhere else, such as in the reminders window. */
 export async function openEvent(id: number) {
@@ -108,8 +114,8 @@ export async function openEvent(id: number) {
 export function showDay(start: number, id: number | null) { go({ module: 'calendar' }); goTo(start); cal.set({ selected: id }); }
 /** Add an event straight from the grid with just a subject. */
 export function quickAdd(subject: string, slot: L.Span) {
-  const draft = draftFrom(slot, { subject });
-  if (draft) void events.save({ ...draft, id: 0, organizer: '', recurring: false, isMeeting: false, seriesId: null, repeat: null, response: null, cancelled: false }, () => call('events.save', draft)).then(e => { if (e) cal.set({ selected: e.id }); });
+  const draft = draftFrom(slot, { subject }), was = cal.get().selected;
+  if (draft) void events.save({ ...draft, id: 0, organizer: '', recurring: false, isMeeting: false, seriesId: null, repeat: null, response: null, cancelled: false }, () => call('events.save', draft)).then(e => { if (e && cal.get().selected === was) cal.set({ selected: e.id }); });
 }
 /** What can be saved of an event. How it repeats is the business of the whole series, not of one of its dates. */
 export function toInput(e: CalendarEvent, series = !e.recurring): EventInput {
@@ -131,7 +137,7 @@ export async function change(event: CalendarEvent, next: CalendarEvent, shown?: 
   if ((event.start !== next.start || event.end !== next.end) && tellsPeople(event) && !await attempt(call('host.confirm', {
     message: `Change the time of ${event.subject ? `“${event.subject}”` : 'this meeting'}?`, detail: `The new time is ${whenText(next)}. Everyone invited will be sent it.`, ok: 'Change & Send',
   }))) return;
-  void events.save(next, () => call('events.save', toInput(next)));
+  void events.save(next, e => call('events.save', toInput(e)));
   shown?.();
 }
 /** Events on screen in the order the arrow keys walk through them. */
@@ -149,8 +155,9 @@ function neighbours(id: number) {
   };
 }
 /** Delete an event. For one date of a series, ask first how much of it is meant, unless that is already known. */
-export async function remove(event: CalendarEvent, part?: Part) {
+export async function remove(asked: CalendarEvent, part?: Part) {
   cal.set({ peek: null });
+  const event = await events.known(asked); if (!event) return;
   const name = event.subject || 'this event', quoted = event.subject ? `“${event.subject}”` : name, tells = tellsPeople(event), back = neighbours(event.id);
   const more = [tells && 'Everyone invited will be told it is cancelled.', event.response && event.response !== 'declined' && !event.cancelled && 'The organizer isn’t told. To let them know you aren’t coming, decline it instead.'].filter(Boolean);
   if (event.recurring && !part) part = await which(event, `Delete ${quoted}?`, ['What do you want to delete?', ...more].join(' '), true) ?? undefined;
@@ -173,12 +180,14 @@ export async function remove(event: CalendarEvent, part?: Part) {
 const ANSWERED: Record<Answer, [string, string]> = { accepted: ['Accept', 'Accepted'], tentative: ['Accept tentatively', 'Tentatively accepted'], declined: ['Decline', 'Declined'] };
 /** Answer a meeting someone else called. Resolves to false when nothing came of it. */
 export async function respond(event: CalendarEvent, answer: Answer, part?: Part): Promise<boolean> {
-  const back = neighbours(event.id), [verb, done] = ANSWERED[answer], account = app().accounts.find(a => a.id === event.accountId);
+  const back = neighbours(event.id), form = cal.get().editor, [verb, done] = ANSWERED[answer], account = app().accounts.find(a => a.id === event.accountId);
   part ??= event.seriesId === null ? 'one' : await ask<Part>({ title: `${verb}: ${event.subject || 'repeating meeting'}`, text: 'This meeting repeats. What do you want to answer?', buttons: [{ id: 'one', label: 'Just this one' }, { id: 'all', label: 'The entire series', primary: true }] }) ?? undefined;
   if (!part || !await attempt(call('events.respond', part === 'all' ? event.seriesId ?? event.id : event.id, answer).then(() => true))) return false;
   await events.reload(); if (found.get().items.length) await found.reload();
   toast([`${done}.`, event.organizer && account?.kind !== 'local' && 'The organizer will be told.', answer === 'declined' && 'It’s no longer in your calendar.'].filter(Boolean).join(' '));
-  focusAfter(() => cal.set({ editor: null }), () => null); back();
+  // Only the form it was answered from closes, not one that was opened since.
+  if (cal.get().editor === form) focusAfter(() => cal.set({ editor: null }), () => null);
+  back();
   return true;
 }
 

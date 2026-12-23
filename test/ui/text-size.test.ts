@@ -39,7 +39,7 @@ const measure = (p: Page) => p.evaluate(() => {
 /** On a busy computer something may still be moving into place, so whatever is found has to be there a second time. */
 const cutOff = async (p: Page) => { if (!(await measure(p)).length) return []; await p.waitForTimeout(600); return measure(p); };
 
-before(async () => { ({ app, page, data } = await launch()); page.setDefaultTimeout(30_000); await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 30_000 }); });
+before(async () => { ({ app, page, data } = await launch()); page.setDefaultTimeout(60_000); await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 60_000 }); });
 after(async () => { await app?.close(); });
 
 test('nothing is cut off in the smallest window, at any text size', async () => {
@@ -82,7 +82,7 @@ test('the text size goes for every window, by key or by choice, and is remembere
   // Everything grew, but not the letters of the message on top of that: that has a setting of its own.
   assert.equal((await call<Settings>('settings.get')).zoom, 100);
   await page.waitForTimeout(700); await app.close();
-  ({ app, page } = await launch({ data })); page.setDefaultTimeout(30_000);
+  ({ app, page } = await launch({ data })); page.setDefaultTimeout(60_000);
   assert.deepEqual((await windows()).map(w => w.zoom), [150], 'right from the start, before the settings are read');
-  await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 30_000 }); assert.equal(await saved(), 150);
+  await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 60_000 }); assert.equal(await saved(), 150);
 });

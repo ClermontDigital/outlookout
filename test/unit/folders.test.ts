@@ -56,7 +56,7 @@ test('emptying Deleted Items takes the folders in it along; emptying another fol
   await s.emptyFolder(role('junk')); assert.deepEqual([s.folder(role('junk')).total, s.folder(junk).total], [0, 1]);
   await s.emptyFolder(role('trash')); assert.deepEqual(paths(), ['Jobs', 'Junk Email/Kept']); assert.equal(s.folder(role('trash')).total, 0); assert.equal(s.stats().messages, 3); assert.ok(s.message(a[0]!));
   // Mail in a folder that is itself in Deleted Items is as deleted as mail beside it.
-  await s.deleteFolder(jobs); s.remove([a[0]!]); assert.equal(s.message(a[0]!), null); s.close();
+  await s.deleteFolder(jobs); s.remove([a[0]!]); assert.ok(s.message(a[0]!), 'not without asking'); s.remove([a[0]!], 'needed'); assert.equal(s.message(a[0]!), null); s.close();
 });
 
 test('a folder can\'t go into itself, another account or somewhere it would share its name', t => {

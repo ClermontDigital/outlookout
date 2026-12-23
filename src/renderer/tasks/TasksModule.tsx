@@ -13,6 +13,7 @@ import { MonthNavigator, Popup } from '../calendar/pickers.tsx';
 import { useNow } from '../calendar/store.ts';
 import { TaskDetail } from './TaskDetail.tsx';
 import { followUps } from '../mail/followup.ts';
+import { age } from '../lib/rows.ts';
 import { VIEWS, add, change, complete, dueChoices, dueMenu, dueText, follow, followMenu, inView, openMessage, remove, setView, taskMenu, tasks, todo, type TaskView } from './store.ts';
 
 const GROUPS: [L.DueGroup, string][] = [['overdue', 'Overdue'], ['today', 'Today'], ['tomorrow', 'Tomorrow'], ['week', 'This week'], ['later', 'Later'], ['none', 'No date']];
@@ -46,8 +47,8 @@ export default function TasksModule() {
 
   const groups = useMemo(() => {
     const shown = items.filter(t => inView(t, view, today) || (leaving.includes(t.id) && inView({ ...t, done: false }, view, today)));
-    const order = (a: Task, b: Task) => (a.due ?? 0) - (b.due ?? 0) || b.importance - a.importance || b.id - a.id;
-    if (view === 'done') return shown.length ? [{ id: 'done', label: 'Completed', rows: shown.sort((a, b) => b.id - a.id) }] : [];
+    const order = (a: Task, b: Task) => (a.due ?? 0) - (b.due ?? 0) || b.importance - a.importance || age(b.id) - age(a.id);
+    if (view === 'done') return shown.length ? [{ id: 'done', label: 'Completed', rows: shown.sort((a, b) => age(b.id) - age(a.id)) }] : [];
     return GROUPS.map(([id, label]) => ({ id, label, rows: shown.filter(t => L.dueGroup(t.due, today, weekStart) === id).sort(order) })).filter(g => g.rows.length);
   }, [items, view, today, weekStart, leaving]);
   const open = (g: { id: string; rows: Task[] }) => folded.includes(g.id) ? [] : g.rows.slice(0, most), rows = groups.flatMap(open);
@@ -57,7 +58,7 @@ export default function TasksModule() {
   // Rows and headings close up when a task leaves or a group is folded. Very long lists just change.
   const row = ROW[useStore(s => s.settings.density)];
   let y = 0;
-  useGlide(rows.length > 300 ? [] : groups.flatMap(g => [...(view === 'done' ? [] : [{ id: `tasks-${g.id}`, y: (y += HEAD) - HEAD }]), ...open(g).map(t => ({ id: `task-${t.id}`, y: (y += row) - row }))]), `${view} ${row}`);
+  useGlide(rows.length > 300 ? [] : groups.flatMap(g => [...(view === 'done' ? [] : [{ id: `tasks-${g.id}`, y: (y += HEAD) - HEAD }]), ...open(g).map(t => ({ id: `task-${tasks.keyOf(t.id)}`, y: (y += row) - row }))]), `${view} ${row}`);
 
   const grid = useRef<HTMLDivElement>(null);
   const focusRow = (id?: number) => { if (id !== undefined) focusAfter(() => todo.set({ selected: id }), () => grid.current?.querySelector<HTMLElement>(`[data-task="${id}"]`)); };
@@ -100,7 +101,7 @@ export default function TasksModule() {
             {view !== 'done' && <div role="row" id={`tasks-${g.id}`}><div role="gridcell" aria-colspan={4}><button className={'task-group ' + g.id} aria-expanded={unfolded} onClick={() => setFolded(f => unfolded ? [...f, g.id] : f.filter(x => x !== g.id))}><Icon name={unfolded ? 'chevron_down' : 'chevron_right'} size={12} />{g.label}<span className="mod-count">{g.rows.length}</span></button></div></div>}
             {open(g).map(t => {
               const mail = t.messageId !== null, tab = t.id === stop ? 0 : -1, name = t.subject || (mail ? '(No subject)' : 'Untitled task');
-              return <div key={t.id} id={`task-${t.id}`} role="row" data-task={t.id} style={{ height: row }} tabIndex={tab} aria-selected={t.id === selected} className={'task' + (t.done ? ' done' : '') + (t.done && leaving.includes(t.id) ? ' leaving' : '')} onClick={() => todo.set({ selected: t.id })} onDoubleClick={() => openMessage(t)} onKeyDown={e => key(e, t)}
+              return <div key={tasks.keyOf(t.id)} id={`task-${tasks.keyOf(t.id)}`} role="row" data-task={t.id} style={{ height: row }} tabIndex={tab} aria-selected={t.id === selected} className={'task' + (t.done ? ' done' : '') + (t.done && leaving.includes(t.id) ? ' leaving' : '')} onClick={() => todo.set({ selected: t.id })} onDoubleClick={() => openMessage(t)} onKeyDown={e => key(e, t)}
                 onContextMenu={e => { e.preventDefault(); todo.set({ selected: t.id }); openMenu({ x: e.clientX, y: e.clientY }, taskMenu(t, e.currentTarget)); }}>
                 <span role="gridcell"><button tabIndex={tab} role="checkbox" aria-checked={t.done} aria-label={`Complete ${name}`} className="tick" onClick={e => { e.stopPropagation(); void complete(t); }}><Icon name={t.done ? 'checkmark_circle' : 'circle'} filled={t.done} /></button></span>
                 <span role="gridcell" className="task-name"><b>{name}</b>{mail ? <small><Icon name="mail" size={12} /><span>{t.notes || 'Flagged email'}</span></small> : t.notes.trim() && <small><Icon name="note" size={12} /><span>{t.notes.trim().split('\n')[0]}</span></small>}</span>
@@ -114,7 +115,7 @@ export default function TasksModule() {
         })}</div>}
     </section>
     <section className={'mod-card task-detail' + (current ? '' : ' empty')} data-pane aria-label="Task details">
-      {current ? <TaskDetail key={current.id} task={current} now={today} /> : <div className="mod-blank"><Icon name="task_list_ltr" size={48} /><h2>Choose a task to see its details</h2></div>}
+      {current ? <TaskDetail key={tasks.keyOf(current.id)} task={current} now={today} /> : <div className="mod-blank"><Icon name="task_list_ltr" size={48} /><h2>Choose a task to see its details</h2></div>}
     </section>
     {picking?.anchor.isConnected && <Popup anchor={picking.anchor} label="Due date" className="date-popup" onClose={() => todo.set({ picking: null })}><MonthNavigator value={picking.task.due ?? Date.now()} onPick={d => { void change(picking.task, { due: d }); todo.set({ picking: null }); }} /></Popup>}
   </div>;
