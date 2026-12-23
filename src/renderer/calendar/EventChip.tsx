@@ -8,7 +8,7 @@ import { SHOW_AS, cal, change, describe, edit, remove, time } from './store.ts';
 
 export interface ChipProps {
   event: CalendarEvent; kind: 'block' | 'bar' | 'agenda';
-  color: CSSProperties; style?: CSSProperties; before?: boolean; after?: boolean; short?: boolean; dimmed?: boolean; ghost?: boolean;
+  color: CSSProperties; style?: CSSProperties; before?: boolean; after?: boolean; short?: boolean; slim?: boolean; dimmed?: boolean; ghost?: boolean;
   onGrab?: (e: Pointer<HTMLElement>, event: CalendarEvent, edge: 'start' | 'end' | null) => void;
 }
 
@@ -35,12 +35,12 @@ function nudge(e: CalendarEvent, key: string, resize: boolean): CalendarEvent | 
   return right ? { ...e, end: Math.max(L.addDays(e.end, right), e.start + L.SNAP * L.MINUTE) } : { ...e, end: Math.max(e.end + down * L.SNAP * L.MINUTE, e.start + L.SNAP * L.MINUTE) };
 }
 
-export function EventChip({ event, kind, color, style, before, after, short, dimmed, ghost, onGrab }: ChipProps) {
+export function EventChip({ event, kind, color, style, before, after, short, slim, dimmed, ghost, onGrab }: ChipProps) {
   const selected = cal.use(s => s.selected === event.id);
   const timed = !event.allDay, name = event.subject || '(No subject)';
   const icons = <span className="chip-icons">{event.recurring && <Icon name="arrow_repeat_all" size={12} />}{event.isMeeting && kind !== 'bar' && <Icon name="people" size={12} />}</span>;
   return <button type="button" data-event={event.id} tabIndex={ghost ? -1 : 0} aria-hidden={ghost || undefined}
-    className={`chip ${kind} ${event.showAs}${selected ? ' on' : ''}${before ? ' before' : ''}${after ? ' after' : ''}${short ? ' short' : ''}${dimmed ? ' dimmed' : ''}${ghost ? ' ghost' : ''}`}
+    className={`chip ${kind} ${event.showAs}${selected ? ' on' : ''}${before ? ' before' : ''}${after ? ' after' : ''}${short ? ' short' : ''}${slim ? ' slim' : ''}${dimmed ? ' dimmed' : ''}${ghost ? ' ghost' : ''}`}
     style={{ ...color, ...style }} aria-label={describe(event)} aria-haspopup="dialog" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight Alt+Shift+ArrowUp Alt+Shift+ArrowDown Delete"
     onPointerDown={e => { e.stopPropagation(); if (e.button === 0) onGrab?.(e, event, null); }}
     onClick={e => { e.stopPropagation(); cal.set({ selected: event.id, peek: { id: event.id, anchor: e.currentTarget, focus: e.detail === 0 } }); }}

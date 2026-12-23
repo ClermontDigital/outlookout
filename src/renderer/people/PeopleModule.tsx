@@ -52,11 +52,11 @@ export default function PeopleModule() {
         : !shown.length ? <div className="mod-blank"><Icon name={query ? 'search' : 'people'} size={40} /><h3>{query ? 'No one found' : 'No contacts yet'}</h3><p>{query ? `Nobody matches “${query.trim()}”${account ? ` in ${name(account)}` : ''}.` : 'People you add, and contacts from your accounts, are kept here.'}</p>{query ? <Button onClick={() => people.set({ search: '', account: null })}>Clear search</Button> : <Button icon="person_add" onClick={() => void newContact()}>New contact</Button>}</div>
         : <ContactList ref={list} contacts={shown} selected={selected} />}
     </section>
-    <main className="mod-card people-card" data-pane aria-label="Contact">
+    <section className="mod-card people-card" data-pane aria-label="Contact">
       {editing ? <ContactForm key={editing.id ?? 'new'} initial={editing} />
         : current ? <ContactCard contact={current} account={accounts.length > 1 ? name(current.accountId) : ''} />
         : <div className="mod-blank"><Icon name="contact_card" size={48} /><h3>{items.length ? 'Choose someone to see their details' : 'Contact details show here'}</h3></div>}
-    </main>
+    </section>
     <EventDialog />
   </div>;
 }

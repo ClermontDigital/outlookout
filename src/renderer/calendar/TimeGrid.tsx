@@ -8,6 +8,8 @@ import * as L from './layout.ts';
 import { cal, change, fmt, goTo, longDay, newEvent, quickAdd, setView, time, useEventColor } from './store.ts';
 
 const HOUR_PX = 48, BAR = 24, HEAD = 48, LANES = 4;
+/** How tall a block is, and how many lines of its title fit. */
+const size = (s: { from: number; to: number }) => { const height = Math.max(22, (s.to - s.from) / 60 * HOUR_PX - 2); return { height, ['--lines' as string]: Math.max(1, Math.floor((height - 6) / 16)) }; };
 type Hit = { day: number; minute: number; allDay: boolean };
 
 /** Day, Work Week and Week: hours down the side, a column for each day, long events in a row on top. */
@@ -150,15 +152,15 @@ export function TimeGrid({ days, events, now }: { days: number[]; events: Calend
               return <div key={i} role="gridcell" data-cell tabIndex={home.day === d && home.minute === minute ? 0 : -1} aria-label={`${longDay(d)}, ${time(from)}`} aria-selected={Boolean(inSlot(from, to))}
                 className={'tg-cell' + (work && !L.isWeekend(d) ? ' work' : '') + (L.sameDay(d, now) ? ' today' : '')}
                 onPointerDown={e => choose(e, hit(e.clientX, e.clientY))} onDoubleClick={() => newEvent({}, slot ?? { start: from, end: to, allDay: false })} onContextMenu={e => menu(e, { start: from, end: to, allDay: false })}>
-                {segments[i]!.filter(s => Math.min(47, Math.floor(s.from / 30)) === r).map(s => <EventChip key={`${s.event.id}:${s.event.start}`} event={s.event} kind="block" color={color(s.event)} before={s.before} after={s.after} short={s.to - s.from < 60} dimmed={ghost?.id === s.event.id} onGrab={grab}
-                  style={{ top: (s.from - minute) / 60 * HOUR_PX, height: Math.max(22, (s.to - s.from) / 60 * HOUR_PX - 2), left: `calc((100% - 10px) * ${s.col / s.cols} + 1px)`, width: `calc((100% - 10px) * ${s.span / s.cols} - 2px)` }} />)}
+                {segments[i]!.filter(s => Math.min(47, Math.floor(s.from / 30)) === r).map(s => <EventChip key={`${s.event.id}:${s.event.start}`} event={s.event} kind="block" color={color(s.event)} before={s.before} after={s.after} short={s.to - s.from < 60} slim={s.cols - s.span > 1} dimmed={ghost?.id === s.event.id} onGrab={grab}
+                  style={{ top: (s.from - minute) / 60 * HOUR_PX, ...size(s), left: `calc((100% - 10px) * ${s.col / s.cols} + 1px)`, width: `calc((100% - 10px) * ${s.span / s.cols} - 2px)` }} />)}
                 {slot && !slot.allDay && slot.start >= from && slot.start < to && quick && <div className="quick-slot" style={{ height: Math.max(24, (Math.min(slot.end, L.addDays(d, 1)) - slot.start) / L.HOUR * HOUR_PX) }}>{quick}</div>}
               </div>;
             })}
           </div>;
         })}
         <div className="tg-area" ref={area} aria-hidden="true">
-          {ghostSegments.map((s, i) => s && <EventChip key={i} event={s.event} kind="block" color={color(s.event)} before={s.before} after={s.after} short={s.to - s.from < 60} ghost style={{ top: s.from / 60 * HOUR_PX, height: Math.max(22, (s.to - s.from) / 60 * HOUR_PX - 2), left: `calc(${i / n * 100}% + 1px)`, width: `calc(${100 / n}% - 12px)` }} />)}
+          {ghostSegments.map((s, i) => s && <EventChip key={i} event={s.event} kind="block" color={color(s.event)} before={s.before} after={s.after} short={s.to - s.from < 60} ghost style={{ top: s.from / 60 * HOUR_PX, ...size(s), left: `calc(${i / n * 100}% + 1px)`, width: `calc(${100 / n}% - 12px)` }} />)}
           {now >= first && now < end && <i className="tg-now" style={{ top: L.minuteOf(now) / 60 * HOUR_PX }}><b style={{ left: `${L.daysBetween(first, now) / n * 100}%`, width: `${100 / n}%` }} /></i>}
         </div>
       </div>

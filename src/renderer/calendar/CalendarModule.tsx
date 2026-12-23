@@ -59,7 +59,7 @@ export default function CalendarModule() {
         <input type="checkbox" checked={!hidden.includes(a.id)} onChange={() => toggleCalendar(a.id)} /><span>{a.name || a.email}</span></label></li>)}</ul>
       {!accounts.length && <p className="mod-note">Add an account to see its calendar here.</p>}
     </aside>}
-    <main className="mod-card calendar-main" data-pane aria-label="Calendar" aria-busy={loading}>
+    <section className="mod-card calendar-main" data-pane aria-label="Calendar" aria-busy={loading}>
       <header className="cal-head">
         <button className="icon-btn" aria-label={paneOpen ? 'Hide the calendar pane' : 'Show the calendar pane'} aria-pressed={paneOpen} onClick={() => void saveSettings({ folderPaneOpen: !paneOpen })}><Icon name="panel_left" /></button>
         <Button onClick={() => goTo(Date.now())} disabled={L.sameDay(date, now)}>Today</Button>
@@ -77,7 +77,7 @@ export default function CalendarModule() {
         : view === 'month' ? <MonthGrid days={days} events={visible} now={now} month={day} />
         : view === 'agenda' ? (loaded ? <Agenda days={days} events={visible} now={now} /> : <div className="mod-blank" />)
         : <TimeGrid days={days} events={visible} now={now} />}
-    </main>
+    </section>
     {picking && <Popup anchor={picking} label="Go to a date" className="date-popup" onClose={() => setPicking(null)}><MonthNavigator value={day} isBold={d => bold.has(d)} onPick={d => { goTo(d); setPicking(null); }} /></Popup>}
     <EventPeek />
     <EventDialog />

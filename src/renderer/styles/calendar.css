@@ -13,7 +13,7 @@
 .cal-view { flex: 1; min-height: 0; overflow: auto; }
 
 /* ---- hours ---- */
-.time-grid { overflow: hidden scroll; overscroll-behavior: contain; }
+.time-grid { overflow: hidden scroll; overflow-anchor: none; overscroll-behavior: contain; }
 .tg-row { display: grid; grid-template-columns: 56px repeat(var(--days), minmax(0, 1fr)); }
 .tg-top { position: sticky; top: 0; z-index: 6; background: var(--list-bg); border-bottom: 1px solid var(--border); box-shadow: 0 2px 4px rgb(0 0 0 / .06); }
 .tg-head { border-left: 1px solid var(--border); border-top: 3px solid transparent; } .tg-head button { display: flex; align-items: baseline; gap: 6px; width: 100%; height: 45px; padding: 8px; border: 0; background: none; overflow: hidden; white-space: nowrap; } .tg-head button:hover { background: var(--hover); }
@@ -35,7 +35,8 @@
 .chip-bar { flex: none; width: 5px; background: var(--bar); } .chip-text { flex: 1; min-width: 0; padding: 2px 4px 2px 6px; } .chip b { font-weight: 600; } .chip-where, .chip-when { color: var(--text2); }
 .chip:hover { z-index: 3; filter: brightness(.97); } :root[data-base=dark] .chip:hover { filter: brightness(1.12); }
 .chip.on { z-index: 3; border-color: var(--bar); box-shadow: 0 0 0 1px var(--bar), 0 2px 8px rgb(0 0 0 / .22); } .chip:focus-visible { outline: 2px solid var(--text); outline-offset: 0; z-index: 3; }
-.chip.block { flex-direction: row; } .chip.block .chip-text { display: flex; flex-direction: column; overflow: hidden; } .chip.block .chip-text > * { overflow: hidden; text-overflow: ellipsis; } .chip.block b { flex: none; max-height: 48px; } .chip.block.short .chip-text { display: block; white-space: nowrap; text-overflow: ellipsis; } .chip.block.short .chip-where { margin-left: 6px; }
+.chip.block { flex-direction: row; } /* Lines that don't fit wrap into a second column, which is cut off, so no line is ever sliced in half. */
+.chip.block .chip-text { display: flex; flex-flow: column wrap; overflow: hidden; } .chip.block .chip-text > * { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .chip.block b { display: -webkit-box; -webkit-line-clamp: min(3, var(--lines)); -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere; } .chip.slim .chip-icons { display: none; } .chip.block.short .chip-text { display: block; white-space: nowrap; text-overflow: ellipsis; } .chip.block.short :is(b, .chip-where) { display: inline; } .chip.block.short .chip-where { margin-left: 6px; }
 .chip.bar { height: 22px; left: 2px; } .chip.bar .chip-text { padding: 2px 4px 2px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .chip-time { margin-right: 4px; color: var(--text2); } .chip.bar .chip-where { margin-left: 6px; } .chip.bar b { font-weight: 400; }
 .chip.before { border-top-left-radius: 0; border-bottom-left-radius: 0; } .chip.after { border-top-right-radius: 0; border-bottom-right-radius: 0; } .chip.block.before { border-radius: 0 0 var(--radius) var(--radius); } .chip.block.after { border-radius: var(--radius) var(--radius) 0 0; }
 .chip-icons { display: flex; flex: none; gap: 2px; align-self: flex-end; padding: 4px 4px 4px 0; color: var(--text2); } .chip-icons:empty { display: none; }

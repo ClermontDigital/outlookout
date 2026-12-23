@@ -19,7 +19,7 @@ export interface Rows<T> { items: T[]; loaded: boolean; loading: boolean; error:
 export function createRows<T extends { id: number }>(fetch: () => Promise<T[]>) {
   const store = createStore<Rows<T>>({ items: [], loaded: false, loading: false, error: '' });
   const pending = new Map<number, { row: T | null }>();
-  let base: T[] = [], ticket = 0, temporary = -1;
+  let base: T[] = [], ticket = 0, temporary = Number.MIN_SAFE_INTEGER;
   const publish = (patch: Partial<Rows<T>> = {}) => {
     const items = base.flatMap(r => { const p = pending.get(r.id); return p ? p.row ?? [] : r; });
     for (const [id, p] of pending) if (p.row && !base.some(r => r.id === id)) items.push(p.row);
@@ -50,7 +50,7 @@ export function createRows<T extends { id: number }>(fetch: () => Promise<T[]>) 
     finally { if (pending.get(id) === mark) pending.delete(id); publish(); }
   }
   /** Save a row; one without an id is new. Resolves to undefined when it couldn't be saved. */
-  const save = (row: T, run: () => Promise<T>) => { const id = row.id || temporary--; return change(id, row, run, saved => put(saved, id)); };
+  const save = (row: T, run: () => Promise<T>) => { const id = row.id || temporary++; return change(id, row, run, saved => put(saved, id)); };
   const remove = (id: number, run: () => Promise<unknown>) => change(id, null, async () => { await run(); return true; }, () => { base = base.filter(r => r.id !== id); });
   return { ...store, reload, put, save, remove };
 }
