@@ -121,7 +121,8 @@ export class ImapProvider implements Provider {
       if (quick && this.inbox().remoteId) return this.syncInbox();
       const status = await this.list(), { store, accountId } = this.ctx;
       if (quick) return this.syncInbox();
-      const due = store.folders(accountId).filter(f => f.remoteId && this.plans.get(f.remoteId)?.selectable && !this.unchanged(f, status.get(f.remoteId)))
+      // Counts for the folder that's open can be out of date, so that one is always read again.
+      const open = this.main.live?.mailbox, due = store.folders(accountId).filter(f => f.remoteId && this.plans.get(f.remoteId)?.selectable && (open && open.path === f.remoteId || !this.unchanged(f, status.get(f.remoteId))))
         .sort((a, b) => importance(a.role) - importance(b.role));
       this.todo = { done: 0, total: due.reduce((n, f) => n + Math.max(0, (status.get(f.remoteId!)?.messages ?? 0) - this.count(f.id)), 0) };
       for (const f of due) {
@@ -178,13 +179,14 @@ export class ImapProvider implements Provider {
       const uids = near ? Array.from({ length: at.next - old.next }, (_, i) => old.next + i) : (await this.search(c, { uid: `${old.next}:*`, deleted: false })).filter(u => u >= old.next);
       if (!await this.download(f, this.unknown(id, uids), false)) return;
     }
-    const swept = await this.flags(f, at.modseq, old);
+    const { swept, strays } = await this.flags(f, at.modseq, old);
     const extra = () => { const l = this.main.live; return (l?.mailbox && l.mailbox.path === f.remoteId ? l.mailbox.exists : box.exists) - this.count(id); };
-    if (f.complete && extra() !== old.extra && !await this.compare(f, false)) return;
+    if (f.complete && (strays || extra() !== old.extra) && !await this.compare(f, false)) return;
     if (old.rematch) store.dropUnmatched(id);
     const waiting = store.pendingOps(this.ctx.accountId) > 0;
     store.setFolderState(id, {
-      cursor: JSON.stringify({ next: Math.max(at.next, old.next), extra: extra(), unseen: swept?.unseen ?? old.unseen, swept: swept?.at ?? old.swept } satisfies Mark),
+      // It also leaves out messages being moved or deleted, so the lists are compared once more when those are done.
+      cursor: JSON.stringify({ next: Math.max(at.next, old.next), extra: waiting ? -1 : extra(), unseen: swept?.unseen ?? old.unseen, swept: swept?.at ?? old.swept } satisfies Mark),
       // The store ignores news about messages with changes still queued, so ask for it again once those are through.
       modseq: waiting && f.modseq ? f.modseq : at.modseq, complete: true, syncedAt: Date.now(),
     });
@@ -304,9 +306,12 @@ export class ImapProvider implements Provider {
   }
 
   /** Bring read, flagged and similar marks up to date. */
-  private async flags(f: FolderRec, now: string | null, old: Mark): Promise<{ at: number; unseen: number } | null> {
+  private async flags(f: FolderRec, now: string | null, old: Mark): Promise<{ swept?: { at: number; unseen: number }; strays?: boolean }> {
     const { store, accountId } = this.ctx, { c, box } = await this.open(f), keywords = canKeep(c, '\\*'), first = f.syncedAt === null;
+    let strays = false; // news about messages that aren't here: no longer marked as deleted, perhaps
     const apply = (list: FetchMessageObject[]) => {
+      const there = list.filter(m => !isDeleted(m.flags)).map(m => m.uid);
+      strays ||= there.length > store.db.get<{ n: number }>(`SELECT COUNT(*) n FROM messages WHERE folder_id=? AND uid IN (${there.join(',')})`, f.id)!.n;
       const mine = keywords ? null : new Map(list.length ? store.db.all<{ uid: number; flag: number }>(`SELECT uid, flag FROM messages WHERE folder_id=? AND uid IN (${list.map(m => m.uid).join(',')})`, f.id).map(r => [r.uid, r.flag]) : []);
       store.updateStates(accountId, list.filter(m => !isDeleted(m.flags)).map((m): RemoteState => {
         const s = toState(m.flags!, keywords);
@@ -325,15 +330,15 @@ export class ImapProvider implements Provider {
       if (this.alive(f.id)) apply(batch);
     };
     if (now && f.modseq && c.enabled.has('CONDSTORE')) {
-      if (now === f.modseq || !box.exists) return null;
+      if (now === f.modseq || !box.exists) return {};
       const gone: number[] = [], on = (e: { path: string; uid?: number; earlier?: boolean }) => { if (e.uid && e.path === f.remoteId) gone.push(e.uid); };
       c.on('expunge', on);
       try { await read('1:*', f.modseq); } finally { c.off('expunge', on); }
       for (let n = 0; n < gone.length && this.alive(f.id); n += 500) { store.removeRemote(f.id, gone.slice(n, n + 500).map(u => imapKey(f.id, u))); await tick(); }
-      return null;
+      return { strays };
     }
     // Without a change log: ask which messages are unread and which are flagged, and compare. Everything is right already after a first download.
-    if (!first && f.role === 'inbox' && f.complete && !this.news.other && Date.now() - old.swept < SWEEP && old.unseen >= 0 && this.unseenHere(f.id) === old.unseen) return null;
+    if (!first && f.role === 'inbox' && f.complete && !this.news.other && Date.now() - old.swept < SWEEP && old.unseen >= 0 && this.unseenHere(f.id) === old.unseen) return {};
     const unseen = new Set(await this.search(c, { seen: false })), flagged = new Set(await this.search(c, { flagged: true, deleted: false }));
     for (const page of this.known(f.id)) {
       const off = page.filter(m => Boolean(m.is_read) === unseen.has(m.uid) || (m.flag === 1) !== flagged.has(m.uid));
@@ -342,7 +347,7 @@ export class ImapProvider implements Provider {
     }
     const recent = first ? [] : store.db.all<{ uid: number }>('SELECT uid FROM messages WHERE folder_id=? AND uid IS NOT NULL ORDER BY uid DESC LIMIT 200', f.id).map(r => r.uid);
     if (recent.length) await read(ranges(recent)); // replied, forwarded and categories, where they're likely to have changed
-    return { at: Date.now(), unseen: unseen.size };
+    return { swept: { at: Date.now(), unseen: unseen.size }, strays: strays || !first && old.extra !== 0 };
   }
   private unseenHere(id: number) { return this.ctx.store.db.get<{ n: number }>('SELECT COUNT(*) n FROM messages WHERE folder_id=? AND is_read=0 AND uid IS NOT NULL', id)!.n; }
 
