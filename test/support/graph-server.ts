@@ -356,7 +356,7 @@ export class GraphServer {
     if (!e || (n !== undefined && (e.cancelled.has(i) || i >= (e.count ?? 0)))) return null;
     if (!/outlook\.timezone="UTC"/.test(headers.prefer ?? '')) no(400, 'TestExpectsUtc', 'Lookout should always ask for UTC.');
     const { start, end } = this.span(e, i), when = { start: dt(start), end: dt(end) }, name = `AAk-${id}=`, master = `AAk-${key}=`;
-    const body = /outlook\.body-content-type="text"/.test(headers.prefer ?? '') ? { contentType: 'text', content: String(e.props.body.content).replace(/<[^>]+>/g, '') } : e.props.body;
+    const body = /outlook\.body-content-type="text"/.test(headers.prefer ?? '') && /html/i.test(e.props.body.contentType) ? { contentType: 'text', content: String(e.props.body.content).replace(/<[^>]+>/g, '') } : e.props.body;
     if (n === undefined) return { ...e.props, body, ...when, id: name, type: e.every ? 'seriesMaster' : 'singleInstance', seriesMasterId: null, ...(e.every ? { recurrence: { pattern: { type: 'daily', interval: e.every }, range: { type: 'numbered', numberOfOccurrences: e.count } } } : {}) };
     // Unchanged occurrences come bare; their details are the series'.
     return e.changed.has(i) ? { ...e.props, body, ...e.changed.get(i), ...when, id: name, type: 'exception', seriesMasterId: master } : { id: name, type: 'occurrence', seriesMasterId: master, ...when };
