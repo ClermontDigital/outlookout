@@ -117,6 +117,10 @@ export interface HostApi {
   'host.pickSave': (suggested: string, kind: 'mbox' | 'folder' | 'theme') => Promise<string | null>;
   'host.saveText': (suggested: string, text: string) => Promise<string | null>;
   'host.print': (messageId: number) => Promise<void>;
+  /** Moves the message on screen by this many pages. "end" when it can't go further, null when it isn't on screen (yet). */
+  'host.turnPage': (messageId: number, pages: number) => Promise<'moved' | 'end' | null>;
+  /** Marks these words in the message on screen and shows the nth of them, counted from 0 and going round. No words clears the marks. */
+  'host.findInMessage': (messageId: number, words: string, nth: number) => Promise<{ count: number; at: number } | null>;
   'host.showDataFolder': () => void;
   'host.setTitleColors': (bg: string, fg: string, page: string) => void;
   'host.setDefaultMailApp': () => boolean;

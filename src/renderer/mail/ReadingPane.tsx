@@ -9,6 +9,8 @@ import { Avatar, Button, openMenu, type MenuItem } from '../lib/ui.tsx';
 import * as act from './actions.ts';
 import { folderById } from './folders.ts';
 import { bytes, clock, count, fullTime, nameOf, plural, senderOf, span, subjectOf } from './format.ts';
+import { FindBar } from './FindBar.tsx';
+import { readingKey } from './keys.ts';
 import { list, useMailList } from './list.ts';
 import { Chip } from './MessageList.tsx';
 
@@ -127,9 +129,10 @@ const withPictures = new Set<number>();
 export function Message({ id, row, onGone }: { id: number; row?: MessageRow; onGone?: () => void }) {
   const { detail: d, missing, error, body } = useDetail(id);
   const settings = useStore(s => s.settings), cats = useStore(s => s.categories);
-  const [, redraw] = useState(0);
+  const [, redraw] = useState(0), [find, setFind] = useState({ id: 0, asked: 0 }), [loaded, setLoaded] = useState(0);
   const page = useRef<HTMLElement>(null);
   useArrive(page, id, el => el.children, { from: .25, ms: 160, still: true });
+  useEffect(() => on('command', e => { if (e.command === 'find' && page.current?.querySelector('iframe')?.checkVisibility() && !document.querySelector('dialog[open]')) setFind(f => ({ id, asked: f.asked + 1 })); }), [id]);
   const m = d ? { ...d, ...(row ? { isRead: row.isRead, flag: row.flag, categories: row.categories } : {}) } : row;
   if (missing) return <div className="mw-reading mw-none"><Icon name="mail_dismiss" size={56} /><p>This message has been moved or deleted.</p></div>;
   if (!m) return <div className="mw-reading mw-none">{error ? <><Icon name="warning" size={48} /><p>{error}</p></> : null}</div>;
@@ -138,7 +141,7 @@ export function Message({ id, row, onGone }: { id: number; row?: MessageRow; onG
   const query = [pictures && 'images=1', dark && 'dark=1', body && `v=${body}`].filter(Boolean).join('&'), zoom = settings.zoom > 0 ? settings.zoom : 100;
   const showPictures = () => { withPictures.add(id); redraw(n => n + 1); };
   const respond = [['Reply', 'arrow_reply', 'reply'], ['Reply All', 'arrow_reply_all', 'replyAll'], ['Forward', 'arrow_forward', 'forward']] as const;
-  return <article ref={page} className="mw-reading" data-pane="reading" tabIndex={0} aria-label={`${subjectOf(m)}, from ${senderOf(m)}`}>
+  return <article ref={page} className="mw-reading" data-pane="reading" tabIndex={0} aria-label={`${subjectOf(m)}, from ${senderOf(m)}`} onKeyDown={e => readingKey(e, id)}>
     <header className="mw-msg-head">
       <div className="mw-msg-title"><h1 className="selectable" title={subjectOf(m)}>{subjectOf(m)}</h1>{m.importance === 2 && <span className="mw-is-high" title="High importance"><Icon name="important" filled /></span>}</div>
       {m.categories.length > 0 && <div className="mw-msg-cats">{m.categories.map(n => <Chip key={n} name={n} c={cats.find(c => c.name === n)} />)}</div>}
@@ -162,12 +165,13 @@ export function Message({ id, row, onGone }: { id: number; row?: MessageRow; onG
       {d?.invite && d.invite.method !== 'REPLY' && <Invite m={d} />}
       {d && <Attachments m={d} />}
     </header>
+    {find.id === id && <FindBar id={id} asked={find.asked} loaded={loaded} onClose={() => setFind(f => ({ ...f, id: 0 }))} />}
     <div className="mw-msg-body">
       {!d ? (error ? <div className="mw-body-note"><Icon name="warning" size={32} /><p>{error}</p></div> : null)
         : d.body === 'pending' ? <div className="mw-body-note" role="status"><div className="mw-progress" /><p>Downloading this message…</p></div>
         : d.body === 'unavailable' ? <div className="mw-body-note"><Icon name="mail_error" size={40} /><p>{d.bodyError ?? "This message's text isn't on this computer yet. It will download when you're back online."}</p><Button onClick={act.sync}>Try again</Button></div>
-        // The sandbox has no scripts and no access to this page. Zoom scales the frame, since nothing can reach inside it.
-        : <iframe title="Message text" sandbox="allow-popups allow-popups-to-escape-sandbox" src={`lookout://mail/${id}${query ? `?${query}` : ''}`} style={zoom === 100 ? undefined : { transform: `scale(${zoom / 100})`, width: `${10000 / zoom}%`, height: `${10000 / zoom}%` }} />}
+        // The sandbox has no scripts and no access to this page. Zoom scales the frame, since our styles can't reach inside it.
+        : <iframe title="Message text" onLoad={() => setLoaded(n => n + 1)} sandbox="allow-popups allow-popups-to-escape-sandbox" src={`lookout://mail/${id}${query ? `?${query}` : ''}`} style={zoom === 100 ? undefined : { transform: `scale(${zoom / 100})`, width: `${10000 / zoom}%`, height: `${10000 / zoom}%` }} />}
     </div>
   </article>;
 }

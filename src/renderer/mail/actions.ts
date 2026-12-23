@@ -1,5 +1,5 @@
 import type { ComposeMode, FlagState, Folder, MessageRow } from '../../shared/types.ts';
-import { call, shortcut } from '../lib/api.ts';
+import { call, command, shortcut } from '../lib/api.ts';
 import { attempt, get, openDialog, set, toast } from '../lib/store.ts';
 import type { MenuItem } from '../lib/ui.tsx';
 import { byRole, folderById, isMailbox, moveItems } from './folders.ts';
@@ -112,7 +112,8 @@ export const moveMenu = (t: Target): MenuItem[] => t.ids.length ? moveItems(acco
 export function messageMenu(t: Target): MenuItem[] {
   const one = t.ids.length === 1 ? t.rows[0] : undefined, unread = anyUnread(t);
   return [
-    ...(one ? [{ label: 'Open', icon: 'mail_read', run: () => openInWindow(one) }, { label: 'Quick print', icon: 'print', shortcut: shortcut('Ctrl+P'), run: () => print(t) }, 'separator' as const,
+    ...(one ? [{ label: 'Open', icon: 'mail_read', run: () => openInWindow(one) }, { label: 'Quick print', icon: 'print', shortcut: shortcut('Ctrl+P'), run: () => print(t) },
+      ...(document.querySelector('.mw-msg-body > iframe') ? [{ label: 'Find in this message', icon: 'search', shortcut: 'F4', run: () => command('find') }] : []), 'separator' as const,
       { label: 'Reply', icon: 'arrow_reply', shortcut: shortcut('Ctrl+R'), run: () => compose('reply', t) }, { label: 'Reply all', icon: 'arrow_reply_all', shortcut: shortcut('Ctrl+Shift+R'), run: () => compose('replyAll', t) },
       { label: 'Forward', icon: 'arrow_forward', shortcut: shortcut('Ctrl+F'), run: () => compose('forward', t) }, 'separator' as const] : []),
     { label: unread ? 'Mark as read' : 'Mark as unread', icon: unread ? 'mail_read' : 'mail_unread', run: () => setRead(t, unread) },

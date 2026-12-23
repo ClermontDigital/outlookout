@@ -10,6 +10,7 @@ import type { EngineApi, Handlers, HostApi, Method } from '../shared/api.ts';
 import type { LookoutEvent } from '../shared/types.ts';
 import { canOpen, fileName } from '../shared/unsafe.ts';
 import { EngineHost } from './engine-host.ts';
+import { findWords, turnPage } from './message-frame.ts';
 
 const mac = process.platform === 'darwin', win = process.platform === 'win32';
 const demo = process.argv.includes('--demo');
@@ -135,7 +136,7 @@ function harden(contents: WebContents) {
     if (i.type !== 'keyDown' || !contents.focusedFrame?.url.startsWith('lookout://mail/')) return;
     // F3 and F6 matter most here: they are how someone without a mouse gets back out of the message.
     const mod = mac ? i.meta : i.control, key = i.key.length === 1 ? i.key.toLowerCase() : i.key;
-    if (!(mod && (mac ? /^([nrfdutezpo1-4,]|Enter)$/ : /^([nrfdquezpo1-4,]|Enter)$/).test(key)) && !(mod && i.shift && /^[vmi]$/.test(key)) && !(mac && i.control && key === 'e') && !/^(Delete|Backspace|F3|F6|F9|Insert|Escape)$/.test(key)) return;
+    if (!(mod && (mac ? /^([nrfdutezpo1-4,]|Enter)$/ : /^([nrfdquezpo1-4,]|Enter)$/).test(key)) && !(mod && i.shift && /^[vmi]$/.test(key)) && !(mac && i.control && key === 'e') && !/^(Delete|Backspace|F3|F4|F6|F9|Insert|Escape| )$/.test(key)) return;
     e.preventDefault();
     contents.send('event', { type: 'key', key, mod, shift: i.shift, alt: i.alt, ctrl: i.control } satisfies LookoutEvent);
   });
@@ -272,6 +273,8 @@ const host: Handlers<HostApi> = {
       await new Promise<void>(r => w.webContents.print({}, () => r()));
     } finally { w.destroy(); }
   },
+  'host.turnPage': (messageId, pages) => { const c = caller.getStore(); return c ? turnPage(c, messageId, pages) : Promise.resolve(null); },
+  'host.findInMessage': (messageId, words, nth) => { const c = caller.getStore(); return c ? findWords(c, messageId, words, nth) : Promise.resolve(null); },
   'host.showDataFolder': () => { void shell.openPath(dataDir); },
   'host.setTitleColors': (bg, fg, page) => {
     if (![bg, fg, page].every(isColor) || (look.bg === bg && look.fg === fg && look.page === page)) return;
@@ -350,7 +353,7 @@ function buildMenu() {
     { label: APP_NAME, submenu: [{ role: 'about' }, { type: 'separator' }, cmd('Settings…', 'options', 'Cmd+,'), { type: 'separator' }, { role: 'services' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
     { label: 'File', submenu: [cmd('New Email', 'new-mail', 'Cmd+N'), cmd('Send / Receive', 'sync'), cmd('Print…', 'print', 'Cmd+P'), { type: 'separator' }, { role: 'close' }] },
     { role: 'editMenu' },
-    { label: 'View', submenu: [cmd('Mail', 'go-mail', 'Cmd+1'), cmd('Calendar', 'go-calendar', 'Cmd+2'), cmd('People', 'go-people', 'Cmd+3'), cmd('Tasks', 'go-tasks', 'Cmd+4'), { type: 'separator' }, { role: 'togglefullscreen' }, ...(process.env.LOOKOUT_DEV ? [{ role: 'reload' as const }, { role: 'toggleDevTools' as const }] : [])] },
+    { label: 'View', submenu: [cmd('Mail', 'go-mail', 'Cmd+1'), cmd('Calendar', 'go-calendar', 'Cmd+2'), cmd('People', 'go-people', 'Cmd+3'), cmd('Tasks', 'go-tasks', 'Cmd+4'), { type: 'separator' }, cmd('Find in Message', 'find', 'F4'), { type: 'separator' }, { role: 'togglefullscreen' }, ...(process.env.LOOKOUT_DEV ? [{ role: 'reload' as const }, { role: 'toggleDevTools' as const }] : [])] },
     { role: 'windowMenu' },
   ]));
 }

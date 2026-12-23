@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { command, isMac, mod, on } from '../lib/api.ts';
+import { call, command, isMac, mod, on } from '../lib/api.ts';
 import { get, openDialog, set, type Module } from '../lib/store.ts';
 import * as act from './actions.ts';
 import { folderById } from './folders.ts';
@@ -21,6 +21,7 @@ export function messageKey({ key: k, mod, shift, alt, ctrl }: Press, t: act.Targ
     if (k === 'Delete' || (isMac && k === 'Backspace')) void act.remove(t, shift);
     else if ((k === 'Backspace' && !shift) || (isMac && ctrl && k === 'e')) void act.archive(t);
     else if (k === 'Insert') act.cycleFlag(t);
+    else if (k === 'F4') command(shift ? 'find-next' : 'find');
     else return false;
     return true;
   }
@@ -58,7 +59,27 @@ function mainKey(p: Press): boolean {
     if (k === 'e') { newFolder(f?.accountId, f?.id ?? null); return true; }
     if (k === 'i' && shift) { const i = get().folders.find(x => x.role === 'inbox' && (!f || x.accountId === f.accountId)); if (i) openFolder(i.id); return true; }
   }
+  if (mail && k === ' ' && !p.mod && !p.alt) { void readOn(shift ? -1 : 1); return true; }
   return mail && messageKey(p, act.selected());
+}
+
+let turning = false;
+/** Move the message on screen by so many pages. A key held down waits for the page before it. */
+export async function turnPage(id: number, pages: number) {
+  if (turning) return null;
+  turning = true;
+  try { return await call('host.turnPage', id, pages); } catch { return null; } finally { turning = false; }
+}
+/** The space bar: down the open message a page at a time, and from its end on to the next message. With Shift, back up. */
+async function readOn(d: 1 | -1) {
+  const { selection } = get(), nothing = !document.querySelector('.mw-reading') || document.querySelector('.mw-body-note');
+  if (selection.length === 1 && (nothing || await turnPage(selection[0]!, d) === 'end')) await list.go(d > 0 ? 'down' : 'up');
+}
+const MOVES: Record<string, number> = { PageDown: 1, PageUp: -1, ArrowDown: .1, ArrowUp: -.1, End: 1e6, Home: -1e6 };
+/** The keys that scroll, while the reading pane itself has the keyboard. In the message's text they work by themselves. */
+export function readingKey(e: React.KeyboardEvent, id: number) {
+  if (e.target !== e.currentTarget || !(e.key in MOVES) || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  e.preventDefault(); void turnPage(id, MOVES[e.key]!);
 }
 
 /** Where the keyboard goes in each area: the area itself, its one stop for the Tab key, what is current, or else its first field or button. */
@@ -77,12 +98,14 @@ export function cyclePane(d: 1 | -1) {
 /** Put the keyboard in the message list, unless it is already somewhere useful. */
 export function focusList() { if (document.activeElement === document.body && !document.querySelector('dialog[open]')) document.querySelector<HTMLElement>('.mw-list-scroll')?.focus({ preventScroll: true }); }
 
-/** Listen for keys pressed in this window, wherever the focus is, except while someone is typing. */
+/** Listen for keys pressed in this window, wherever the focus is. While someone is typing, only the function keys. */
 export function useKeys(handle: (p: Press) => boolean) {
   useEffect(() => {
     const busy = () => !!document.querySelector('dialog[open]');
     const down = (e: KeyboardEvent) => {
       if (e.defaultPrevented || busy() || (isTyping(e.target) && !/^F\d+$/.test(e.key))) return;
+      // On a button or a folder the space bar means that button or folder.
+      if (e.key === ' ' && e.target !== document.body && !(e.target as Element).matches('.mw-reading')) return;
       if (handle(press(e))) e.preventDefault();
     };
     addEventListener('keydown', down);
@@ -110,7 +133,8 @@ export function listKey(e: React.KeyboardEvent): boolean {
   if (e.key in nav) void list.go(nav[e.key as keyof typeof nav], how);
   else if (e.key.toLowerCase() === 'a' && mod(e)) void list.all();
   else if (e.key === ' ' && mod(e) && c && 'row' in c) void list.pick(c, 'toggle');
-  else if (c && 'head' in c && (e.key === 'Enter' || e.key === 'ArrowRight')) { list.toggleGroup(c.head, true); void list.pick({ row: list.geo.blocks[c.head]!.start }).then(() => list.reveal()); }
+  else if (e.key === ' ' && !mod(e) && !e.altKey && !(c && 'head' in c)) void readOn(e.shiftKey ? -1 : 1);
+  else if (c && 'head' in c && (e.key === 'Enter' || e.key === 'ArrowRight' || e.key === ' ')) { list.toggleGroup(c.head, true); void list.pick({ row: list.geo.blocks[c.head]!.start }).then(() => list.reveal()); }
   else if (c && 'row' in c && e.key === 'ArrowLeft') { const g = list.geo.groupOf(c.row); if (!list.geo.blocks[g]?.head) return false; list.toggleGroup(g, false); void list.pick({ head: g }); list.reveal(); }
   else if (c && 'row' in c && e.key === 'Enter' && !mod(e)) { const r = list.row(c.row); if (r) act.openInWindow(r); }
   else return false;
