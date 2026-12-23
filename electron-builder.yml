@@ -41,5 +41,6 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   license: LICENSE
+  include: build/installer.nsh
   # Uninstalling must never delete someone's mail.
   deleteAppDataOnUninstall: false

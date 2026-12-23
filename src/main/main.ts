@@ -12,10 +12,15 @@ import { TEXT_SIZES } from '../shared/themes.ts';
 import { canOpen, fileName } from '../shared/unsafe.ts';
 import { EngineHost } from './engine-host.ts';
 import { findWords, turnPage } from './message-frame.ts';
+import { source, Updates, type Hop } from './update.ts';
+import { installedOnWindows, installerFor, makingWay } from './update-install.ts';
 
 const mac = process.platform === 'darwin', win = process.platform === 'win32';
 const demo = process.argv.includes('--demo');
 const arg = (name: string) => process.argv.find(a => a.startsWith(`--${name}=`))?.slice(name.length + 3);
+/** The version before this one tries whether this one starts, on an empty folder, before it makes way for it. The exit code is the answer. */
+const trial = process.argv.includes('--trial');
+if (trial) { app.commandLine.appendSwitch('use-mock-keychain'); app.dock?.hide(); }
 
 app.setName(APP_NAME);
 // Looking up a link's address before it is clicked tells its owner the message was read, and page policies don't cover it.
@@ -41,12 +46,16 @@ let quitting = false;
 let leaving = false;
 
 // ---- one copy at a time: two processes must never share a mail store ---------------------------
-if (!app.requestSingleInstanceLock()) app.quit();
-else {
-  app.on('second-instance', (_e, argv) => { focusMain(); const m = argv.find(a => a.startsWith('mailto:')); if (m) void openMailto(m); });
-  app.on('open-url', (e, url) => { e.preventDefault(); void app.whenReady().then(() => openMailto(url)); });
+const updatesDir = path.join(base, 'Updates');
+if (win && existsSync(updatesDir)) void makingWay(updatesDir).then(yes => { if (yes) app.exit(0); else begin(); }); else begin();
+function begin() {
+  if (!app.requestSingleInstanceLock()) { app.quit(); return; }
+  app.on('second-instance', (_e, argv) => { const m = argv.find(a => a.startsWith('mailto:')); if (comeBack(m)) return; focusMain(); if (m) void openMailto(m); });
+  app.on('open-url', (e, url) => { e.preventDefault(); if (!comeBack(url)) void app.whenReady().then(() => openMailto(url)); });
   void app.whenReady().then(start);
 }
+/** Somebody opens Outlookout while it is closing to be replaced. Then it opens again afterwards, whatever was planned. */
+function comeBack(mailto?: string) { if (!leaving) return false; again = [...again ?? STAY, ...(mailto ? [mailto] : [])]; return true; }
 
 async function openMailto(url: string) { if (/^mailto:/i.test(url)) await host['host.compose']({ mode: 'new', mailto: url }); }
 function focusMain() { if (!main) createMain(); else { if (main.isMinimized()) main.restore(); if (arg('hidden') === undefined) { main.show(); main.focus(); } } }
@@ -144,6 +153,7 @@ function createWindow(view: string, params: Record<string, string>, opts: Electr
     ...opts,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false, spellcheck: true, zoomFactor: look.size / 100 },
   });
+  if (win) { const down = () => { goingDown = performance.now(); updates.halt(); }; w.on('query-session-end', down); w.on('session-end', down); }
   const q = new URLSearchParams({ view, page: look.page, ...params });
   void w.loadURL(`${APP_ORIGIN}/index.html?${q}`);
   w.once('ready-to-show', () => { if (arg('hidden') === undefined) appear(w); });
@@ -337,8 +347,11 @@ const host: Handlers<HostApi> = {
   'host.turnPage': (messageId, pages) => { const c = caller.getStore(); return c ? turnPage(c, messageId, pages) : Promise.resolve(null); },
   'host.findInMessage': (messageId, words, nth) => { const c = caller.getStore(); return c ? findWords(c, messageId, words, nth) : Promise.resolve(null); },
   'host.showDataFolder': () => { void shell.openPath(dataDir); },
-  'host.update': () => ({ state: 'off', version: null, progress: null, message: null, checked: null }), 'host.checkUpdate': async () => host['host.update'](), 'host.installUpdate': () => {},
+  'host.update': () => updates.status,
+  'host.checkUpdate': () => updates.check(true),
+  'host.installUpdate': async () => { if (quitting || !await updates.prepare()) return; again = STAY; app.quit(); },
   'host.setTitleColors': (bg, fg, page) => {
+    if (trial) app.exit(0); // the window is there, and the engine has given it its settings
     if (![bg, fg, page].every(isColor) || (kept && look.bg === bg && look.fg === fg && look.page === page)) return;
     look = { ...look, bg, fg, page }; kept = true; saveLookSoon(); // not at every step of a colour being dragged
     for (const w of BrowserWindow.getAllWindows()) w.setBackgroundColor(page);
@@ -352,6 +365,26 @@ const host: Handlers<HostApi> = {
     return r.response === 0;
   },
 };
+
+// ---- newer versions ----------------------------------------------------------------------------
+/** A session of its own, which leaves nothing on the disk, sends no cookies, and says nothing about the computer or the person. The computer's proxy settings count here too. */
+const hop: Hop = (url, headers, signal) => new Promise((resolve, reject) => {
+  const own = session.fromPartition('updates'); own.setUserAgent(APP_NAME, 'en');
+  const r = net.request({ url, session: own, redirect: 'manual', credentials: 'omit', cache: 'no-store' }), stop = () => r.abort();
+  for (const [k, v] of Object.entries(headers)) r.setHeader(k, v);
+  signal.addEventListener('abort', stop, { once: true }); if (signal.aborted) stop();
+  r.on('redirect', (status, _method, location) => { resolve({ status, location, body: (async function* () {})() }); r.abort(); });
+  r.on('response', a => resolve({ status: a.statusCode, range: [a.headers['content-range']].flat()[0], body: a as unknown as AsyncIterable<Uint8Array> }));
+  r.on('error', reject); r.on('abort', () => reject(signal.reason ?? new Error('stopped'))); r.end();
+});
+const updates = new Updates({
+  version: app.getVersion(), platform: process.platform, arch: mac && app.runningUnderARM64Translation ? 'arm64' : process.arch, dir: updatesDir, source, hop,
+  installer: installerFor(process.platform, process.execPath, updatesDir, process.getSystemVersion()),
+  off: demo ? `${APP_NAME} with sample mail doesn’t update itself.` : !app.isPackaged || !(mac || win) ? 'This copy runs from its source code, so it doesn’t update itself.' : win && !installedOnWindows(process.execPath) ? 'This copy wasn’t put here by the installer, so it can’t update itself.' : null,
+  changed: update => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('event', { type: 'update', update } satisfies OutlookoutEvent); },
+});
+/** What a copy that opens again keeps of the way it was started, and whether it is to open again: null means it isn't. */
+const STAY = process.argv.slice(1).filter(a => /^--(data|hidden)=/.test(a)); let again: string[] | null = null;
 
 // ---- startup -----------------------------------------------------------------------------------
 function start() {
@@ -383,14 +416,16 @@ function start() {
     for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('event', event);
     if (event.type === 'new-mail') notify(event);
     if (event.type === 'settings' && !telling) setTextSize(event.settings.textSize);
+    if (event.type === 'settings') updates.setAuto(event.settings.updates);
     if (event.type === 'reminders') remind(event);
   });
   engine.start();
   createMain();
-  const down = () => { goingDown = performance.now(); answer?.(true); };
+  if (trial) setTimeout(() => app.exit(1), 60_000);
+  const down = () => { goingDown = performance.now(); updates.halt(); answer?.(true); };
   powerMonitor.on('shutdown', down);
   for (const s of ['SIGTERM', 'SIGHUP', 'SIGINT'] as const) process.on(s, () => { down(); app.quit(); });
-  void engine.call('settings.get', []).then(s => setTextSize((s as Settings).textSize), () => {});
+  void engine.call('settings.get', []).then(s => { setTextSize((s as Settings).textSize); void updates.start((s as Settings).updates); }, () => {});
   powerMonitor.on('resume', () => { void engine.call('sync.now', []).catch(() => {}); });
   setInterval(() => { if (net.isOnline() !== online) { online = !online; if (online) void engine.call('sync.now', []).catch(() => {}); } }, 5000);
   const mailto = process.argv.find(a => a.startsWith('mailto:'));
@@ -451,15 +486,16 @@ function buildMenu() {
   ]));
 }
 
-app.on('activate', focusMain);
+app.on('activate', () => { if (!comeBack()) focusMain(); });
 app.on('window-all-closed', () => { if (!mac) app.quit(); });
 let asking: BrowserWindow | null = null, answer: ((go: boolean) => void) | null = null, goingDown = -Infinity;
 /**
  * Mail that hasn't left yet is worth a question, also when it could still be pulled back. Not while the computer is shutting down or
  * someone is logging out: that would hold it up, and the mail goes at the next start. An engine in trouble holds nobody up either.
  */
+const isGoingDown = () => performance.now() - goingDown < 60_000; // someone may have called the shutdown off since
 async function mayQuit(): Promise<boolean> {
-  if (performance.now() - goingDown < 60_000) return true; // someone may have called the shutdown off since
+  if (isGoingDown()) return true;
   const unsent = await Promise.race([engine.call('outbox.unsent', []) as Promise<Unsent[]>, new Promise<null>(r => setTimeout(r, 2000, null))]).catch(() => null);
   if (!unsent?.length) return true;
   const go = await new Promise<boolean>(done => {
@@ -485,7 +521,7 @@ app.on('before-quit', e => {
   if (quitting) { if (arg('hidden') === undefined && asking && !asking.isDestroyed()) asking.focus(); return; }
   quitting = true;
   void (async () => {
-    if (!await mayQuit()) { quitting = false; return; }
+    if (!await mayQuit()) { quitting = false; again = null; void updates.undo(); return; }
     leaving = true;
     // Give compose windows the chance to save, then let the engine close its files properly.
     const open = BrowserWindow.getAllWindows();
@@ -494,6 +530,8 @@ app.on('before-quit', e => {
     await Promise.race([closed, new Promise(r => setTimeout(r, 4000))]);
     await engine.stop();
     if (openDir) await rm(openDir, { recursive: true, force: true }).catch(() => {});
+    // Never while the computer shuts down: an installer that is ended halfway leaves nothing that works. There is always a next time.
+    if ((again || updates.due) && !isGoingDown() && !await updates.install(() => isGoingDown() ? 'leave' : again) && again && !isGoingDown()) app.relaunch({ args: again });
     closedProperly = true;
     app.quit();
   })();
