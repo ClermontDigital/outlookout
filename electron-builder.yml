@@ -42,5 +42,6 @@ nsis:
   createDesktopShortcut: true
   license: LICENSE
   include: build/installer.nsh
+  packElevateHelper: false # only for electron-builder's own updater, and build/unpack.nsh counts what is in there
   # Uninstalling must never delete someone's mail.
   deleteAppDataOnUninstall: false

@@ -4,7 +4,7 @@ import { access, mkdir, mkdtemp, readdir, readFile, rm, rmdir, statfs, writeFile
 import os from 'node:os';
 import path from 'node:path';
 import { APP_ID, APP_NAME } from '../shared/brand.ts';
-import { compare, UpdateError, type Installer } from './update.ts';
+import { compare, ROOM, UpdateError, type Installer } from './update.ts';
 
 // Putting a new version in the place of this one. A running program can't be replaced safely, so the last step is left to something that
 // waits until it has ended: on Windows the ordinary installer, on a Mac a few lines of shell. Until then nothing of the present version is touched.
@@ -19,6 +19,11 @@ const leave = (program: string, args: string[], cwd: string) => new Promise<numb
   p.once('error', no); p.once('spawn', () => { p.unref(); ok(p.pid!); });
 });
 
+/** The temporary folder and the one with programs can be on different disks. */
+const room = async (...dirs: string[]) => { for (const d of dirs) { const s = await statfs(d); if (s.bavail * s.bsize < ROOM) throw Object.assign(new Error('full'), { code: 'ENOSPC' }); } };
+/** How the last step went, as far as whatever did it could say. */
+const OUTCOME = 'outcome', said = async (dir: string) => ((await readFile(path.join(dir, OUTCOME), 'utf8').catch(() => '')).trim() || null) as Awaited<ReturnType<Installer['outcome']>>;
+
 /** exe: the running program. dir: where updates are kept. */
 export function installerFor(platform: string, exe: string, dir: string, system: string): Installer { return platform === 'win32' ? windows(exe, dir) : mac(exe, dir, system); }
 
@@ -27,37 +32,45 @@ const uninstaller = (exe: string) => path.join(path.dirname(exe), `Uninstall ${A
 /** Only what the installer put there can be replaced by it. */
 export const installedOnWindows = (exe: string) => existsSync(uninstaller(exe));
 const RUNNING = 'installer.pid', OPEN = 'open';
+/** Where the installer writes down what it put where. electron-builder makes this number out of APP_ID. */
+export const LISTED = 'Software\\76ef0737-bf5e-53ab-b706-da9431464b17';
+/** Only whether it's there: what it says isn't in letters that can be read here, if there's an é in it. */
+const listed = (...what: string[]) => run('reg', ['query', ...what], undefined, 10_000).then(() => true, () => false);
 
 function windows(exe: string, dir: string): Installer {
+  const everyone = `${APP_NAME} was installed for everyone who uses this computer, so an administrator has to install new versions.`;
   return {
     byHand: async () => {
+      // The installer goes to the folder Windows has for this person's copy. If that isn't this one, there would be two of them afterwards.
+      if (!await listed(`HKCU\\${LISTED}`, '/f', path.dirname(exe), '/d', '/e')) return await listed(`HKLM\\${LISTED}`, '/v', 'InstallLocation') ? everyone : `Windows doesn’t have this copy of ${APP_NAME} in its list of apps, so new versions have to be installed by hand.`;
       // Asking for it is the only way to know: what Windows says about a folder's permissions isn't what happens.
       const probe = path.join(path.dirname(exe), `.${process.pid}.tmp`), ok = await writeFile(probe, '').then(() => true, () => false); await rm(probe, { force: true }).catch(() => {});
-      return ok ? null : `${APP_NAME} was installed for everyone who uses this computer, so an administrator has to install new versions.`;
+      return ok ? null : everyone;
     },
     note: async () => null,
-    prepare: async () => {},
+    prepare: () => room(os.tmpdir(), path.dirname(exe)),
     // What electron-builder's own updater passes on. /S: no questions. --updated: keep shortcuts and settings, and wait for the program to end. --force-run: start it afterwards.
-    finish: async (file, again) => { await rm(path.join(dir, OPEN), { force: true }); await writeFile(path.join(dir, RUNNING), String(await leave(file, ['/S', '/currentuser', '--updated', ...(again ? ['--force-run'] : [])], dir))); },
+    finish: async (file, again) => { for (const f of [OPEN, OUTCOME]) await rm(path.join(dir, f), { force: true }); await writeFile(path.join(dir, RUNNING), String(await leave(file, ['/S', '/currentuser', '--updated', ...(again ? ['--force-run'] : [])], dir))); },
     undo: async () => {},
-    outcome: async () => 'failed',
-    tidy: async () => { for (const f of [RUNNING, OPEN]) await rm(path.join(dir, f), { force: true }); },
+    outcome: () => said(dir),
+    tidy: async () => { for (const f of [RUNNING, OPEN, OUTCOME]) await rm(path.join(dir, f), { force: true }); },
   };
 }
 /**
  * Somebody opens Outlookout while it is being replaced. The installer would end it a moment later, without a word. So it leaves a note
- * and makes way, and the installer opens the new version when it is done (build/installer.nsh).
+ * and makes way, and the installer opens the new version when it is done (build/installer.nsh). That takes the number away before it looks
+ * for a note: if the number is gone by now, the note may have come too late, and there is nothing to make way for any more.
  */
 export async function makingWay(dir: string): Promise<boolean> {
   const at = path.join(dir, RUNNING), pid = Number(await readFile(at, 'utf8').catch(() => '')); if (!pid) return false;
   try { process.kill(pid, 0); } catch { await rm(at, { force: true }).catch(() => {}); return false; }
   // A number like that may belong to something else by now.
   if (!(await run('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], undefined, 10_000).catch(() => '')).includes(`${APP_NAME}-Windows`)) return false;
-  await writeFile(path.join(dir, OPEN), ''); return true;
+  await writeFile(path.join(dir, OPEN), ''); return existsSync(at);
 }
 
 // ---- Mac ---------------------------------------------------------------------------------------
-const OUTCOME = 'outcome', PREFIX = `.${APP_NAME}-`;
+const PREFIX = `.${APP_NAME}-`;
 /** Exchanges two folders in one step, so there is no moment without a working program. Only the system's own call can, and this is a way to it. */
 export const SWAP = "function run(a) { ObjC.bindFunction('renamex_np', ['int', ['char *', 'char *', 'unsigned int']]); return $.renamex_np(a[0], a[1], 2); }";
 /**
@@ -106,9 +119,7 @@ function mac(exe: string, dir: string, system: string): Installer {
     // Without a certificate every version is a program of its own to the keychain, and this one's sign-ins belong to this one.
     note: async () => /=> .*\bcdhash\b/.test(await run('/usr/bin/codesign', ['-d', '-r-', app])) ? 'Afterwards your Mac may ask for the password you unlock it with. Choose Always Allow.' : null,
     prepare: async (file, version, signal) => {
-      await sweep();
-      const s = await statfs(home); if (s.bavail * s.bsize < 1.5 * 2 ** 30) throw Object.assign(new Error('full'), { code: 'ENOSPC' });
-      const unfit = (why: string, cause?: unknown) => new UpdateError('unfit', why, cause), next = path.join(home, `${PREFIX}${version}-${process.pid}.app`);
+      await sweep(); await room(home); const unfit = (why: string, cause?: unknown) => new UpdateError('unfit', why, cause), next = path.join(home, `${PREFIX}${version}-${process.pid}.app`);
       try {
         await mkdir(image); await either(['/usr/bin/hdiutil', ['attach', '-readonly', '-nobrowse', '-noautoopen', '-noverify', '-mountpoint', image, file]], ['/usr/sbin/diskutil', ['image', 'attach', '--readOnly', '--nobrowse', '--mountPoint', image, file]]);
         signal.throwIfAborted();
@@ -117,7 +128,7 @@ function mac(exe: string, dir: string, system: string): Installer {
       const says = async (key: string) => (await run('/usr/bin/plutil', ['-extract', key, 'raw', path.join(next, 'Contents/Info.plist')], signal)).trim();
       if (await says('CFBundleIdentifier') !== APP_ID || await says('CFBundleShortVersionString') !== version) throw unfit('The download holds something other than it should, so it wasn’t installed.');
       const least = await says('LSMinimumSystemVersion').catch(() => '0'); if (compare(`${least}.0.0`, `${system}.0.0`) > 0) throw unfit(`Version ${version} needs macOS ${least} or later, and this Mac has ${system}.`);
-      await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', next], signal);
+      await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', next], signal).catch(e => { signal.throwIfAborted(); throw unfit(`Version ${version} couldn’t be installed, so you still have the one you had.`, e); });
       // Whether it starts on this computer is better known before the old one goes. It gets an empty folder of its own, and nobody sees it.
       trial = await mkdtemp(path.join(dir, 'trial-'));
       await run(path.join(next, 'Contents/MacOS', APP_NAME), ['--trial', '--demo', '--hidden=1', `--data=${trial}`], signal, 2 * 60_000).catch(e => { signal.throwIfAborted(); throw unfit(`Version ${version} doesn’t start on this Mac, so you keep the one you have.`, e); });
@@ -130,7 +141,7 @@ function mac(exe: string, dir: string, system: string): Installer {
       await leave('/bin/sh', ['-c', LAST_STEP, 'sh', String(process.pid), app, fresh!, path.join(dir, OUTCOME), SWAP, again ? '1' : '0', ...(hidden ? ['-gj'] : []), app, '--args', ...(again ?? [])], os.tmpdir());
     },
     undo,
-    outcome: async () => ((await readFile(path.join(dir, OUTCOME), 'utf8').catch(() => '')).trim() || null) as 'busy' | 'refused' | 'done' | 'failed' | null,
+    outcome: () => said(dir),
     tidy: async () => { await sweep(); await rm(path.join(dir, OUTCOME), { force: true }); },
   };
 }

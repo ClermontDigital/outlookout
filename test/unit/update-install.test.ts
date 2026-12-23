@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, promises, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { installerFor, LAST_STEP, makingWay, SWAP } from '../../src/main/update-install.ts';
+import { APP_ID } from '../../src/shared/brand.ts';
+import { installerFor, LAST_STEP, LISTED, makingWay, SWAP } from '../../src/main/update-install.ts';
 
 const mac = { skip: process.platform !== 'darwin' && 'only on a Mac' };
-const folder = (t: TestContext) => { const d = mkdtempSync(path.join(tmpdir(), 'outlookout-last-')); t.after(() => { writable(d); rmSync(d, { recursive: true, force: true }); }); return d; };
+const folder = (t: TestContext, at = tmpdir()) => { const d = mkdtempSync(path.join(at, 'outlookout-last-')); t.after(() => { writable(d); rmSync(d, { recursive: true, force: true }); }); return d; };
 const writable = (d: string) => { for (const f of [d, path.join(d, 'home')]) if (existsSync(f)) chmodSync(f, 0o755); };
 
 /** The last step of an update on a Mac, with two folders for the programs, and with something for `open` that writes down what it was asked. */
@@ -43,10 +45,50 @@ test('Outlookout makes way for an installer that is at work, and only then', asy
   writeFileSync(path.join(dir, 'installer.pid'), String(process.pid)); assert.equal(await makingWay(dir), false, 'a number that belongs to something else by now'); assert.equal(existsSync(path.join(dir, 'open')), false);
 });
 
+/** Programs of Windows, played by a line of shell each. */
+function windows(t: TestContext, programs: Record<string, string>) {
+  const dir = folder(t), bin = path.join(dir, 'bin'), home = path.join(dir, 'home'), was = process.env.PATH; mkdirSync(bin); mkdirSync(home); for (const [name, line] of Object.entries(programs)) writeFileSync(path.join(bin, name), `#!/bin/sh\n${line}\n`, { mode: 0o755 });
+  process.env.PATH = `${bin}${path.delimiter}${was}`; t.after(() => { process.env.PATH = was; }); return { dir, home, exe: path.join(home, 'Outlookout.exe'), installer: installerFor('win32', path.join(home, 'Outlookout.exe'), dir, '') };
+}
+const notWindows = { skip: process.platform === 'win32' && 'the real ones are there' };
+test('Outlookout makes way only for as long as the installer looks for a note', notWindows, async t => {
+  const pid = (dir: string) => path.join(dir, 'installer.pid'), busy = windows(t, { tasklist: `echo '"Outlookout-Windows-x64.exe","${process.pid}"'` }); writeFileSync(pid(busy.dir), String(process.pid));
+  assert.equal(await makingWay(busy.dir), true); assert.ok(existsSync(path.join(busy.dir, 'open')));
+  const done = windows(t, { tasklist: `rm "$(dirname "$0")/../installer.pid"; echo '"Outlookout-Windows-x64.exe","${process.pid}"'` }); writeFileSync(pid(done.dir), String(process.pid)); assert.equal(await makingWay(done.dir), false, 'it finished in between');
+});
+test('on Windows only the copy that Windows has in its list replaces itself', notWindows, async t => {
+  // Its own answer: 0 if it's there, 1 if not.
+  const reg = (own: string, all: boolean) => ({ reg: `[ "$2" = 'HKCU\\${LISTED}' ] && [ "$3" = /f ] && [ "$4" = "${own.replace('HOME', '$(cd "$(dirname "$0")/../home" && pwd)')}" ] && exit 0; [ "$2" = 'HKLM\\${LISTED}' ] && exit ${all ? 0 : 1}; exit 1` });
+  const why = (own: string, all: boolean) => windows(t, reg(own, all)).installer.byHand();
+  assert.equal(await why('HOME', false), null); assert.equal(await why('HOME', true), null, 'a copy for everyone somewhere else doesn’t matter to this one');
+  assert.match((await why('', true))!, /installed for everyone/); assert.match((await why('C:\\elsewhere', false))!, /list of apps/); assert.match((await why('', false))!, /list of apps/);
+  const x = windows(t, reg('HOME', false)); chmodSync(x.home, 0o555); assert.match((await x.installer.byHand())!, /installed for everyone/);
+  const { UUID } = createRequire(import.meta.url)('builder-util-runtime') as { UUID: { v5: (name: string, space: Buffer) => string; parse: (s: string) => Buffer } };
+  assert.equal(LISTED, `Software\\${UUID.v5(APP_ID, UUID.parse('50e065bc-3134-11e6-9bab-38c9862bdaf3'))}`, 'as electron-builder makes it');
+});
+/** Every disk has this much free, by its folder. */
+function disks(t: TestContext, gigabytes: (dir: string) => number) { const real = promises.statfs; promises.statfs = (async (d: string) => ({ bavail: gigabytes(d) * 2 ** 20, bsize: 1024 })) as unknown as typeof real; syncBuiltinESMExports(); t.after(() => { promises.statfs = real; syncBuiltinESMExports(); }); }
+test('nothing is installed on Windows without room for all of it, where it is unpacked and where it goes', async t => {
+  const dir = folder(t), exe = path.join(dir, 'home', 'Outlookout.exe'), asked: string[] = []; let little = ''; mkdirSync(path.dirname(exe)); disks(t, d => { asked.push(d); return d === little ? 1.4 : 1.6; });
+  const prepare = () => installerFor('win32', exe, dir, '').prepare('', '0.2.1', new AbortController().signal); await prepare(); assert.deepEqual(asked, [tmpdir(), path.dirname(exe)]);
+  for (little of [tmpdir(), path.dirname(exe)]) await assert.rejects(prepare(), { code: 'ENOSPC' });
+});
+test('what the installer says about it is read once, and counts for nothing when it was cut short', async t => {
+  const dir = folder(t), i = installerFor('win32', path.join(dir, 'home', 'Outlookout.exe'), dir, ''); assert.equal(await i.outcome(), null); for (const f of ['outcome', 'open', 'installer.pid']) writeFileSync(path.join(dir, f), 'busy'); assert.equal(await i.outcome(), 'busy'); await i.tidy(); assert.deepEqual(readdirSync(dir), []);
+});
+
 test('a copy that can’t be replaced says why', mac, async t => {
   const dir = folder(t), home = path.join(dir, 'home'), exe = path.join(home, 'Outlookout.app/Contents/MacOS/Outlookout'), why = (e: string) => installerFor('darwin', e, dir, '26.0').byHand(); mkdirSync(path.dirname(exe), { recursive: true });
   assert.equal(await why(exe), null);
   assert.match((await why('/private/var/folders/x/T/AppTranslocation/1-2/d/Outlookout.app/Contents/MacOS/Outlookout'))!, /^Drag Outlookout to your Applications folder/);
   chmodSync(home, 0o555); assert.match((await why(exe))!, home.startsWith('/Volumes/') ? /^Drag/ : /aren’t allowed to change the folder/); chmodSync(home, 0o755); // on another disk it is most likely the image it came in
   chmodSync(path.join(home, 'Outlookout.app'), 0o555); assert.match((await why(exe))!, /Somebody else who uses this Mac/); chmodSync(path.join(home, 'Outlookout.app'), 0o755);
+});
+test('a version that needs a newer macOS than this Mac has isn’t put in place', mac, async t => {
+  disks(t, () => 2); const dir = folder(t, execFileSync('getconf', ['DARWIN_USER_TEMP_DIR'], { encoding: 'utf8' }).trim()), home = path.join(dir, 'home'), exe = path.join(home, 'Outlookout.app/Contents/MacOS/Outlookout'), image = path.join(dir, 'new.dmg'), inside = path.join(dir, 'inside'), next = path.join(inside, 'Outlookout.app/Contents'); mkdirSync(path.dirname(exe), { recursive: true }); mkdirSync(path.join(next, 'MacOS'), { recursive: true });
+  writeFileSync(path.join(next, 'MacOS/Outlookout'), '#!/bin/sh\nexit 0\n', { mode: 0o755 }); writeFileSync(path.join(next, 'Info.plist'), `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>${Object.entries({ CFBundleIdentifier: APP_ID, CFBundleShortVersionString: '0.2.1', CFBundleExecutable: 'Outlookout', LSMinimumSystemVersion: '15.2' }).map(([k, v]) => `<key>${k}</key><string>${v}</string>`).join('')}</dict></plist>`);
+  // The system's own temporary folder, because an image can't be opened inside a disk that is one itself.
+  execFileSync('codesign', ['--force', '--sign', '-', path.dirname(next)], { stdio: 'ignore' }); execFileSync('hdiutil', ['create', '-quiet', '-fs', 'HFS+', '-srcfolder', inside, image]);
+  const on = (system: string) => { const i = installerFor('darwin', exe, dir, system); return i.prepare(image, '0.2.1', new AbortController().signal).finally(() => i.undo()); };
+  await assert.rejects(on('15.1.9'), /Version 0\.2\.1 needs macOS 15\.2 or later, and this Mac has 15\.1\.9/); await on('15.2'); await on('26.0'); assert.deepEqual(readdirSync(home), ['Outlookout.app']);
 });

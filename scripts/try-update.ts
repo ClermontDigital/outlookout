@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { chromium, type Page } from 'playwright-core';
+import { LISTED } from '../src/main/update-install.ts';
 import { sigstore } from '../test/support/sigstore.ts';
 // @ts-expect-error Plain JavaScript, because the job that makes a release runs it without installing anything.
 import { list, offer } from './update-file.mjs';
@@ -86,10 +87,10 @@ const GROUP = { name: 'Crew', members: [{ name: 'Ana Example', address: 'ana@con
 const groups = () => { const db = new DatabaseSync(path.join(data, 'Mail', 'mail.db'), { readOnly: true }); try { return (db.prepare("SELECT COUNT(*) n FROM kv WHERE value LIKE '%ana@contoso.com%'").get() as { n: number }).n; } finally { db.close(); } };
 
 interface Copy { pid: number; page: Page; call: <T = unknown>(method: string, ...args: unknown[]) => Promise<T>; close: () => Promise<void> }
-async function start(): Promise<Copy> {
+async function start(env: NodeJS.ProcessEnv = {}): Promise<Copy> {
   const port = 20_000 + Math.floor(Math.random() * 20_000), args = [...(win ? [] : [`--data=${data}`]), '--hidden=1', `--remote-debugging-port=${port}`];
   // The way the system starts it, so that it stands on its own feet and has only its own permissions.
-  if (win) spawn(app, args, { detached: true, stdio: 'ignore' }).unref(); else await run('open', ['-n', '-gj', app, '--args', ...args]);
+  if (win) spawn(app, args, { detached: true, stdio: 'ignore', env: { ...process.env, ...env } }).unref(); else await run('open', ['-n', '-gj', app, '--args', ...args]);
   const browser = await until('Outlookout to start', () => chromium.connectOverCDP(`http://127.0.0.1:${port}`).catch(() => null), 90);
   const page = await until('its window', () => browser.contexts()[0]?.pages().find(p => p.url().includes('view=main')) ?? null, 60);
   await page.waitForFunction(() => 'outlookout' in window);
@@ -123,6 +124,22 @@ const steps: [string, () => Promise<void>][] = [
     await until('it to close', () => gone(c.pid)); await c.close(); await replaced(); await until('the new version to have started by itself', () => running().length && kept()?.ran === NEW); equal(installed(), NEW, 'Installed'); await kill(); equal(groups(), 1, 'Groups');
   }],
 ];
+// ---- only on Windows ----
+/** Whether Windows still has it in its list of apps, in the folder where it is. */
+const listed = () => { try { execFileSync('reg', ['query', `HKCU\\${LISTED}`, '/f', home, '/d', '/e'], { stdio: 'ignore' }); execFileSync('reg', ['query', `HKCU\\${LISTED.replace('Software', 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall')}`, '/v', 'UninstallString'], { stdio: 'ignore' }); return true; } catch { return false; } };
+const reg = (...what: string[]) => run('reg', what);
+/** Where installers unpack, one folder each. One that is ended can't clear up after itself. */
+const unpacking = () => readdirSync(tmpdir()).filter(f => /^ns.*\.tmp$/i.test(f)).map(f => path.join(tmpdir(), f, '7z-out')).filter(f => existsSync(f) && readdirSync(f).length);
+/** The old version as it was: still there, still in the list, and with what is ready still ready. */
+async function asBefore(failed: number | null) {
+  equal(installed(), OLD, 'Installed'); equal(listed(), true, 'In the list of apps'); const c = await start(); await until('it to be ready still', async () => (await c.call<Status>('host.update')).state === 'ready', 30); equal(kept()!.failed?.times ?? null, failed, 'Counted as failed'); return c;
+}
+/** A disk of 300 MB: enough for the installer's packed files, and not for what comes out of them. */
+async function smallDisk(use: (letter: string) => Promise<void>) {
+  const file = path.join(work, 'small.vhdx'), script = path.join(work, 'diskpart.txt'), disk = (...lines: string[]) => { writeFileSync(script, lines.join('\r\n')); return run('diskpart', ['/s', script]); }; rmSync(file, { force: true });
+  await disk(`create vdisk file="${file}" maximum=300 type=expandable`, 'attach vdisk', 'create partition primary', 'format fs=ntfs quick label=small', 'assign letter=Q');
+  try { await until('the small disk', () => existsSync('Q:\\'), 30); await use('Q:\\'); } finally { await disk(`select vdisk file="${file}"`, 'detach vdisk'); }
+}
 if (win) steps.push(
   ['the installer replaces a program that is still running, and opens it again', async () => {
     await install(OLD); const c = await start(); await c.call('groups.save', GROUP); await c.close();
@@ -131,6 +148,32 @@ if (win) steps.push(
   ['somebody who opens it while it is being replaced gets the new version a moment later', async () => {
     await publish(path.join(work, NEW)); await install(OLD); const c = await start(); await ready(c); await quit(c);
     spawn(app, [], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref(); await until('the new version to have started', () => !busy() && installed() === NEW && running().length && kept()?.ran === NEW, 180); await kill();
+  }],
+  ['an installer that is ended halfway leaves the old version as it was, and the next closing does it', async () => {
+    await publish(path.join(work, NEW)); await install(OLD); const c = await start(); await c.call('groups.save', GROUP); await ready(c); await quit(c);
+    const [half] = await until('it to unpack', () => { const u = unpacking(); return u.length ? u : null; }, 90); await run('taskkill', ['/F', '/T', '/IM', NAME]); await until('the installer to end', () => !busy()); rmSync(path.dirname(half!), { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+    const d = await asBefore(1); await quit(d); await replaced(); equal(listed(), true, 'In the list of apps'); equal(groups(), 1, 'Groups'); equal(running().length, 0, 'Running');
+  }],
+  ['without room for all of it nothing is installed, and an installer that runs out of it stops before it replaces anything', async () => {
+    await publish(path.join(work, NEW)); await install(OLD);
+    await smallDisk(async letter => {
+      const env = { TEMP: letter, TMP: letter }, said = await Promise.race([run(path.join(work, NEW, NAME), ['/S', '/currentuser', '--updated'], env).then(() => 'that it worked', () => 'no'), wait(180_000).then(() => 'nothing for three minutes')]); equal(said, 'no', 'The installer said'); equal(installed(), OLD, 'Installed'); equal(listed(), true, 'In the list of apps');
+      const c = await start(env); await ready(c); await c.call('host.installUpdate'); const s = await c.call<Status>('host.update'); equal(s.state, 'failed', 'After that it is'); if (!/enough free space/.test(s.message ?? '')) throw new Error(`It says: ${s.message}`); equal(gone(c.pid), false, 'Closed for nothing');
+      await quit(c); await wait(3000); equal(busy(), false, 'An installer at work');
+    });
+    equal(installed(), OLD, 'Installed'); const d = await start(); equal((await ready(d)).version, NEW, 'On offer again'); await quit(d); await replaced();
+  }],
+  ['when something holds on to the program, the installer gives up quietly, and the old version opens again', async () => {
+    await publish(path.join(work, NEW)); await install(OLD); const c = await start(); await ready(c);
+    const holder = spawn('powershell', ['-NoProfile', '-Command', `$f = [IO.File]::Open('${app}', 'Open', 'Read', 'Read'); 'held'; Start-Sleep 600`], { stdio: ['ignore', 'pipe', 'inherit'] }); await new Promise<void>(r => holder.stdout.once('data', () => r()));
+    try { void c.call('host.installUpdate').catch(() => {}); await until('it to close', () => gone(c.pid)); await c.close(); await until('the old version to open again', () => !busy() && running().length, 180); } finally { holder.kill(); }
+    await wait(5000); await kill(); const d = await asBefore(null); await quit(d); await replaced();
+  }],
+  ['a copy that isn’t the one Windows knows about is left to the person', async () => {
+    await publish(path.join(work, NEW)); await install(OLD); const own = `HKCU\\${LISTED}`, all = `HKLM\\${LISTED}`, c = await start(), says = async (what: RegExp) => { const s = await ready(c, 'manual'); if (!what.test(s.message ?? '')) throw new Error(`It says: ${s.message}`); };
+    try { await reg('add', own, '/v', 'InstallLocation', '/d', 'C:\\Elsewhere', '/f'); await says(/list of apps/); await reg('add', all, '/v', 'InstallLocation', '/d', home, '/f'); await says(/installed for everyone/); }
+    finally { await reg('delete', all, '/f').catch(() => {}); await reg('add', own, '/v', 'InstallLocation', '/d', home, '/f'); }
+    await ready(c); await quit(c); await replaced();
   }],
 );
 else {
@@ -179,7 +222,7 @@ try {
     if (process.env.OUTLOOKOUT_TRY_ONLY && !name.includes(process.env.OUTLOOKOUT_TRY_ONLY)) continue;
     given.asked.length = 0;
     try { const began = Date.now(); await step(); say(`✔ ${name} (${Math.round((Date.now() - began) / 1000)} s)`); }
-    catch (e) { failed++; say(`✖ ${name}\n  ${(e as Error).stack}\n  ${JSON.stringify(kept())}\n  Installed: ${installed()}, running: ${running()}, beside it: ${left()}`); await kill().catch(() => {}); }
+    catch (e) { failed++; say(`✖ ${name}\n  ${(e as Error).stack}\n  ${JSON.stringify(kept())}\n  Installed: ${installed()}, running: ${running()}, beside it: ${left()}`); if (win) await run('taskkill', ['/F', '/T', '/IM', NAME]).catch(() => {}); await kill().catch(() => {}); }
   }
 } finally { server.close(); server.closeAllConnections(); }
 process.exit(failed ? 1 : 0);

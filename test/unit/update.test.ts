@@ -19,10 +19,10 @@ const listOf = (version: string, data: Uint8Array, name = NAME) => JSON.stringif
 function setup(t: TestContext, o: { version?: string; installer?: Partial<Installer>; free?: number; off?: string; keys?: unknown; newer?: Buffer } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'outlookout-updates-')), asked: { url: string; range?: string }[] = [], seen: UpdateStatus[] = [], done: string[] = [];
   t.after(() => { rmSync(dir, { recursive: true, force: true }); });
-  const site = { pages: new Map<string, (headers: Record<string, string>) => Awaited<ReturnType<Hop>>>(), now: Date.now(), random: 0, dir, asked, seen, done };
+  const site = { pages: new Map<string, (headers: Record<string, string>) => Awaited<ReturnType<Hop>>>(), now: Date.now(), random: 0, online: true, dir, asked, seen, done };
   const body = async function* (data: Uint8Array, piece = 1000) { for (let i = 0; i < data.length; i += piece) yield data.subarray(i, i + piece); };
   const hop: Hop = async (url, headers) => { asked.push({ url, range: headers.range }); const page = site.pages.get(url); if (!page) throw new Error('no such address'); return page(headers); };
-  const make = (version = o.version ?? '0.2.0') => new Updates({ version, platform: 'darwin', arch: 'arm64', dir, hop, off: o.off ?? null, changed: s => seen.push(s), now: () => site.now, random: () => site.random, free: async () => o.free ?? 1e12,
+  const make = (version = o.version ?? '0.2.0') => new Updates({ version, platform: 'darwin', arch: 'arm64', dir, hop, off: o.off ?? null, changed: s => seen.push(s), online: () => site.online, now: () => site.now, random: () => site.random, free: async () => o.free ?? 1e12,
     source: async () => ({ base: BASE, also: null, keys: o.keys ?? own.keys, newerKeys: o.newer ? { url: KEYS_AT, first: o.newer } : null }),
     installer: { byHand: async () => null, note: async () => null, prepare: async () => { done.push('prepare'); }, finish: async (_f, again) => { done.push(again ? 'finish again' : 'finish'); }, undo: async () => { done.push('undo'); }, outcome: async () => null, tidy: async () => { done.push('tidy'); }, ...o.installer } });
   /** What the newest release says and holds. */
@@ -71,14 +71,21 @@ test('a list nobody can vouch for is ignored', async t => {
     'another workflow': { workflow: '.github/workflows/other.yml' }, 'another branch': { ref: 'refs/heads/try' }, 'a pull request': { ref: 'refs/pull/7/merge' }, 'a tag': { ref: 'refs/tags/v0.2.1' },
     'a name that only looks alike': { identity: 'https://github.com/ClermontDigital/outlookout/xgithub/workflows/build.yml@refs/heads/main' }, 'a longer name': { identity: 'https://github.com/ClermontDigital/outlookout/.github/workflows/build.yml@refs/heads/main2' },
     'somebody who isn’t GitHub': { issuer: 'https://accounts.google.com' }, 'another kind of statement': { predicateType: 'https://example.com/other' }, 'a file with another name': { name: 'Outlookout-Mac-arm64.dmg' },
+    'our workflow, run for another branch': { branch: 'refs/heads/try' }, 'nothing about it in the public log': { without: 'log' }, 'nothing about its certificate in the public log': { without: 'certificate log' }, 'nobody who says when it was made': { without: 'time' },
   };
   for (const [name, by] of Object.entries(who)) { const x = setup(t), u = x.make(); await x.release('0.2.1', data, by); await u.start(true); const s = await look(u); assert.equal(s.state, 'failed', name); assert.match(s.message!, /no proof/); assert.equal(x.downloads(), 0, name); }
+});
+
+test('an answer far longer than a list of files isn’t read to its end', async t => {
+  for (const [spaces, state] of [[2 ** 19, 'ready'], [2 ** 20, 'failed']] as const) { const x = setup(t), u = x.make(), at = `${BASE}download/v0.2.1/${OFFER}`; await x.release('0.2.1', data); const page = x.pages.get(at)!; x.pages.set(at, h => ({ ...page(h), body: (async function* () { yield* page(h).body; yield Buffer.alloc(spaces, ' '); })() })); await u.start(true); assert.equal((await look(u)).state, state); }
 });
 
 test('a proof doesn’t fit a changed list, other keys, or a changed statement', async () => {
   const list = listOf('0.2.1', data), good = JSON.parse(await own.offer(list)) as { list: string; proof: typeof real }, no = (o: unknown, keys: unknown = own.keys) => assert.throws(() => readRelease(JSON.stringify(o), keys));
   assert.equal(readRelease(JSON.stringify(good), own.keys).version, '0.2.1');
   no({ ...good, list: list.replace('0.2.1', '0.2.2') }); no({ ...good, list: list + ' ' }); no({ ...good, list: { version: '0.2.1' } }); no({ list }); no(good, stranger.keys); no(good, KEYS); no({ list, proof: await stranger.vouch(list) });
+  // Each of these is asked for by itself, and not only refused because something else about it happens to be odd.
+  for (const [without, why] of [['log', /expected 1 tlog/], ['certificate log', /expected 1 SCTs/], ['time', /expected 1 timestamps/]] as const) { const text = await own.offer(list, { without }); assert.throws(() => readRelease(text, own.keys), why); }
   const statement = Buffer.from(good.proof.dsseEnvelope.payload, 'base64').toString(), other = statement.replace(sha256(list), sha256('x')); assert.notEqual(statement, other);
   no({ list: 'x', proof: { ...good.proof, dsseEnvelope: { ...good.proof.dsseEnvelope, payload: Buffer.from(other).toString('base64') } } });
   for (const bad of ['{"version":"0.2.1-beta","files":{}}', '{"version":"../../x","files":{}}', '{"version":"0.2.1"}', `{"version":"0.2.1","files":{"a":{"size":-1,"sha256":"${'0'.repeat(64)}"}}}`, '{"version":"0.2.1","files":{"a":{"size":1,"sha256":"x"}}}']) no({ list: bad, proof: await own.vouch(bad) });
@@ -97,6 +104,7 @@ test('a file that isn’t what the list says is thrown away, and not fetched for
   assert.equal((await look(u)).state, 'failed'); assert.equal(x.downloads(), 2);
   assert.equal((await look(u)).state, 'manual', 'after that it is left to the person'); const again = x.make(); await again.start(true); assert.equal((await look(again)).state, 'manual'); assert.equal(x.downloads(), 2);
   await x.release('0.2.1', data); assert.equal((await look(again)).state, 'manual', 'same list, same answer'); assert.equal((await look(again, true)).state, 'ready', 'unless somebody asks for it');
+  const huge = setup(t), h = huge.make(), at = await huge.release('0.2.1', data); let sent = 0; huge.pages.set(at, () => ({ status: 200, body: (async function* () { for (; sent < 5000; sent++) yield data.subarray(0, 1000); })() })); await h.start(true); assert.equal((await look(h)).state, 'failed'); assert.ok(sent <= 60, 'nor taken in for longer than it should be');
   const longer = setup(t), v = longer.make(); await longer.release('0.2.1', data, undefined, Buffer.concat([data, data])); await v.start(true); assert.equal((await look(v)).state, 'failed', 'more than was announced isn’t kept either');
 });
 
@@ -125,7 +133,7 @@ test('it only ever goes to GitHub', async t => {
 });
 
 test('no room, no connection, no answer: it says so and tries again later', async t => {
-  const full = setup(t, { free: 1000 }), a = full.make(); await full.release('0.2.1', data); await a.start(true); assert.equal((await look(a)).state, 'failed'); assert.match(a.status.message!, /enough free space/); assert.equal(full.downloads(), 0);
+  const full = setup(t, { free: 1.4 * 2 ** 30 }), a = full.make(); await full.release('0.2.1', data); await a.start(true); assert.equal((await look(a)).state, 'failed'); assert.match(a.status.message!, /enough free space/); assert.equal(full.downloads(), 0);
   const sudden = setup(t), b = sudden.make(), file = await sudden.release('0.2.1', data); sudden.pages.set(file, () => ({ status: 200, body: (async function* () { yield data.subarray(0, 10); throw Object.assign(new Error('full'), { code: 'ENOSPC' }); })() })); await b.start(true); assert.match((await look(b)).message!, /enough free space/); assert.equal(sudden.downloads(), 1);
   const alone = setup(t), c = alone.make(); await c.start(true); assert.match((await look(c)).message!, /couldn’t reach github.com/);
   const missing = setup(t), d = missing.make(); missing.pages.set(`${BASE}latest/download/${OFFER}`, () => ({ status: 404, body: missing.body(new Uint8Array()) })); await d.start(true); assert.equal((await look(d)).state, 'failed');
@@ -171,6 +179,39 @@ test('installing: checked again just before, and it starts again only when that 
   assert.equal(await w.prepare(), true); writeFileSync(f, changed); assert.equal(await w.install(() => []), false, 'changed while the question was open'); assert.ok(!z.done.includes('finish again'));
 });
 
+test('a month without getting anywhere is said out loud, but not to somebody who was offline or away', async t => {
+  const every = async (x: ReturnType<typeof setup>, u: Updates, days: number, each = 1) => { for (let d = 0; d < days; d += each) { x.site.now += each * DAY; await look(u); } return u.status; };
+  const x = setup(t), u = x.make(); await u.start(true);
+  assert.deepEqual([(await every(x, u, 30)).state, u.status.version], ['failed', null]); const s = await every(x, u, 1); assert.deepEqual([s.state, s.version], ['manual', null]); assert.match(s.message!, /more than a month.*download page/);
+  const later = x.make(); await later.start(true); assert.equal(later.status.state, 'manual', 'also after a restart, straight away'); await x.release('0.2.0', data); assert.equal((await look(later)).state, 'current'); x.pages.clear(); assert.equal((await every(x, later, 29)).state, 'failed', 'and it starts from the beginning when it has worked once');
+
+  const offline = setup(t), a = offline.make(); await a.start(true); offline.site.online = false; assert.equal((await every(offline, a, 90)).state, 'failed'); offline.site.online = true; assert.equal((await every(offline, a, 29)).state, 'failed');
+  const away = setup(t), b = away.make(); await b.start(true); await look(b); away.site.now += 60 * DAY; for (let i = 0; i < 9; i++) assert.equal((await look(b)).state, 'failed', 'one bad day before the holiday and one after it'); assert.equal((await every(away, b, 3)).state, 'manual');
+  const off = setup(t), c = off.make(); await c.start(false); for (let d = 0; d < 40; d++) { off.site.now += DAY; assert.equal((await look(c, true)).state, 'failed', 'somebody who sees to it themselves'); }
+
+  // What it is about is known here, so that is said too.
+  const full = setup(t, { free: 1.2 * 2 ** 30 }), d = full.make(); await full.release('0.2.1', data); await d.start(true); assert.equal((await every(full, d, 30)).state, 'failed'); assert.equal((await every(full, d, 1)).version, '0.2.1'); assert.equal(d.status.state, 'manual'); assert.match(d.status.message!, /enough free space/);
+  const cut = setup(t), e = cut.make(), file = await cut.release('0.2.1', data); cut.pages.set(file, () => ({ status: 404, body: cut.body(new Uint8Array()) })); await e.start(true); assert.equal((await every(cut, e, 31)).version, '0.2.1'); assert.equal(e.status.state, 'manual'); assert.match(e.status.message!, /by itself for more than a month/);
+});
+
+test('no room to install what is ready: it says so, and goes on as soon as there is', async t => {
+  let room = false; const x = setup(t, { installer: { prepare: async () => { if (!room) throw Object.assign(new Error('full'), { code: 'ENOSPC' }); } } }), u = x.make(); await x.release('0.2.1', data); await u.start(true); await look(u);
+  assert.equal(await u.install(() => null), false); let next = x.make(); await next.start(true); assert.equal(next.status.state, 'failed'); assert.equal(next.status.version, '0.2.1'); assert.match(next.status.message!, /enough free space/); assert.equal((await look(next)).state, 'failed', 'not only until it looks again');
+  for (let i = 0; i < 9; i++) await next.install(() => null); assert.equal(next.due, true, 'that isn’t the version’s fault'); assert.equal((await look(next, true)).state, 'ready', 'somebody who has made room can go on'); assert.equal(await next.prepare(), false);
+  room = true; assert.equal(await next.install(() => null), true); next = x.make('0.2.1'); await next.start(true); assert.equal(next.status.state, 'current');
+});
+
+test('closing while "Restart now" is getting ready is one and the same update', async t => {
+  let go = () => {}, begun = 0; const x = setup(t, { installer: { prepare: (_f, _v, signal) => { begun++; return new Promise((ok, no) => { go = ok; signal.addEventListener('abort', () => no(new Error('stopped'))); }); } } }), u = x.make(), ticks = () => new Promise(r => setTimeout(r, 100));
+  await x.release('0.2.1', data); await u.start(true); await look(u);
+  const restart = u.prepare(); await ticks(); const close = u.install(() => null); await ticks(); go(); assert.deepEqual(await Promise.all([restart, close]), [true, true]); assert.deepEqual([begun, x.done], [1, ['finish']]);
+  // At the question about unsent mail they changed their mind.
+  const y = x.make(); await y.start(true); const again = y.prepare(); await ticks(); await y.undo(); assert.equal(await again, false); assert.equal(y.status.state, 'ready'); assert.deepEqual(x.done, ['finish', 'undo']);
+  // It was just looking for another one, and what it finds doesn't come in between.
+  let answer = () => {}; const at = `${BASE}latest/download/${OFFER}`, page = x.pages.get(at)!; x.pages.set(at, h => ({ ...page(h), status: 200, body: (async function* () { await new Promise<void>(r => { answer = r; }); yield Buffer.from('{}'); })() }));
+  const looking = y.check(); await ticks(); const third = y.prepare(); answer(); await looking; await ticks(); assert.equal(y.status.state, 'installing'); go(); assert.equal(await third, true); assert.equal(y.status.state, 'installing');
+});
+
 test('while the computer shuts down nothing is installed, and it is still there the next time', async t => {
   const x = setup(t), u = x.make(); await x.release('0.2.1', data); await u.start(true); await look(u);
   assert.equal(await u.install(() => 'leave'), false); assert.deepEqual(x.done, ['prepare', 'undo']);
@@ -181,8 +222,9 @@ test('while the computer shuts down nothing is installed, and it is still there 
 
 test('an update that comes to nothing isn’t tried for ever, and the next version gets a new chance', async t => {
   const x = setup(t), once = async () => { const u = x.make(); await u.start(true); await look(u); return u; }; await x.release('0.2.1', data);
-  assert.equal(await (await once()).install(() => null), true); let u = await once(); assert.equal(u.due, true, 'the computer may have been switched off at that moment'); await u.install(() => null);
-  u = await once(); assert.equal(u.due, false); await u.check(); assert.equal(u.status.state, 'manual'); assert.match(u.status.message!, /didn’t work.*mail isn’t affected/); assert.equal((await look(u, true)).state, 'ready', 'unless somebody asks for it');
+  assert.equal(await (await once()).install(() => null), true); let u = await once();
+  for (let i = 0; i < 4; i++) { assert.equal(u.due, true, 'the computer may have been switched off at that moment'); await u.install(() => null); u = await once(); }
+  assert.equal(u.due, false); await u.check(); assert.equal(u.status.state, 'manual'); assert.match(u.status.message!, /didn’t work.*mail isn’t affected/); assert.equal((await look(u, true)).state, 'ready', 'unless somebody asks for it');
   await x.release('0.2.2', randomBytes(1000)); assert.equal((await look(u)).state, 'ready'); assert.equal(u.due, true);
   for (const [how, due] of [['refused', false], ['failed', false], ['busy', true]] as const) { const y = setup(t, { installer: { outcome: async () => how } }), a = y.make(); await y.release('0.2.1', data); await a.start(true); await look(a); await a.install(() => null); const b = y.make(); await b.start(true); assert.equal(b.due, due, how); if (how === 'refused') assert.match((await look(b)).message!, /App Management/); }
   const bad = setup(t, { installer: { prepare: async () => { throw new Error('codesign: broken'); } } }), v = bad.make(); await bad.release('0.2.1', data); await v.start(true); await look(v); assert.equal(await v.install(() => null), false); assert.equal(v.status.state, 'manual'); assert.equal(bad.done.at(-1), 'undo');
@@ -227,6 +269,21 @@ test('the keys behind the proofs can change: today’s are found from those of y
   assert.equal((await run(own.keys, publish(stranger.keys), publish(own.keys).first)).state, 'ready', 'keys that others put there don’t count');
   assert.match((await run(stranger.keys, publish(own.keys), publish(own.keys).first)).message!, /no proof/);
   const same = setup(t, { newer: publish(own.keys).first }), u = same.make(); await same.release('0.2.0', data); await u.start(true); assert.equal((await look(u)).state, 'current'); assert.equal(same.asked.length, 2, 'without a newer version nobody is asked for keys');
+});
+
+test('a key of a kind this version doesn’t know yet doesn’t make the others useless', async t => {
+  const run = async (built: unknown, there: Record<string, unknown>) => {
+    const p = publish(there), x = setup(t, { keys: built, newer: p.first }), u = x.make(); await x.release('0.2.1', data);
+    for (const [name, page] of Object.entries(p.pages)) x.pages.set(`${KEYS_AT}/${name}`, () => ({ status: 200, body: x.body(page) })); x.pages.set(`${KEYS_AT}/3.root.json`, () => ({ status: 404, body: x.body(new Uint8Array()) }));
+    await u.start(true); await look(u); return u.status;
+  };
+  const strange = (one: { publicKey: object }): object => ({ ...one, publicKey: { ...one.publicKey, keyDetails: 'PKIX_SOMETHING_OF_2031' } }), unreadable = (one: { publicKey: object }): object => ({ ...one, publicKey: { ...one.publicKey, rawBytes: 'AAAA' } }), k = own.keys, s = stranger.keys;
+  for (const odd of [strange, unreadable]) {
+    assert.equal((await run(s, { ...k, tlogs: [odd(k.tlogs[0]!), ...k.tlogs], ctlogs: [...k.ctlogs, odd(k.ctlogs[0]!)] })).state, 'ready', 'today’s count, without that one');
+    assert.match((await run(k, { ...s, tlogs: [odd(s.tlogs[0]!), ...s.tlogs] })).message!, /no proof/, 'and so does what was taken back');
+    assert.equal((await run(k, { ...k, tlogs: k.tlogs.map(odd) })).state, 'ready', 'nothing left to go by: those built in have to do');
+  }
+  for (const there of [{ ...k, certificateAuthorities: [] }, { ...k, ctlogs: 'none' }, {}]) assert.equal((await run(k, there)).state, 'ready');
 });
 
 test('the list in a release names every installer with its size and hash', t => {

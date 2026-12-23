@@ -18,14 +18,14 @@ const useUpdate = () => useSyncExternalStore(watch, () => known), useLater = () 
 
 const DAY = 24 * 3_600_000;
 /** One that installs itself with the next closing can wait a day. One that somebody has to see to comes back after a week. */
-function putOff(u: UpdateStatus) { later = { version: u.version!, until: Date.now() + (u.state === 'manual' ? 7 : 1) * DAY }; remember('update-later', later); tell(); }
+function putOff(u: UpdateStatus) { later = { version: u.version ?? '', until: Date.now() + (u.state === 'manual' ? 7 : 1) * DAY }; remember('update-later', later); tell(); }
 const install = () => void attempt(call('host.installUpdate')), news = (u: UpdateStatus) => void attempt(call('host.openLink', newsUrl(u.version!))), download = () => void attempt(call('host.openLink', DOWNLOAD_URL));
 
 /** Outlook's yellow bar for a new version. */
 export function UpdateBar() {
   const u = useUpdate(), off = useLater(), pressed = useRef(false), left = off ? off.until - Date.now() : 0;
   // A version that couldn't be installed was asked for, so there is an answer. That looking for one failed is nothing to interrupt anybody with.
-  const shown = !!u?.version && (u.state === 'installing' || ['ready', 'manual', 'failed'].includes(u.state) && !(off?.version === u.version && left > 0));
+  const shown = !!u && (u.version || u.state === 'manual') && (u.state === 'installing' || ['ready', 'manual', 'failed'].includes(u.state) && !(off?.version === (u.version ?? '') && left > 0));
   useEffect(() => { clearTimeout(again); if (left > 0) again = setTimeout(tell, left + 1000); }, [left > 0, off]);
   // The button goes away together with the bar, and the keyboard has to go on somewhere.
   useEffect(() => { if (pressed.current && (!shown || u?.state === 'installing')) { pressed.current = false; focusList(); } }, [shown, u?.state]);
@@ -33,8 +33,8 @@ export function UpdateBar() {
   return <div role="status">{shown && u && (u.state === 'installing'
     ? <div className="mw-update-bar"><Icon name="arrow_sync" size={16} /><span>Getting {APP_NAME} {u.version} ready. {APP_NAME} closes in a moment and opens again by itself.</span></div>
     : <div className="mw-update-bar"><Icon name={u.state === 'ready' ? 'arrow_download' : 'info'} size={16} />
-      <span><b>Update available:</b> {APP_NAME} {u.version}{u.state === 'ready' ? ' is ready.' : '.'} {u.message}</span>
-      {u.state === 'ready' ? link('Restart now', act(install)) : u.state === 'manual' ? link('Download page', download) : null}{link('Later', act(() => putOff(u)))}{link('What’s new', () => news(u))}</div>)}</div>;
+      <span>{u.version ? <><b>Update available:</b> {APP_NAME} {u.version}{u.state === 'ready' ? ' is ready.' : '.'}</> : <b>Updates:</b>} {u.message}</span>
+      {u.state === 'ready' ? link('Restart now', act(install)) : u.state === 'manual' ? link('Download page', download) : null}{link('Later', act(() => putOff(u)))}{u.version && link('What’s new', () => news(u))}</div>)}</div>;
 }
 
 function say(u: UpdateStatus, auto: boolean): string {
@@ -46,7 +46,7 @@ function say(u: UpdateStatus, auto: boolean): string {
     case 'downloading': return `Downloading version ${u.version}. You can go on working.`;
     case 'ready': return `Version ${u.version} is ready. ${auto ? `It’s installed when you close ${APP_NAME}, or straight away if you restart now.` : 'Restart now to install it.'}`;
     case 'installing': return `Getting version ${u.version} ready. ${APP_NAME} closes in a moment and opens again by itself.`;
-    case 'manual': return `There’s a new version, ${u.version}. ${u.message ?? ''}`;
+    case 'manual': return u.version ? `There’s a new version, ${u.version}. ${u.message ?? ''}` : `${u.message}${last}`;
     case 'failed': return u.message ?? '';
   }
 }

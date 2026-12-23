@@ -351,7 +351,7 @@ const host: Handlers<HostApi> = {
   'host.showDataFolder': () => { void shell.openPath(dataDir); },
   'host.update': () => updates.status,
   'host.checkUpdate': () => updates.check(true),
-  'host.installUpdate': async () => { if (quitting || !await updates.prepare()) return; again = STAY; app.quit(); },
+  'host.installUpdate': async () => { if (quitting || !await updates.prepare() || quitting) return; again = STAY; app.quit(); },
   'host.setTitleColors': (bg, fg, page) => {
     if (trial) app.exit(0); // the window is there, and the engine has given it its settings
     if (![bg, fg, page].every(isColor) || (kept && look.bg === bg && look.fg === fg && look.page === page)) return;
@@ -383,7 +383,7 @@ const updates = new Updates({
   version: app.getVersion(), platform: process.platform, arch: mac && app.runningUnderARM64Translation ? 'arm64' : process.arch, dir: updatesDir, source, hop,
   installer: installerFor(process.platform, process.execPath, updatesDir, process.getSystemVersion()),
   off: demo ? `${APP_NAME} with sample mail doesn’t update itself.` : !app.isPackaged || !(mac || win) ? 'This copy runs from its source code, so it doesn’t update itself.' : win && !installedOnWindows(process.execPath) ? 'This copy wasn’t put here by the installer, so it can’t update itself.' : null,
-  changed: update => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('event', { type: 'update', update } satisfies OutlookoutEvent); },
+  online: () => net.isOnline(), changed: update => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('event', { type: 'update', update } satisfies OutlookoutEvent); },
 });
 /** What a copy that opens again keeps of the way it was started, and whether it is to open again: null means it isn't. */
 const STAY = process.argv.slice(1).filter(a => /^--(data|hidden)=/.test(a)); let again: string[] | null = null;
