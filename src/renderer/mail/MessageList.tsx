@@ -170,7 +170,7 @@ export function MessageList() {
 function Empty({ error, syncing, role }: { error: string; syncing: boolean; role: string | null }) {
   const q = useStore(s => s.query);
   const [icon, title, text] = error ? ['warning', "The list couldn't be loaded", error]
-    : q.search ? ['search', 'No results', 'Try fewer words, or search all mailboxes.']
+    : q.search ? ['search', 'No results', q.scope === 'all' ? 'Try fewer words, or check the spelling.' : 'Try fewer words, or search all mailboxes.']
     : syncing ? ['arrow_sync', 'Getting your mail…', 'Messages will appear here as they arrive.']
     : q.filter === 'unread' ? ['mail_read', 'Nothing unread', "You're up to date here."]
     : q.filter !== 'all' ? ['filter', 'No matching messages', 'Nothing in this folder fits the filter.']
