@@ -251,8 +251,9 @@ export class MailStore {
     return this.folder(id);
   }
   setFolderState(id: number, s: { remoteId?: string | null; uidvalidity?: string | null; modseq?: string | null; cursor?: string | null; complete?: boolean; syncedAt?: number }) {
-    for (const [k, col] of [['remoteId', 'remote_id'], ['uidvalidity', 'uidvalidity'], ['modseq', 'modseq'], ['cursor', 'cursor'], ['complete', 'complete'], ['syncedAt', 'synced_at']] as const)
-      if (s[k] !== undefined) this.db.run(`UPDATE folders SET ${col}=? WHERE id=?`, typeof s[k] === 'boolean' ? Number(s[k]) : s[k] as Param, id);
+    const now = ([['remoteId', 'remote_id'], ['uidvalidity', 'uidvalidity'], ['modseq', 'modseq'], ['cursor', 'cursor'], ['complete', 'complete'], ['syncedAt', 'synced_at']] as const).filter(([k]) => s[k] !== undefined);
+    // All in one go: every write waits for the disk, and with hundreds of folders that adds up.
+    if (now.length) this.db.run(`UPDATE folders SET ${now.map(([, col]) => `${col}=?`).join()} WHERE id=?`, ...now.map(([k]) => typeof s[k] === 'boolean' ? Number(s[k]) : s[k] as Param), id);
   }
   /** Folders somebody looked at, the latest first. That one may well still be on screen. */
   viewed: { id: number; at: number }[] = [];

@@ -142,10 +142,12 @@ export class GraphProvider implements Provider {
       await this.ctx.breathe();
       const some = list.slice(at, at + 20).flatMap(f => { const now = this.rec(f.id), p = now && place(now); return now?.remoteId && p?.mode === 'delta' && p.link.startsWith(this.http.base) ? [{ f: now, url: p.link.slice(this.http.base.length) }] : []; });
       const r = some.length > 1 ? await this.http.batch(some.map(x => ({ method: 'GET', url: x.url, prefer: `odata.maxpagesize=${PAGE}` }))) : [];
-      for (const [i, { f }] of some.entries()) {
+      const news: FolderRec[] = [];
+      this.store.db.tx(() => { for (const [i, { f }] of some.entries()) {
         const x = r[i]?.status === 200 ? r[i]!.body : null, delta = x?.['@odata.deltaLink'];
-        if (delta && !x.value.length) { this.store.setFolderState(f.id, { cursor: `delta ${delta}`, syncedAt: Date.now() }); this.rested(f); } else await this.turn(f, Infinity);
-      }
+        if (delta && !x.value.length) { this.store.setFolderState(f.id, { cursor: `delta ${delta}`, syncedAt: Date.now() }); this.rested(f); } else news.push(f);
+      } });
+      for (const f of news) await this.turn(f, Infinity);
       await this.glance();
     }
   }
@@ -158,7 +160,7 @@ export class GraphProvider implements Provider {
       if (!f?.remoteId) return true;
       if (this.rests(f)) { if (f.role !== 'inbox') return true; await this.newest(f); this.trouble = new GraphError('retry', UNREAD_INBOX); return true; }
       try {
-        if (await this.page(f)) { if (this.counts.has(f.remoteId)) this.store.setFolderState(f.id, { modseq: this.counts.get(f.remoteId)! }); return true; }
+        if (await this.page(f)) return true;
       } catch (e) {
         if (!(e instanceof GraphError) || !['gone', 'rejected'].includes(e.kind)) throw e;
         if (e.kind === 'gone' && !lostPlace(e)) return true; // deleted elsewhere; the next look at the folder list will notice
@@ -234,7 +236,7 @@ export class GraphProvider implements Provider {
     if (seen) await this.prune(f, seen);
     this.seen.delete(f.id); this.again.delete(f.id);
     this.rested(f);
-    this.store.setFolderState(f.id, { cursor: `delta ${delta}`, complete: true, syncedAt: Date.now() });
+    this.store.setFolderState(f.id, { cursor: `delta ${delta}`, complete: true, syncedAt: Date.now(), modseq: this.counts.get(f.remoteId!) });
     return true;
   }
 
