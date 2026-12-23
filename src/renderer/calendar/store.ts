@@ -94,8 +94,8 @@ export async function edit(event: CalendarEvent) {
   if (part) await openEditor(event, part);
 }
 export async function openEditor(event: CalendarEvent, part: Part) {
-  const e = part === 'one' ? event : await attempt(call('events.series', event.id, part === 'following'));
-  if (e) cal.set({ editor: { event: e, draft: toInput(e, part !== 'one'), part }, peek: null, selected: event.id });
+  const e = part === 'one' ? await events.known(event) : await attempt(call('events.series', event.id, part === 'following'));
+  if (e) cal.set({ editor: { event: e, draft: toInput(e, part !== 'one'), part }, peek: null, selected: part === 'one' ? e.id : event.id });
 }
 /** Show an event that was asked for somewhere else, such as in the reminders window. */
 export async function openEvent(id: number) {
@@ -131,7 +131,7 @@ export async function change(event: CalendarEvent, next: CalendarEvent, shown?: 
   if ((event.start !== next.start || event.end !== next.end) && tellsPeople(event) && !await attempt(call('host.confirm', {
     message: `Change the time of ${event.subject ? `“${event.subject}”` : 'this meeting'}?`, detail: `The new time is ${whenText(next)}. Everyone invited will be sent it.`, ok: 'Change & Send',
   }))) return;
-  void events.save(next, () => call('events.save', toInput(next)));
+  void events.save(next, e => call('events.save', toInput(e)));
   shown?.();
 }
 /** Events on screen in the order the arrow keys walk through them. */
@@ -149,8 +149,9 @@ function neighbours(id: number) {
   };
 }
 /** Delete an event. For one date of a series, ask first how much of it is meant, unless that is already known. */
-export async function remove(event: CalendarEvent, part?: Part) {
+export async function remove(asked: CalendarEvent, part?: Part) {
   cal.set({ peek: null });
+  const event = await events.known(asked); if (!event) return;
   const name = event.subject || 'this event', quoted = event.subject ? `“${event.subject}”` : name, tells = tellsPeople(event), back = neighbours(event.id);
   const more = [tells && 'Everyone invited will be told it is cancelled.', event.response && event.response !== 'declined' && !event.cancelled && 'The organizer isn’t told. To let them know you aren’t coming, decline it instead.'].filter(Boolean);
   if (event.recurring && !part) part = await which(event, `Delete ${quoted}?`, ['What do you want to delete?', ...more].join(' '), true) ?? undefined;

@@ -39,7 +39,7 @@ export function SearchBox() {
 
   useEffect(() => on('command', e => { if (e.command === 'search') { input.current?.focus(); input.current?.select(); } }), []);
   // Changing folder clears the search; "Find related" fills it in.
-  useEffect(() => { setText(t => query.search === undefined ? (document.activeElement === input.current && get().query.folder === query.folder && t.trim().length === 1 ? t : '') : t.trim() === query.search ? t : query.search); if (query.search === undefined) setPicked(null); }, [query]);
+  useEffect(() => { setText(t => query.search === undefined ? (document.activeElement === input.current && get().query.folder === query.folder && t.trim().length === 1 ? t : '') : t.trim() === query.search ? t : query.search); if (query.search === undefined) { setPicked(null); clearTimeout(timer.current); /* Left before the last letters were searched for. */ } }, [query]);
 
   // Asking for Junk and Deleted Items once lasts until the search is over; the menu makes it last.
   const wide = query.search ? !!query.everywhere : recall('search-everywhere', false);

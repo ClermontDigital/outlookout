@@ -10,7 +10,7 @@ const EMPTY: ListLayout = { total: 0, groups: [] };
 type Pick = 'only' | 'toggle' | 'range' | 'add' | 'focus';
 /** Where someone was in a list: the first message in view, how far it was scrolled past, and what was selected. */
 interface Place { of: string; top: number; edge?: number; into: number; row: number; selection: number[]; focused: number | null; auto: boolean; keepUnread: number | null }
-const same = (q: MessageQuery) => JSON.stringify([q.folder, q.filter, q.sort, q.desc]);
+const same = (q: MessageQuery) => JSON.stringify([q.folder, q.filter, q.sort, q.desc]), exact = (q: MessageQuery) => JSON.stringify([same(q), q.search, q.scope, q.everywhere]);
 
 /**
  * The message list's data: which rows exist, which are loaded, where the view is scrolled to and what is selected.
@@ -70,17 +70,23 @@ class MailList {
   // ---- loading ----------------------------------------------------------------------------------
   /** Show a different folder, search, filter or order. */
   async open(q: MessageQuery) {
-    const my = ++this.epoch;
+    const my = ++this.epoch, picks = this.picks;
     let done = false;
     if (q.search && !this.q.search) this.place = this.here() ?? this.place;
     const back = !q.search && this.wanted === null && this.place?.of === same(q) ? this.place : null;
+    // Asked for once more, as by choosing the filter that is on already: what is on screen stays until the answer is in.
+    const again = !!this.layout && exact(q) === exact(this.q);
     // Keep the old list for a moment: most answers arrive before anyone could see a blank.
-    const slow = setTimeout(() => { if (my === this.epoch && !done) this.show(q, null, new Map()); }, 160);
+    const slow = setTimeout(() => { if (my === this.epoch && !done && !again) this.show(q, null, new Map()); }, 160);
     try {
       const [layout, first] = await Promise.all([call('messages.layout', q), call('messages.page', q, 0, PAGE)]);
-      const wanted = this.wanted, at = wanted !== null ? await call('messages.locate', q, wanted) : -1;
-      if (back && this.wanted === null && layout.total) { const go = await this.back(q, layout, first, back); if (my !== this.epoch) return; done = true; this.place = null; this.entering = false; go(); return; }
+      // A message clicked in the old list while waiting is the one they mean, if it is in this list too. Never put another in its place.
+      const chosen = () => this.wanted ?? (this.picks !== picks && !this.auto ? get().focused : null);
+      let wanted = chosen(), at = -1;
+      for (let last: number | null = null; wanted !== last && my === this.epoch; wanted = chosen()) { last = wanted; at = wanted === null ? -1 : await call('messages.locate', q, wanted); }
+      if (back && this.wanted === null && at < 0 && layout.total) { const go = await this.back(q, layout, first, back); if (my !== this.epoch) return; done = true; this.place = null; this.entering = false; go(); return; }
       if (my !== this.epoch) return;
+      if (again && wanted !== null && this.wanted === null) { done = true; this.entering = false; if (!q.search) this.place = null; this.q = q; this.changed(); return; }
       const enter = this.entering; done = true; this.wanted = null; this.entering = false; if (!q.search) this.place = null;
       this.show(q, layout, new Map([[0, first]]));
       if (at >= 0) { await this.pick({ row: at }, 'only', wanted!); this.reveal('middle'); }
@@ -158,14 +164,25 @@ class MailList {
     this.refreshing = true;
     const epoch = this.epoch, q = this.q, before = this.geo;
     try {
-      const at = before.at(this.top), edgeRow = at && 'row' in at && this.top > 0 ? this.row(at.row) : undefined;
-      const focused = get().focused, anchor = this.anchor;
+      let focused = get().focused, anchor = this.anchor;
       const find = (id?: number | null) => id === null || id === undefined ? Promise.resolve(-1) : call('messages.locate', q, id);
-      const [layout, edge, cur, anc] = await Promise.all([call('messages.layout', q), find(edgeRow?.id), find(focused), anchor && anchor.id !== focused ? find(anchor.id) : -1]);
-      const geo = this.measured(layout, q.sort);
-      const shift = edge >= 0 && at && 'row' in at ? geo.yOf(edge) - before.yOf(at.row) : 0;
-      const need = [...this.visiblePages(geo, Math.max(0, Math.min(this.top + shift, geo.height - this.viewH)))];
-      const pages = new Map(await Promise.all(need.map(async p => [p, await call('messages.page', q, p * PAGE, PAGE)] as const)));
+      const picked = () => Promise.all([find(focused), anchor && anchor.id !== focused ? find(anchor.id) : -1]);
+      const read = async () => {
+        const at = before.at(this.top), edgeRow = at && 'row' in at && this.top > 0 ? this.row(at.row) : undefined;
+        const [layout, edge, places] = await Promise.all([call('messages.layout', q), find(edgeRow?.id), picked()]), geo = this.measured(layout, q.sort);
+        const shift = edge >= 0 && at && 'row' in at ? geo.yOf(edge) - before.yOf(at.row) : 0;
+        const need = [...this.visiblePages(geo, Math.max(0, Math.min(this.top + shift, geo.height - this.viewH)))];
+        const rows = need.map(async p => [p, await call('messages.page', q, p * PAGE, PAGE)] as const);
+        const [version, pages] = await Promise.all([call('messages.version'), Promise.all(rows)]); // Asked last, so it is answered last.
+        return { layout, shift, places, pages: new Map(pages), whole: version === layout.version };
+      };
+      let now = await read();
+      // Something changed halfway: the headings would belong to other messages than the ones under them.
+      if (!now.whole && epoch === this.epoch) now = await read();
+      const { layout, shift, pages } = now; let [cur, anc] = now.places;
+      // Another message was picked meanwhile: the arrow keys go on from where that one is now.
+      for (let i = 0; i < 5 && get().focused !== focused; i++) { focused = get().focused; anchor = this.anchor; [cur, anc] = await picked(); }
+      if (get().focused !== focused) this.again = true;
       if (epoch !== this.epoch) return;
       // Another list took its place meanwhile, and may have been read before this change.
       if (q !== this.q) { this.again = true; return; }

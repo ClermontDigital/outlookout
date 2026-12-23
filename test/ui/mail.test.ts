@@ -4,7 +4,7 @@ import { after, before, beforeEach, test } from 'node:test';
 import type { ElectronApplication, Page } from 'playwright-core';
 import { SKINS, THEMES } from '../../src/shared/themes.ts';
 import type { Folder, MessageRow } from '../../src/shared/types.ts';
-import { launch } from './app.ts';
+import { launch, slowly } from './app.ts';
 
 let app: ElectronApplication, page: Page, data: string;
 const problems: string[] = [], MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
@@ -59,6 +59,25 @@ test('deleting moves to the next message and Undo brings it back', async () => {
   await page.locator('.toast', { hasText: 'Deleted Items' }).getByRole('button', { name: 'Undo' }).click();
   await until('the message to return', () => page.locator(`#m-${id}`).count());
   assert.equal((await message(id))!.folderId, was);
+});
+
+test('on a slow computer, a message clicked while its list is still being read is the one that is deleted', async () => {
+  await slowly(app, 60); await pause(700);
+  /** Click something, and then messages within the same moment, before the first answer is in. */
+  const both = (first: ReturnType<typeof line>, ...ids: number[]) => first.evaluate((el, ids) => {
+    (el as HTMLElement).click();
+    return new Promise<void>(r => setTimeout(() => { ids.forEach((id, i) => { for (const type of ['pointerdown', 'pointerup', 'click']) document.getElementById(`m-${id}`)!.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, shiftKey: i > 0 })); }); r(); }, 40));
+  }, ids);
+  const chosen = async () => { await pause(900); return page.locator('.mw-row.mw-sel').evaluateAll(e => e.map(x => Number(x.id.slice(2)))); };
+  try {
+    const all = page.getByRole('button', { name: 'All', exact: true }), here = Number((await line('Inbox').getAttribute('data-key'))!.replace(/\D+/, '')), [a, b, c] = (await inbox()).slice(1, 4).map(m => m.id) as [number, number, number];
+    await both(all, a, c); assert.deepEqual(await chosen(), [a, b, c], 'the same list once more');
+    const [d, e] = (await inbox()).slice(1).filter(m => m.folderId === here).map(m => m.id) as [number, number];
+    await both(line('Inbox'), e); assert.deepEqual(await chosen(), [e], 'another folder it is in as well');
+    await line('All Inboxes').click(); await pause(900); await page.locator(`#m-${d}`).click(); await both(line('Inbox'), d); assert.deepEqual(await chosen(), [d], 'it was selected already');
+    await page.keyboard.press('Delete'); await until('the message to go', async () => !(await page.locator(`#m-${d}`).count()));
+    await call('messages.undo'); await until('the message to return', () => page.locator(`#m-${d}`).count());
+  } finally { await slowly(app); }
 });
 
 test('messages are picked the way every list does it', async () => {

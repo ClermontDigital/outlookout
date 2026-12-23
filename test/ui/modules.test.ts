@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { ElectronApplication, Locator, Page } from 'playwright-core';
 import { SKINS, THEMES } from '../../src/shared/themes.ts';
 import type { CalendarEvent, Contact, ContactGroup, Task } from '../../src/shared/types.ts';
-import { launch } from './app.ts';
+import { launch, slowly } from './app.ts';
 
 let app: ElectronApplication, page: Page;
 const problems: string[] = [];
@@ -25,8 +25,11 @@ const quickly = (...keys: string[]) => page.evaluate(async keys => {
     for (let i = 0; i < 20; i++) await null;
   }
 }, keys);
-/** Ten weeks on there is nothing in the sample calendar, so nothing gets in the way. */
-const tenWeeksOn = () => page.getByRole('button', { name: 'Forward one week' }).evaluate(async el => { for (let i = 0; i < 10; i++) { (el as HTMLElement).click(); await new Promise(r => setTimeout(r)); } });
+/** Ten weeks on there is nothing in the sample calendar, so nothing gets in the way. The working day goes to the middle, whatever time it is now: dragging near an edge scrolls. */
+const tenWeeksOn = async () => {
+  await page.getByRole('button', { name: 'Forward one week' }).evaluate(async el => { for (let i = 0; i < 10; i++) { (el as HTMLElement).click(); await new Promise(r => setTimeout(r)); } });
+  await cell(0, 690).evaluate(el => el.scrollIntoView({ block: 'center' }));
+};
 /** Make one engine call fail, or stop it failing. */
 const fail = (method: string | null) => app.evaluate((_e, m) => { (globalThis as { failing?: string | null }).failing = m; }, method);
 /** Answer the system's questions with yes or no, and tell what was asked since the last time. */
@@ -94,7 +97,7 @@ test('calendar: add by typing, move, resize and delete, all kept by the engine',
 
   await page.keyboard.press('Delete');
   await until('the delete', async () => !await found('Survey the bridge'));
-  await page.getByRole('button', { name: 'Undo', exact: true }).last().click();
+  await page.locator('.toast').getByRole('button', { name: 'Undo' }).last().click();
   await until('the undo', () => found('Survey the bridge'));
 });
 
@@ -193,8 +196,22 @@ test('people: a group is made, changed, written to, deleted and brought back', a
   await page.locator('.mod-nav', { hasText: 'Groups' }).click(); await page.getByLabel('Search people').fill('ana@example.com'); await until('the search', async () => (await page.locator('.contact-row b').allInnerTexts()).join() === 'Survey crew');
   const [w] = await Promise.all([app.waitForEvent('window'), page.locator('.person').getByRole('button', { name: 'Email' }).click()]); await w.locator('.cw-token').nth(1).waitFor(); assert.equal(await w.locator('.cw-token').count(), 2); await w.close({ runBeforeUnload: false });
   await page.locator('.contacts').focus(); await page.keyboard.press('Delete'); await until('the delete', async () => !(await groups()).length);
-  await page.getByRole('button', { name: 'Undo' }).last().click(); await until('the group to be back', async () => (await groups())[0]?.members.length === 2); await page.locator('.person h1', { hasText: 'Survey crew' }).waitFor();
+  await page.locator('.toast').getByRole('button', { name: 'Undo' }).last().click(); await until('the group to be back', async () => (await groups())[0]?.members.length === 2); await page.locator('.person h1', { hasText: 'Survey crew' }).waitFor();
   await call('groups.delete', (await groups())[0]!.id); await page.getByLabel('Search people').fill(''); await page.locator('.mod-nav', { hasText: 'All contacts' }).click(); await row.waitFor({ state: 'detached' });
+});
+
+test('what is changed before the engine has saved it is changed all the same', async () => {
+  await slowly(app, 250);
+  try {
+    await module('Tasks'); await page.getByLabel('Type a new task').fill('Order the ladder'); await page.keyboard.press('Enter');
+    const row = page.locator('.task', { hasText: 'Order the ladder' }), mine = async () => (await call<Task[]>('tasks.list')).filter(t => t.subject === 'Order the ladder');
+    await row.locator('.due').click(); await page.getByRole('menuitem', { name: 'Tomorrow' }).click(); assert.match((await row.locator('.due').textContent())!, /Tomorrow/, 'it shows at once');
+    await until('the due date', async () => { const all = await mine(); return all.length === 1 && all[0]!.due; }); assert.equal(await row.count(), 1);
+    await page.getByLabel('Type a new task').fill('Return the ladder'); await page.keyboard.press('Enter');
+    const other = page.locator('.task', { hasText: 'Return the ladder' }); await other.focus(); await page.keyboard.press('Delete'); await other.waitFor({ state: 'detached' });
+    await page.locator('.toast', { hasText: 'Return the ladder' }).waitFor(); assert.ok(!(await call<Task[]>('tasks.list')).some(t => t.subject === 'Return the ladder')); assert.equal(await other.count(), 0);
+    await call('tasks.delete', (await mine())[0]!.id); await row.waitFor({ state: 'detached' });
+  } finally { await slowly(app); }
 });
 
 test('tasks: add, put off, complete, and follow a flagged message', async () => {

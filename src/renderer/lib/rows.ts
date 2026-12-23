@@ -20,6 +20,8 @@ export function createRows<T extends { id: number }>(fetch: () => Promise<T[]>) 
   const store = createStore<Rows<T>>({ items: [], loaded: false, loading: false, error: '' });
   const pending = new Map<number, { row: T | null }>();
   let base: T[] = [], ticket = 0, newest: Promise<void> = Promise.resolve(), temporary = Number.MIN_SAFE_INTEGER;
+  /** Rows shown before the engine had saved them, and what became of each: someone may change one meanwhile, or from a menu that was open by then. */
+  const made = new Map<number, Promise<T | undefined>>();
   const publish = (patch: Partial<Rows<T>> = {}) => {
     const items = base.flatMap(r => { const p = pending.get(r.id); return p ? p.row ?? [] : r; });
     for (const [id, p] of pending) if (p.row && !base.some(r => r.id === id)) items.push(p.row);
@@ -52,7 +54,23 @@ export function createRows<T extends { id: number }>(fetch: () => Promise<T[]>) 
     finally { if (pending.get(id) === mark) pending.delete(id); publish(); }
   }
   /** Save a row; one without an id is new. Resolves to undefined when it couldn't be saved. */
-  const save = (row: T, run: () => Promise<T>) => { const id = row.id || temporary++; return change(id, row, run, saved => put(saved, id)); };
-  const remove = (id: number, run: () => Promise<unknown>) => change(id, null, async () => { await run(); return true; }, () => { base = base.filter(r => r.id !== id); });
-  return { ...store, reload, put, save, remove };
+  const save = (row: T, run: (row: T) => Promise<T>): Promise<T | undefined> => {
+    const first = made.get(row.id);
+    if (first) { show(row.id, row); return first.then(r => r && save({ ...row, id: r.id }, run)); }
+    const id = row.id || temporary++, saving = change(id, row, () => run(row), saved => put(saved, id));
+    if (!row.id) made.set(id, saving);
+    return saving;
+  };
+  const remove = (id: number, run: (id: number) => Promise<unknown>): Promise<true | undefined> => {
+    const first = made.get(id);
+    if (first) { show(id, null); return first.then(r => r && remove(r.id, run)); }
+    return change(id, null, async () => { await run(id); return true as const; }, () => { base = base.filter(r => r.id !== id); });
+  };
+  const show = (id: number, row: T | null) => { const p = pending.get(id); if (p) { p.row = row && { ...row, id }; publish(); } };
+  /** The row as the engine knows it, once it does. Undefined when it couldn't be saved. */
+  const known = async (row: T): Promise<T | undefined> => {
+    const first = made.get(row.id); if (!first) return row;
+    const r = await first; return r && (store.get().items.find(x => x.id === r.id) ?? r);
+  };
+  return { ...store, reload, put, save, remove, known };
 }

@@ -27,8 +27,8 @@ export const VIEWS: { id: TaskView; label: string; icon: string }[] = [
 export const setView = (view: TaskView) => todo.set({ view, selected: null, leaving: [] });
 export const inView = (t: Task, view: TaskView, now: number) => view === 'done' ? t.done : !t.done && (view === 'all' || (view === 'flagged' ? t.messageId !== null : t.due !== null && L.daysBetween(now, t.due) <= 0));
 
-const update = (t: Task, next: Task) => { const { messageId: _, ...input } = next; return tasks.save(next, () => call('tasks.save', input)); };
-export const change = (t: Task, patch: Partial<Task>) => t.messageId === null ? update(t, { ...t, ...patch }) : undefined;
+const update = (next: Task) => tasks.save(next, ({ messageId: _, ...input }) => call('tasks.save', input));
+export const change = (t: Task, patch: Partial<Task>) => t.messageId === null ? update({ ...t, ...patch }) : undefined;
 
 export function add(subject: string) {
   const account = app().accounts[0], { view } = todo.get();
@@ -44,7 +44,7 @@ export async function complete(t: Task, done = !t.done) {
   if (done) { todo.set({ leaving: [...todo.get().leaving, t.id] }); setTimeout(() => todo.set({ leaving: todo.get().leaving.filter(id => id !== t.id) }), 2500); }
   else todo.set({ leaving: todo.get().leaving.filter(id => id !== t.id) });
   const next = { ...t, done };
-  await (t.messageId === null ? update(t, next) : tasks.save(next, async () => { await call('messages.setFlag', [t.messageId!], done ? 2 : 1); return next; }));
+  await (t.messageId === null ? update(next) : tasks.save(next, async () => { await call('messages.setFlag', [t.messageId!], done ? 2 : 1); return next; }));
 }
 export async function remove(t: Task) {
   const { messageId, id: _, ...input } = t;
@@ -55,7 +55,7 @@ export async function remove(t: Task) {
     offerUndo('Flag removed. The message is still in your mailbox.', flag); return;
   }
   const undo = () => void tasks.save({ ...t, id: 0 }, () => call('tasks.save', input));
-  if (!await tasks.remove(t.id, () => call('tasks.delete', t.id))) return;
+  if (!await tasks.remove(t.id, id => call('tasks.delete', id))) return;
   if (todo.get().selected === t.id) todo.set({ selected: null });
   toast(`Deleted ${t.subject || 'the task'}`, { action: { label: 'Undo', run: undo } });
 }

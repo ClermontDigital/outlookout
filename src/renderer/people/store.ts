@@ -54,7 +54,7 @@ export async function newContact() {
 export async function newGroup(members: Address[] = []) { if (await leaveForm()) people.set({ editing: { accountId: GROUPS, name: '', company: '', title: '', emails: [], phones: [], address: '', notes: '', members } }); }
 export const editContact = (c: Person) => people.set({ selected: c.id, editing: { ...c, emails: c.emails.length ? c.emails : [''], phones: c.phones.length ? c.phones : [{ label: 'Mobile', number: '' }] } });
 export async function removeContact(c: Person) {
-  if (!await contacts.remove(c.id, () => c.members ? call('groups.delete', -c.id) : call('contacts.delete', c.id))) return;
+  if (!await contacts.remove(c.id, id => c.members ? call('groups.delete', -id) : call('contacts.delete', id))) return;
   if (people.get().selected === c.id) people.set({ selected: null, editing: null });
   const { id: _, ...input } = c;
   toast(`Deleted ${nameOf(c)}`, { action: { label: 'Undo', run: () => void contacts.save({ ...c, id: 0 }, () => c.members ? call('groups.save', { id: -c.id, name: c.name, members: c.members }).then(asPerson) : call('contacts.save', input)).then(saved => { if (saved) people.set({ selected: saved.id }); }) } });

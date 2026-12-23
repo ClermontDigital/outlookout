@@ -84,6 +84,8 @@ export interface MessageQuery {
 export interface ListGroup { key: string; label: string; count: number }
 export interface ListLayout {
   total: number; groups: ListGroup[];
+  /** What messages.version said when this was read. */
+  version?: number;
   /** For a search: the words to mark, what wasn't understood, and how many more are in Junk Email and Deleted Items. */
   found?: { words: SearchWord[]; notes: string[]; aside: number };
 }

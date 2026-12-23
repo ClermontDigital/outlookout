@@ -6,6 +6,20 @@ import path from 'node:path';
 import { after } from 'node:test';
 
 const out = path.resolve(process.env.OUTLOOKOUT_OUT ?? 'dist');
+/** Run every test with a slow engine, to find what only goes right when it is quick: OUTLOOKOUT_SLOW=40 npm run test:ui */
+const SLOW = Number(process.env.OUTLOOKOUT_SLOW ?? 0);
+/** From now on the mail engine takes this many milliseconds for each answer, one after the other, as on a busy or old computer. Without a number it is as usual again. */
+export const slowly = (app: ElectronApplication, ms = SLOW) => app.evaluate(({ ipcMain }, ms) => {
+  type Handler = (e: unknown, method: string, args: unknown[]) => unknown;
+  const g = globalThis as { slow?: number };
+  if (g.slow === undefined) {
+    const real = (ipcMain as unknown as { _invokeHandlers: Map<string, Handler> })._invokeHandlers.get('call')!;
+    let turn = Promise.resolve();
+    ipcMain.removeHandler('call');
+    ipcMain.handle('call', async (e, method: string, args: unknown[]) => { if (g.slow && !method.startsWith('host.')) await (turn = turn.then(() => new Promise(r => setTimeout(r, g.slow)))); return real(e, method, args); });
+  }
+  g.slow = ms;
+}, ms);
 
 const running = new Set<ElectronApplication>(), folders = new Set<string>();
 // Also after a failed test: an app left open would keep the test run alive for ever. Windows refuses to remove a folder
@@ -33,6 +47,7 @@ export async function launch(opts: { demo?: boolean; data?: string; args?: strin
     const show = (w: Electron.BrowserWindow) => { if (w.isDestroyed()) return; w.setOpacity(0); w.setIgnoreMouseEvents(true); w.showInactive(); };
     BrowserWindow.getAllWindows().forEach(show); app.on('browser-window-created', (_e, w) => setImmediate(show, w));
   });
+  if (SLOW) await slowly(app, SLOW);
   const page = await app.firstWindow();
   await page.waitForLoadState('domcontentloaded');
   return { app, page, data };

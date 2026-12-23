@@ -42,7 +42,7 @@ export function createEngine(o: EngineOptions) {
   if (store.search.off) store.vault.note('problem', `Search is not available until Outlookout is started again. ${store.search.off}`);
 
   // ---- tell the windows what changed, at most a few times a second ---------------------------------
-  let pending: Change & { messages: number[] } = { messages: [] }, timer: NodeJS.Timeout | null = null;
+  let pending: Change & { messages: number[] } = { messages: [] }, timer: NodeJS.Timeout | null = null, version = 0;
   const send = () => {
     timer = null; const c = pending; pending = { messages: [] };
     if (c.messages.length) o.emit({ type: 'messages', folderIds: [...new Set(c.messages)] });
@@ -53,6 +53,7 @@ export function createEngine(o: EngineOptions) {
     if (c.tasks) { o.emit({ type: 'tasks' }); remind(); }
   };
   store.onChange = c => {
+    if (c.messages?.length) version++;
     if (c.body) o.emit({ type: 'body-ready', id: c.body });
     pending = { ...pending, ...Object.fromEntries(Object.entries(c).filter(([, v]) => v)), messages: [...pending.messages, ...(c.messages ?? [])] };
     timer ??= setTimeout(send, 120);
@@ -257,7 +258,7 @@ export function createEngine(o: EngineOptions) {
     'folders.create': (a, p, n) => store.createFolder(a, p, n), 'folders.rename': (id, n) => store.renameFolder(id, n), 'folders.move': (id, p) => store.moveFolder(id, p), 'folders.delete': id => store.deleteFolder(id),
     'folders.favorite': (id, on) => store.setFavorite(id, on), 'folders.markAllRead': id => store.markAllRead(id), 'folders.empty': id => store.emptyFolder(id),
 
-    'messages.layout': q => { look(q); return searching(q, () => store.layout(q)); },
+    'messages.layout': q => { look(q); return searching(q, () => ({ ...store.layout(q), version })); }, 'messages.version': () => version,
     'messages.page': (q, off, n) => searching(q, () => store.page(q, off, n)),
     'messages.locate': (q, id) => searching(q, () => store.locate(q, id)),
     'messages.ids': (q, off, n) => searching(q, () => store.ids(q, off, n)),

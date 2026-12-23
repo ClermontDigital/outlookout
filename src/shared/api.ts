@@ -28,6 +28,8 @@ export interface EngineApi {
 
   'messages.layout': (q: T.MessageQuery) => T.ListLayout;
   'messages.page': (q: T.MessageQuery, offset: number, limit: number) => T.MessageRow[];
+  /** Goes up whenever messages come, go or change. The same before and after means that what was read in between belongs together. */
+  'messages.version': () => number;
   /** Position of a message inside a query's result, or -1. */
   'messages.locate': (q: T.MessageQuery, id: number) => number;
   /** Ids for a contiguous range (shift-click, select all). */
