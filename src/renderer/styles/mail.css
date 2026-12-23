@@ -125,9 +125,8 @@
 
 /* ---- toasts -------------------------------------------------------------------------------------- */
 :is(.mw-main-window, .mw-message-window) > .toasts { position: fixed; left: 50%; bottom: 36px; z-index: 800; display: grid; justify-items: center; gap: 8px; translate: -50% 0; pointer-events: none;
-  & .toast { display: flex; align-items: center; gap: 10px; max-width: min(560px, calc(100vw - 32px)); min-height: 40px; padding: 4px 6px 4px 16px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--ribbon-bg); color: var(--text); box-shadow: 0 8px 24px rgb(0 0 0 / .25); pointer-events: auto; animation: mw-rise .16s ease-out; }
+  & .toast { display: flex; align-items: center; gap: 10px; max-width: min(560px, calc(100vw - 32px)); min-height: 40px; padding: 4px 6px 4px 16px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--ribbon-bg); color: var(--text); box-shadow: 0 8px 24px rgb(0 0 0 / .25); pointer-events: auto; }
   & .toast.error > svg { flex: none; color: var(--danger); } & .toast button:not(.icon-btn) { padding: 4px 8px; border: 0; background: none; color: var(--link); font-weight: 600; } & .toast button:not(.icon-btn):hover { text-decoration: underline; } }
-@keyframes mw-rise { from { opacity: 0; translate: 0 8px; } }
 
 /* ---- status bar ---------------------------------------------------------------------------------- */
 .mw-status-bar { grid-area: status; display: flex; align-items: center; gap: 14px; padding: 0 10px; font-size: 12px; color: var(--text2); background: var(--rail-bg); color: var(--rail-fg); white-space: nowrap; } .mw-status-bar i { display: inline-block; width: 14px; }

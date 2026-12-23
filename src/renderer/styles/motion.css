@@ -20,7 +20,7 @@
 .ghost * { animation: none !important; }
 .ghost.dialog { display: flex; flex-direction: column; z-index: 990; }
 .ghost.m-sink { animation: m-sink 140ms var(--in) forwards !important; } .ghost.m-away { animation: m-away 150ms var(--in) forwards !important; }
-.toast.leaving { animation: m-sink 150ms var(--in) forwards; }
+.toast { animation: m-rise var(--t2) var(--out); } .toast.leaving { animation: m-sink 150ms var(--in) forwards; }
 
 /* Menus, pop-ups and dialogs */
 .menu, .mw-search-hints, .cw-suggest, .cw-pop, .popup:popover-open { animation: m-unfold var(--t2) var(--out); }
