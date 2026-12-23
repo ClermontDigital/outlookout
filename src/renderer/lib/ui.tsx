@@ -95,10 +95,10 @@ export function Check({ label, checked, onChange, disabled }: { label: string; c
 }
 
 const HUES = ['#A4262C', '#CA5010', '#8F6B00', '#407855', '#0B6A0B', '#038387', '#004E8C', '#4F6BED', '#5C2E91', '#881798', '#C239B3', '#69797E'];
-export function Avatar({ name, address, size = 32 }: { name: string; address: string; size?: number }) {
+export function Avatar({ name, address, icon, size = 32 }: { name: string; address: string; /** In place of initials, for what isn't one person. */ icon?: string; size?: number }) {
   const label = (name || address || '?').replace(/[^\p{L}\p{N} ]/gu, ' ').trim();
   const parts = label.split(/\s+/);
   const initials = ((parts[0]?.[0] ?? '?') + (parts.length > 1 ? parts.at(-1)![0] : '')).toUpperCase();
   let h = 0; for (const c of address || name) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  return <span className="avatar" aria-hidden="true" style={{ width: size, height: size, fontSize: size * 0.4, background: HUES[h % HUES.length] }}>{initials}</span>;
+  return <span className="avatar" aria-hidden="true" style={{ width: size, height: size, fontSize: size * 0.4, background: HUES[h % HUES.length] }}>{icon ? <Icon name={icon} filled size={Math.round(size * 0.55)} /> : initials}</span>;
 }

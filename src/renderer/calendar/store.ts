@@ -4,6 +4,7 @@ import { contrast, parse } from '../../shared/themes.ts';
 import { call } from '../lib/api.ts';
 import { attempt, get as app, toast, useStore } from '../lib/store.ts';
 import { createRows, createStore } from '../lib/rows.ts';
+import { zone } from '../lib/zone.ts';
 import * as L from './layout.ts';
 
 export interface Editor { event: CalendarEvent | null; draft: EventInput }
@@ -152,7 +153,7 @@ export function reminderText(m: number | null) {
 
 // ---- wording for dates ---------------------------------------------------------------------------------
 const formats = new Map<string, Intl.DateTimeFormat>();
-export function fmt(o: Intl.DateTimeFormatOptions) { const k = JSON.stringify(o); let f = formats.get(k); if (!f) formats.set(k, f = new Intl.DateTimeFormat(undefined, o)); return f; }
+export function fmt(o: Intl.DateTimeFormatOptions) { const k = zone() + JSON.stringify(o); let f = formats.get(k); if (!f) formats.set(k, f = new Intl.DateTimeFormat(undefined, o)); return f; }
 export const time = (t: number) => fmt({ hour: 'numeric', minute: '2-digit' }).format(t);
 export const longDay = (t: number) => fmt({ weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(t);
 export function whenText(e: L.Span) {

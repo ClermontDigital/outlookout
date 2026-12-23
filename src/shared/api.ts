@@ -44,13 +44,17 @@ export interface EngineApi {
   'messages.related': (id: number) => T.MessageRow[];
   'messages.source': (id: number) => Promise<string>;
 
-  'compose.create': (input: { mode: T.ComposeMode; sourceId?: number; accountId?: string; mailto?: string; to?: T.Address[] }) => Promise<T.Draft>;
+  /** attach: messages to put in a new one as files. */
+  'compose.create': (input: { mode: T.ComposeMode; sourceId?: number; accountId?: string; mailto?: string; to?: T.Address[]; attach?: number[] }) => Promise<T.Draft>;
   'compose.load': (id: number) => Promise<T.Draft>;
   'compose.save': (draft: Omit<T.Draft, 'attachments' | 'savedAt'>) => T.Draft;
   'compose.attach': (id: number, files: { name: string; mime: string; data: Uint8Array; cid?: string }[]) => T.Draft;
   'compose.detach': (id: number, attachmentId: number) => T.Draft;
-  /** Queues for sending. The person can still pull it back for undoSendSeconds. */
-  'compose.send': (id: number) => Promise<{ outboxId: number; sendAfter: number }>;
+  'compose.file': (id: number, attachmentId: number) => { name: string; mime: string; data: Uint8Array };
+  /** Queues for sending. The person can still pull it back for undoSendSeconds. at: the moment to send it, in ms, instead of now. */
+  'compose.send': (id: number, at?: number) => Promise<{ outboxId: number; sendAfter: number }>;
+  /** Another moment for a message that waits in the Outbox, or null to send it now. */
+  'compose.reschedule': (outboxId: number, at: number | null) => void;
   /** Pull a queued message back out of the Outbox; it becomes a draft again. */
   'compose.recall': (outboxId: number) => Promise<T.Draft | null>;
   'compose.retry': (outboxId: number) => void;
@@ -60,12 +64,18 @@ export interface EngineApi {
 
   'attachments.read': (messageId: number, index: number) => Promise<{ name: string; mime: string; data: Uint8Array }>;
   'body.html': (messageId: number, opts: { images?: boolean; dark?: boolean; print?: boolean }) => Promise<string>;
+  /** Several messages to print, as one document. */
+  'body.print': (messageIds: number[]) => Promise<string>;
   'body.part': (messageId: number, cid: string) => Promise<{ mime: string; data: Uint8Array } | null>;
 
   'contacts.list': (search?: string) => T.Contact[];
   'contacts.save': (c: T.ContactInput) => T.Contact;
   'contacts.delete': (id: number) => void;
   'contacts.suggest': (prefix: string) => T.Address[];
+  'groups.list': () => T.ContactGroup[];
+  /** Without an id it is new. */
+  'groups.save': (g: Omit<T.ContactGroup, 'id'> & { id?: number }) => T.ContactGroup;
+  'groups.delete': (id: number) => void;
 
   'events.range': (start: number, end: number) => T.CalendarEvent[];
   'events.save': (e: T.EventInput) => T.CalendarEvent;
@@ -104,7 +114,7 @@ export interface HostApi {
   'host.openCompose': (draftId: number) => void;
   'host.openMessage': (id: number) => void;
   /** Opens a new, reply or forward window in one step. */
-  'host.compose': (input: { mode: T.ComposeMode; sourceId?: number; accountId?: string; mailto?: string; to?: T.Address[] }) => Promise<void>;
+  'host.compose': (input: { mode: T.ComposeMode; sourceId?: number; accountId?: string; mailto?: string; to?: T.Address[]; attach?: number[] }) => Promise<void>;
   /** Closes the window that asked. */
   'host.closeWindow': () => void;
   /** Clipboard actions for ribbon buttons; pages have no clipboard access of their own. */
@@ -113,11 +123,14 @@ export interface HostApi {
   'host.openAttachment': (messageId: number, index: number) => Promise<void>;
   /** Returns the saved path, or null when cancelled. index null saves every attachment to a folder. */
   'host.saveAttachment': (messageId: number, index: number | null) => Promise<string | null>;
+  /** The same for a file attached to a message that is being written. */
+  'host.openAttached': (draftId: number, attachmentId: number) => Promise<void>;
+  'host.saveAttached': (draftId: number, attachmentId: number) => Promise<string | null>;
   /** folder: a folder of them instead. */
   'host.pickFiles': (kind: 'attach' | 'image' | 'pst' | 'mbox' | 'eml' | 'theme', folder?: boolean) => Promise<{ path: string; name: string; mime: string; data?: Uint8Array }[]>;
   'host.pickSave': (suggested: string, kind: 'mbox' | 'folder' | 'theme') => Promise<string | null>;
   'host.saveText': (suggested: string, text: string) => Promise<string | null>;
-  'host.print': (messageId: number) => Promise<void>;
+  'host.print': (messageId: number | number[]) => Promise<void>;
   'host.showDataFolder': () => void;
   'host.setTitleColors': (bg: string, fg: string, page: string) => void;
   'host.setDefaultMailApp': () => boolean;

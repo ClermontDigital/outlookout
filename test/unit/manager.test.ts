@@ -53,6 +53,43 @@ test('if Lookout stops halfway through sending, it asks instead of sending again
   assert.equal(back!.subject, 'Plans'); assert.match(back!.html, /See you at ten/); assert.equal(back!.to[0]!.address, 'bob@example.com');
 });
 
+const waiting = (s: MailStore, id: number) => { const o = s.db.get<{ state: string; send_after: number; envelope: string }>('SELECT state, send_after, envelope FROM outbox WHERE message_id=?', id); return o && { state: o.state, due: o.send_after, chosen: (JSON.parse(o.envelope) as { sendAt?: number }).sendAt }; };
+const dateOn = (s: MailStore, id: number) => Date.parse(/^Date: (.*)$/m.exec(s.raw(id)!.toString('latin1'))![1]!);
+
+test('a message for later goes at the chosen time and not before, also after a restart', async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'lookout-later-')), at = Date.now() + 2500; let sent: number[] = [];
+  const over = { send: async () => { sent.push(Date.now()); return { savedToSent: false }; } };
+  const x = setup({ after: () => {} }, over, dir); x.manager.start();
+  const [early, late] = [await write(x.composer), await write(x.composer)]; await x.composer.send(early.id, at); await x.composer.send(late.id, at + 86_400_000 * 30);
+  assert.deepEqual(waiting(x.store, early.id), { state: 'queued', due: at, chosen: at });
+  await new Promise(r => setTimeout(r, 1200)); assert.deepEqual(sent, [], 'it waits');
+  // Closed while the time goes by: it goes as soon as Lookout runs again, once, and the other one still waits.
+  await x.manager.stop(); x.store.close(); await new Promise(r => setTimeout(r, Math.max(0, at + 200 - Date.now()))); assert.deepEqual(sent, []);
+  const y = setup(t, over, dir); y.manager.start(); await until(() => sent.length); await new Promise(r => setTimeout(r, 1300));
+  assert.equal(sent.length, 1); assert.ok(sent[0]! >= at); assert.equal(y.store.message(early.id)!.folderId, y.store.role(y.id, 'sent').id);
+  assert.deepEqual(waiting(y.store, late.id), { state: 'queued', due: at + 86_400_000 * 30, chosen: at + 86_400_000 * 30 });
+});
+
+test('the chosen time can be changed, and the message sent now or taken back to Drafts', async t => {
+  const x = setup(t), d = await write(x.composer), at = Date.now() + 5 * 3_600_000, sec = (n: number) => Math.floor(n / 1000) * 1000, outbox = x.store.role(x.id, 'outbox').id;
+  await assert.rejects(x.composer.send(d.id, Date.now() - 1000), /already passed/); assert.ok(x.store.message(d.id)!.isDraft, 'nothing has changed');
+  await x.composer.send(d.id, at);
+  assert.equal(dateOn(x.store, d.id), sec(at), 'people see the time it goes, not when it was written'); assert.equal(x.store.page({ folder: outbox, filter: 'all', sort: 'date', desc: true }, 0, 10)[0]!.sendAt, at);
+  const text = x.store.raw(d.id)!.toString().replace(/^Date:.*$/m, '');
+  x.composer.reschedule(d.id, at + 60_000); assert.deepEqual(waiting(x.store, d.id), { state: 'queued', due: at + 60_000, chosen: at + 60_000 }); assert.equal(dateOn(x.store, d.id), sec(at + 60_000));
+  assert.throws(() => x.composer.reschedule(d.id, Date.now() - 1), /already passed/); assert.equal(waiting(x.store, d.id)!.due, at + 60_000);
+  assert.equal(x.store.raw(d.id)!.toString().replace(/^Date:.*$/m, ''), text, 'nothing else in it changes');
+
+  x.composer.reschedule(d.id, null); const now = waiting(x.store, d.id)!;
+  assert.equal(now.chosen, undefined, 'from here on it is ordinary mail'); assert.ok(Math.abs(now.due - Date.now()) < 2000); assert.ok(Math.abs(dateOn(x.store, d.id) - Date.now()) < 3000);
+  assert.equal(x.store.message(d.id)!.sendAt, undefined);
+  x.store.db.run("UPDATE outbox SET state='sending'"); assert.throws(() => x.composer.reschedule(d.id, at), /too late/); x.store.db.run("UPDATE outbox SET state='queued'");
+
+  const back = await x.composer.recall(d.id); assert.equal(back!.subject, 'Plans'); await x.composer.close(d.id);
+  assert.equal(waiting(x.store, d.id), undefined); assert.equal(x.store.message(d.id)!.folderId, x.store.role(x.id, 'drafts').id); assert.ok(x.store.message(d.id)!.isDraft);
+  await x.composer.load(d.id); await x.composer.send(d.id); assert.equal(waiting(x.store, d.id)!.chosen, undefined, 'mail sent the usual way has no chosen time');
+});
+
 test('offline changes are replayed in the order they were made', async t => {
   let online = false; const done: [string, number | null][] = [];
   const x = setup(t, { execute: async (op: Op) => { if (!online) throw new MailError('offline', 'No connection', 50); done.push([op.kind, op.messageId]); }, sync: async () => { if (!online) throw new MailError('offline', 'No connection', 50); } });

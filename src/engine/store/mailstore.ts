@@ -31,12 +31,12 @@ export interface Op { id: number; accountId: string; kind: OpKind; messageId: nu
 export interface Secret { password?: string; refreshToken?: string; accessToken?: string; expires?: number }
 
 export const imapKey = (folderId: number, uid: number) => `${folderId}:${uid}`;
-const ROW = `m.id, m.account_id, m.folder_id, m.subject, m.from_name, m.from_addr, m.to_text, m.received, m.size, m.preview, m.is_read, m.flag, m.is_answered, m.is_forwarded, m.is_draft, m.importance, m.has_attachments, m.categories`;
+const ROW = `m.id, m.account_id, m.folder_id, m.subject, m.from_name, m.from_addr, m.to_text, m.received, m.size, m.preview, m.is_read, m.flag, m.is_answered, m.is_forwarded, m.is_draft, m.importance, m.has_attachments, m.categories, (SELECT json_extract(o.envelope, '$.sendAt') FROM outbox o WHERE o.message_id=m.id) send_at`;
 const REC = `${ROW}, m.remote_id, m.uid, m.message_id, m.body_state, m.content_hash, m.content_shard`;
 const toRow = (r: Row): T.MessageRow => ({
   id: r.id, accountId: r.account_id, folderId: r.folder_id, subject: r.subject, fromName: r.from_name, fromAddr: r.from_addr, to: r.to_text,
   received: r.received, size: r.size, preview: r.preview, isRead: !!r.is_read, flag: r.flag, isAnswered: !!r.is_answered, isForwarded: !!r.is_forwarded,
-  isDraft: !!r.is_draft, importance: r.importance, hasAttachments: !!r.has_attachments, categories: r.categories === '[]' ? [] : JSON.parse(r.categories),
+  isDraft: !!r.is_draft, importance: r.importance, hasAttachments: !!r.has_attachments, categories: r.categories === '[]' ? [] : JSON.parse(r.categories), ...(r.send_at ? { sendAt: r.send_at } : {}),
 });
 const toRec = (r: Row): MessageRec => ({ ...toRow(r), remoteId: r.remote_id, uid: r.uid, messageId: r.message_id, bodyState: r.body_state, content: r.content_hash ? { hash: r.content_hash, shard: r.content_shard } : null });
 const toFolder = (r: Row): FolderRec => ({ id: r.id, accountId: r.account_id, parentId: r.parent_id, name: r.name, role: r.role, total: r.total, unread: r.unread, favorite: !!r.favorite, position: r.position,
@@ -54,7 +54,7 @@ const ORDER: Record<string, number> = { inbox: 0, drafts: 1, sent: 2, trash: 3, 
 export const DEFAULT_SETTINGS: T.Settings = {
   theme: 'colorful', customThemes: [], skin: 'modern', density: 'normal', animations: true, ribbon: 'classic', readingPane: 'right',
   folderPaneWidth: 230, listWidth: 380, listHeight: 320, zoom: 100, folderPaneOpen: true, remoteImages: 'ask', markReadSeconds: 0, undoSendSeconds: 10,
-  notifications: true, signatures: [], signatureNew: null, signatureReply: null, replyFont: 'Aptos, Calibri, "Segoe UI", sans-serif', replySize: 11,
+  notifications: true, signatures: [], signatureFor: {}, replyFont: 'Aptos, Calibri, "Segoe UI", sans-serif', replySize: 11,
   weekStart: 1, workStart: 8, workEnd: 17, microsoftClientId: '', googleClientId: '', googleClientSecret: '',
 };
 export const DEFAULT_CATEGORIES: T.Category[] = [['Blue', '#3A96DD'], ['Green', '#5FBE7D'], ['Orange', '#FF8C00'], ['Purple', '#8764B8'], ['Red', '#E74856'], ['Yellow', '#E8C500']].map(([n, color]) => ({ name: `${n} category`, color: color! }));
@@ -92,6 +92,7 @@ export class MailStore {
       if (this.kv('mail-files') === null) this.setKnown(this.vault.restored ? [] : this.content.list());
       if (this.vault.replaced) this.restoreProfile();
       this.ensureLocal();
+      this.carryOver();
     } catch (e) { if (isDamage(e)) this.vault.suspect(); this.db.close(); throw e; }
   }
 
@@ -110,14 +111,24 @@ export class MailStore {
     this.saveProfile();
     return next;
   }
+  /** There used to be one choice of signature for all accounts. Also after a repair, which can bring that back from the copy. */
+  private carryOver() {
+    const { signatureNew, signatureReply, ...s } = JSON.parse(this.kv('settings') ?? '{}') as Partial<T.Settings> & { signatureNew?: string | null; signatureReply?: string | null };
+    if (signatureNew === undefined && signatureReply === undefined) return;
+    const use = { new: signatureNew ?? null, reply: signatureReply ?? null };
+    this.setKv('settings', JSON.stringify({ ...s, signatureFor: s.signatureFor ?? Object.fromEntries(use.new || use.reply ? this.accounts().map(a => [a.id, use]) : []) }));
+    this.saveProfile();
+  }
   categories(): T.Category[] { return JSON.parse(this.kv('categories') ?? 'null') ?? DEFAULT_CATEGORIES; }
   setCategories(c: T.Category[]) { this.setKv('categories', JSON.stringify(c)); this.saveProfile(); }
+  groups(): T.ContactGroup[] { return JSON.parse(this.kv('groups') ?? '[]'); }
+  setGroups(g: T.ContactGroup[]) { this.setKv('groups', JSON.stringify(g)); this.saveProfile(); this.onChange({ contacts: true }); }
 
   /** Accounts, folders and settings in a small readable file, so even total loss of the index doesn't mean setting up again. */
   saveProfile() {
     const all = (t: string) => this.db.all(`SELECT * FROM ${t}`);
     // The index already has it, so not being able to write this copy just now must not make the action itself fail.
-    try { writeAtomic(this.profileFile, JSON.stringify({ version: 1, accounts: all('accounts'), folders: this.db.all('SELECT id, account_id, parent_id, name, role, remote_id, position, favorite, complete FROM folders'), rules: all('rules'), kv: this.db.all("SELECT * FROM kv WHERE key IN ('settings','categories','removed-accounts')") }, null, 1)); this.profileWaiting = false; }
+    try { writeAtomic(this.profileFile, JSON.stringify({ version: 1, accounts: all('accounts'), folders: this.db.all('SELECT id, account_id, parent_id, name, role, remote_id, position, favorite, complete FROM folders'), rules: all('rules'), kv: this.db.all("SELECT * FROM kv WHERE key IN ('settings','categories','groups','removed-accounts')") }, null, 1)); this.profileWaiting = false; }
     catch (e) { this.profileWaiting = true; console.error('could not save the account list copy', (e as Error).message); }
   }
   private profileWaiting = false;
@@ -786,7 +797,7 @@ export class MailStore {
     if (away.some(m => !m.content)) throw new Error('Some of these messages are still downloading. Try again in a moment.');
     this.db.tx(() => {
       for (const m of ms) {
-        if (this.db.get('SELECT 1 FROM outbox WHERE message_id=?', m.id)) throw new Error('This message is waiting to be sent. Cancel sending first.');
+        if (this.db.get('SELECT 1 FROM outbox WHERE message_id=?', m.id)) throw new Error('This message is waiting to be sent. Choose Stop and edit first.');
         if (m.accountId === to.accountId) {
           // IMAP numbers belong to the folder, so a moved message has none until the server assigns one. Graph ids last.
           const imap = m.uid !== null;

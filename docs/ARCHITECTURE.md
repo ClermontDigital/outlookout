@@ -36,7 +36,7 @@ Rules the code keeps to:
 6. **Nothing is given up before its replacement is safe.** The old file is set aside only once the restored one is recorded on disk, so a crash during a repair just means repairing again. Repairs run while the app is in use.
 7. **Backups are proved.** Every backup gets a full integrity check before it's kept. Because it's a page-for-page copy, that checks the live index too.
 8. **Damaged files are kept.** They're moved to `quarantine/`. Damaged content files stay there; of damaged indexes, the newest few are kept.
-9. **The content files can rebuild the index.** Each item records its account, folder and state, and accounts, folders, rules and settings are also kept in `profile.json`. Unsent mail comes back as a draft, never as something that might be sent twice. A content file that wasn't there during a rebuild is gone through when it turns up.
+9. **The content files can rebuild the index.** Each item records its account, folder and state, and accounts, folders, rules, contact groups and settings are also kept in `profile.json`. Unsent mail comes back as a draft, never as something that might be sent twice. A content file that wasn't there during a rebuild is gone through when it turns up.
 10. **No message can stop the app twice.** Messages being read are noted on disk (`careful.ts`). One that crashes or hangs the engine is left alone from then on, and shown as unreadable.
 11. **A removed account is really removed**, from the index, the content files, the search index and the backups. The exception is a damaged file already in `quarantine/`, which can still hold its mail.
 
@@ -48,7 +48,7 @@ Every change is applied to the local store at once and queued in the `ops` table
 
 - **Microsoft 365** uses Microsoft Graph delta queries with immutable ids. The position is saved after every page, so an interrupted download carries on where it stopped.
 - **IMAP** compares message numbers, uses IDLE for new mail and CONDSTORE where the server has it, and copes with renumbered folders by matching on Message-ID, size, time, subject and sender together.
-- **Sending** marks a message as sending on disk first. If Lookout stops before hearing back, it asks you to check rather than risk sending twice.
+- **Sending** marks a message as sending on disk first. If Lookout stops before hearing back, it asks you to check rather than risk sending twice. A time chosen with Send later is kept as `sendAt` in the envelope: a due time far ahead without it means the clock was wrong, and the message goes at once.
 
 ## Showing mail safely
 

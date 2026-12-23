@@ -31,11 +31,11 @@ The tests damage these files on purpose, and kill the app over and over in the m
 
 ## What it does
 
-- **Mail**: Microsoft 365 and Outlook.com, Gmail, and any IMAP provider, side by side. Ribbon, folder pane, reading pane, flags, categories, rules, signatures, and Outlook's search words (`from:`, `hasattachment:yes`, `received:last week`) and keyboard shortcuts.
+- **Mail**: Microsoft 365 and Outlook.com, Gmail, and any IMAP provider, side by side. Ribbon, folder pane, reading pane, flags, categories, rules, a signature for each account, contact groups, and Outlook's search words (`from:`, `hasattachment:yes`, `received:last week`) and keyboard shortcuts.
 - **Works offline.** Everything you do happens at once and is sent when there's a connection.
-- **Moves your old mail in.** Import `.pst` files (including damaged ones, as far as they can be read), `.mbox` and `.eml`. Export to `.mbox` or `.eml` whenever you like.
+- **Moves your old mail in.** Import `.pst` files (including damaged ones, as far as they can be read), `.mbox` and `.eml`, or a whole folder from Thunderbird or Apple Mail. Export to `.mbox` or `.eml` whenever you like.
 - **Calendar, People and Tasks**, kept in step with Microsoft 365.
-- **Undo** for deletes, moves and sent mail.
+- **Send later**, at a time you choose, and **undo** for deletes, moves and sent mail.
 - **Themes and skins**: nine themes, three skins, or make your own from one colour and share it as a file.
 - **Private.** No tracking, no ads, no Lookout server. Remote pictures are blocked until you ask for them.
 

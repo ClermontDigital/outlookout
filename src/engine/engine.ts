@@ -6,7 +6,7 @@ import { buildReply, readInvite } from './ics.ts';
 import { Jobs } from './importers/index.ts';
 import { runVerify } from './importers/worker-client.ts';
 import { Manager } from './manager.ts';
-import { bodyDocument, buildMail, esc, hasRemoteImages, newMessageId, parseMail, previewOf, summarize, textOf, type Parsed } from './mime.ts';
+import { bodyDocument, buildMail, esc, hasRemoteImages, newMessageId, parseMail, previewOf, summarize, together, textOf, type Parsed } from './mime.ts';
 import { isDamage, isStorage, trouble, type Row } from './store/db.ts';
 import { ContentAway, sha256 } from './store/content.ts';
 import { MailStore, type Change, type Secret } from './store/mailstore.ts';
@@ -180,6 +180,15 @@ export function createEngine(o: EngineOptions) {
     if (!r) throw new Error('This message is still downloading. Try again in a moment.');
     return (r as { v: T }).v;
   };
+  /** Of messages picked together some may never have been opened, so they may still have to come from the server. */
+  const arrived = async (ids: number[]) => {
+    const asked = new Set<number>();
+    for (const end = Date.now() + 30_000; ; await tick(100)) {
+      const missing = store.messages(ids).filter(m => m.bodyState === 0 && m.remoteId); if (!missing.length) return;
+      if (stopping || Date.now() > end || missing.some(m => /^(offline|auth|error)$/.test(manager.status(m.accountId).state))) throw new Error(`${missing.length === 1 ? 'One of these messages hasn\'t' : `${missing.length} of these messages haven't`} been downloaded yet. Check your connection, then try again.`);
+      if (!missing.some(m => asked.has(m.id))) for (const m of missing.slice(0, 20).reverse()) { asked.add(m.id); manager.fetchSoon(m.accountId, m.id); }
+    }
+  };
   const searching = <T>(q: MessageQuery, fn: () => T): T => q.search?.trim() ? store.search.guard(fn) : fn();
 
   let browser = new AbortController();
@@ -247,16 +256,16 @@ export function createEngine(o: EngineOptions) {
       const { remoteId: _r, uid: _u, messageId: _m, bodyState: _b, content: _c, ...row } = m;
       return { ...row, toList: r.to, ccList: r.cc, bccList: r.bcc, replyTo: r.replyTo, attachments: [], hasRemoteImages: false, invite: null, ...p,
         body: p ? 'ready' : error || m.bodyState === 2 ? 'unavailable' : 'pending', bodyError: error ?? store.db.get<Row>('SELECT body_error e FROM messages WHERE id=?', id)?.e ?? undefined,
-        outbox: ob ? { state: ob.state, error: ob.error ?? undefined, sendAfter: ob.send_after } : undefined } satisfies MessageDetail;
+        outbox: ob ? { state: ob.state, error: ob.error ?? undefined, sendAfter: ob.send_after, sendAt: row.sendAt } : undefined } satisfies MessageDetail;
     },
     'messages.setRead': (ids, v, quiet) => store.setRead(ids, v, !quiet), 'messages.setFlag': (ids, f) => store.setFlag(ids, f), 'messages.setCategories': (ids, c) => store.setCategoriesOf(ids, c),
     'messages.move': (ids, f) => store.move(ids, f), 'messages.archive': ids => store.archive(ids), 'messages.junk': (ids, j) => store.junk(ids, j), 'messages.delete': (ids, p) => store.remove(ids, p),
     'messages.undo': () => store.undo(), 'messages.related': id => store.related(id),
     'messages.source': async id => { const raw = store.raw(id); if (!raw) throw new Error('This message is still downloading. Try again in a moment.'); return raw.toString('utf8').slice(0, 5e6); },
 
-    'compose.create': i => composer.create(i), 'compose.load': id => composer.load(id), 'compose.save': d => composer.save(d), 'compose.attach': (id, f) => composer.attach(id, f), 'compose.detach': (id, f) => composer.detach(id, f),
-    'compose.send': id => composer.send(id), 'compose.recall': id => composer.recall(id), 'compose.close': id => { const p: Promise<void> = composer.close(id).catch(fatal).finally(() => closing.delete(p)); closing.add(p); }, 'compose.discard': id => composer.discard(id),
-    'compose.retry': id => { store.db.run("UPDATE outbox SET state='queued', error=NULL, attempts=0, send_after=? WHERE message_id=? AND state<>'sending'", Date.now(), id); store.onChange({ body: id }); },
+    'compose.create': async i => { if (i.attach) await arrived(i.attach); return composer.create(i); }, 'compose.load': id => composer.load(id), 'compose.save': d => composer.save(d), 'compose.attach': (id, f) => composer.attach(id, f), 'compose.detach': (id, f) => composer.detach(id, f), 'compose.file': (id, f) => composer.attached(id, f),
+    'compose.send': (id, at) => composer.send(id, at), 'compose.reschedule': (id, at) => composer.reschedule(id, at), 'compose.recall': id => composer.recall(id), 'compose.close': id => { const p: Promise<void> = composer.close(id).catch(fatal).finally(() => closing.delete(p)); closing.add(p); }, 'compose.discard': id => composer.discard(id),
+    'compose.retry': id => { store.db.run("UPDATE outbox SET state='queued', error=NULL, attempts=0, send_after=?, envelope=json_remove(envelope,'$.sendAt') WHERE message_id=? AND state<>'sending'", Date.now(), id); store.onChange({ body: id }); },
 
     'attachments.read': async (id, i) => { const p = await need(id, p => p.parts[i]); if (!p) throw new Error('That attachment could not be found.'); return { name: p.name, mime: p.mime, data: p.data }; },
     'body.html': (id, opts) => need(id, p => {
@@ -264,9 +273,10 @@ export function createEngine(o: EngineOptions) {
       const header = opts.print ? `<div class="lk-head"><h1>${esc(p.subject || '(no subject)')}</h1><b>From:</b> ${who([p.from])}<br><b>Sent:</b> ${esc(new Date(store.message(id)!.received).toLocaleString())}<br><b>To:</b> ${who(p.to)}${p.cc.length ? `<br><b>Cc:</b> ${who(p.cc)}` : ''}</div>` : undefined;
       return bodyDocument(p, id, { ...opts, header });
     }),
+    'body.print': async ids => { await arrived(ids); const docs: string[] = []; for (const id of ids) docs.push(await api['body.html'](id, { print: true })); return together(docs); },
     'body.part': async (id, cid) => { const f = composer.file(id, cid); if (f) return f; const p = await parsed(id, p => p.parts.find(x => x.cid === cid)); return p ? { mime: p.mime, data: p.data } : null; },
 
-    'contacts.list': s => pim.contacts(s), 'contacts.save': c => pim.saveContact(c), 'contacts.delete': id => pim.deleteContact(id), 'contacts.suggest': p => pim.suggest(p),
+    'contacts.list': s => pim.contacts(s), 'contacts.save': c => pim.saveContact(c), 'contacts.delete': id => pim.deleteContact(id), 'contacts.suggest': p => pim.suggest(p), 'groups.list': () => pim.groups(), 'groups.save': g => pim.saveGroup(g), 'groups.delete': id => pim.deleteGroup(id),
     'events.range': (a, b) => pim.events(a, b), 'events.save': e => pim.saveEvent(e), 'events.delete': id => pim.deleteEvent(id),
     'invites.respond': async (messageId, response) => {
       const m = store.message(messageId)!, a = store.account(m.accountId), { calendar, invite } = await need(messageId, p => ({ calendar: p.calendar, invite: p.calendar && readInvite(p.calendar) }));

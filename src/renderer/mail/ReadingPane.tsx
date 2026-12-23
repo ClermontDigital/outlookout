@@ -6,9 +6,10 @@ import { useArrive } from '../lib/motion.ts';
 import { attempt, get, saveSettings, set, toast, useStore } from '../lib/store.ts';
 import { findTheme } from '../lib/theme.ts';
 import { Avatar, Button, openMenu, type MenuItem } from '../lib/ui.tsx';
+import { askWhen } from '../dialogs/outbox.ts';
 import * as act from './actions.ts';
 import { folderById } from './folders.ts';
-import { bytes, clock, count, fullTime, nameOf, plural, senderOf, span, subjectOf } from './format.ts';
+import { bytes, clock, count, fullTime, nameOf, plural, senderOf, span, subjectOf, whenText } from './format.ts';
 import { list, useMailList } from './list.ts';
 import { Chip } from './MessageList.tsx';
 
@@ -67,6 +68,7 @@ function Many({ n }: { n: number }) {
     <Icon name="mail_multiple" size={56} /><h2>{plural(n, 'message')} selected</h2>
     <div className="mw-many-actions">
       <Button icon="delete" onClick={() => void act.remove(t)}>Delete</Button><Button icon="archive" onClick={() => void act.archive(t)}>Archive</Button>
+      <Button icon="arrow_forward" onClick={() => act.compose('forward', t)}>Forward</Button>
       <Button icon="folder_arrow_right" onClick={e => openMenu(e.currentTarget, act.moveMenu(t))}>Move</Button>
       <Button icon={unread ? 'mail_read' : 'mail_unread'} onClick={() => act.setRead(t, unread)}>{unread ? 'Mark as read' : 'Mark as unread'}</Button>
       <Button icon="flag" onClick={e => openMenu(e.currentTarget, act.flagItems(t))}>Follow up</Button><Button icon="tag" onClick={e => openMenu(e.currentTarget, act.categoryItems(t))}>Categorize</Button>
@@ -116,6 +118,8 @@ function Invite({ m }: { m: MessageDetail }) {
 function Outbox({ m }: { m: MessageDetail }) {
   const o = m.outbox!;
   const recall = async () => { const d = await attempt(call('compose.recall', m.id)); if (d) void attempt(call('host.openCompose', d.id)); else if (d === null) toast('This message has already been sent.'); };
+  const change = async () => { const at = await askWhen(o.sendAt); if (at !== null) { await attempt(call('compose.reschedule', m.id, at)); } };
+  if (o.state === 'queued' && o.sendAt && o.sendAt > Date.now()) return <Bar icon="mail_clock">This message will be sent {whenText(o.sendAt)}. <button type="button" className="mw-link" onClick={() => void change()}>Change the time…</button> <button type="button" className="mw-link" onClick={() => void attempt(call('compose.reschedule', m.id, null))}>Send now</button> <button type="button" className="mw-link" onClick={() => void recall()}>Stop and edit</button></Bar>;
   const text = o.state === 'sending' ? 'This message is being sent now.' : o.state === 'queued' ? (o.sendAfter > Date.now() ? `This message will be sent at ${clock(o.sendAfter)}.` : 'This message is waiting to be sent.')
     : o.state === 'failed' ? `This message wasn't sent. ${o.error ?? ''}` : `The connection dropped while sending, so this may or may not have gone. Check Sent Items before trying again. ${o.error ?? ''}`;
   return <Bar icon={o.state === 'failed' || o.state === 'uncertain' ? 'warning' : 'mail_clock'} tone={o.state === 'failed' ? 'danger' : undefined}>{text} {o.state !== 'sending' && <>

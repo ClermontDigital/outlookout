@@ -1,4 +1,4 @@
-import type { Address } from '../../shared/types.ts';
+import type { Address, ContactGroup } from '../../shared/types.ts';
 
 export interface Token extends Address { key: number }
 let next = 1;
@@ -12,6 +12,10 @@ export const plain = (t: Address): Address => ({ name: t.name, address: t.addres
 export const isValid = (address: string) => address.search(TURN) < 0 && /^[^\s@<>(),;:"[\]\\]{1,64}@([\p{L}\p{N}]([\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?\.)+[\p{L}\p{N}-]{2,63}$/u.test(address) && !/^\.|\.\.|\.@/.test(address);
 export const same = (a: Address, b: Address) => a.address.toLowerCase() === b.address.toLowerCase();
 export const display = (a: Address) => readable(a.name && a.name !== a.address ? `${readable(a.name)} <${a.address}>` : a.address);
+
+/** The groups a few typed letters may mean. */
+export const groupsLike = (all: ContactGroup[], typed: string) => { const p = typed.trim().toLowerCase().replace(/\s+/g, ' '); return p ? all.filter(g => ` ${g.name.toLowerCase()}`.includes(` ${p}`)) : []; };
+export const groupNamed = (all: ContactGroup[], typed: string) => groupsLike(all, typed).find(g => g.name.toLowerCase() === typed.trim().toLowerCase().replace(/\s+/g, ' '));
 
 /** Split a typed or pasted list. Commas inside quotes or angle brackets don't separate people. */
 export function parseList(text: string): Address[] {

@@ -110,7 +110,8 @@ export class ContentStore {
       const n = this.writable(), db = this.shard(n)!;
       try {
         return db.tx(() => ready.map(i => {
-          db.run('INSERT INTO blobs(hash, size, data, origin, stored) VALUES(?,?,?,?,?) ON CONFLICT(hash) DO UPDATE SET data=excluded.data, origin=excluded.origin, stored=excluded.stored', i.hash, i.size, i.data, i.origin, now);
+          // A message attached to another one is the same bytes. It has to keep its label as a message, or a rebuild would leave it out.
+          db.run(`INSERT INTO blobs(hash, size, data, origin, stored) VALUES(?,?,?,?,?) ON CONFLICT(hash) DO UPDATE SET data=excluded.data, stored=excluded.stored, origin=CASE WHEN instr(excluded.origin, '"kind":"file"') AND NOT instr(origin, '"kind":"file"') THEN origin ELSE excluded.origin END`, i.hash, i.size, i.data, i.origin, now);
           return { hash: i.hash, shard: n };
         }));
       } catch (e) {

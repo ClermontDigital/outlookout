@@ -39,6 +39,8 @@ export interface MessageRow {
   received: number; size: number; preview: string;
   isRead: boolean; flag: FlagState; isAnswered: boolean; isForwarded: boolean; isDraft: boolean;
   importance: Importance; hasAttachments: boolean; categories: string[];
+  /** In the Outbox: the moment somebody chose for it to go. */
+  sendAt?: number;
 }
 
 export interface AttachmentInfo { index: number; name: string; mime: string; size: number; inline: boolean; blocked: boolean }
@@ -52,7 +54,7 @@ export interface MessageDetail extends MessageRow {
   hasRemoteImages: boolean;
   invite: InviteInfo | null;
   /** Set for messages waiting in the Outbox. */
-  outbox?: { state: 'queued' | 'sending' | 'failed' | 'uncertain'; error?: string; sendAfter: number };
+  outbox?: { state: 'queued' | 'sending' | 'failed' | 'uncertain'; error?: string; sendAfter: number; /** The moment somebody chose for it, rather than the short wait that lets you undo. */ sendAt?: number };
 }
 
 export type MessageFilter = 'all' | 'unread' | 'flagged' | 'attachments' | 'important';
@@ -86,6 +88,8 @@ export interface Contact {
   emails: string[]; phones: { label: string; number: string }[]; address: string; notes: string;
 }
 export type ContactInput = Omit<Contact, 'id'> & { id?: number };
+/** People who are written to together. Kept on this computer, for all accounts. */
+export interface ContactGroup { id: number; name: string; members: Address[] }
 
 export interface Attendee { name: string; address: string; response: 'none' | 'accepted' | 'tentative' | 'declined' | 'organizer' }
 
@@ -138,7 +142,9 @@ export interface Settings {
   markReadSeconds: number;
   undoSendSeconds: number;
   notifications: boolean;
-  signatures: Signature[]; signatureNew: string | null; signatureReply: string | null;
+  signatures: Signature[];
+  /** By account id: which signature new messages start with, and which one replies and forwards do. */
+  signatureFor: Record<string, { new: string | null; reply: string | null }>;
   replyFont: string; replySize: number;
   weekStart: 0 | 1; workStart: number; workEnd: number;
   microsoftClientId: string; googleClientId: string; googleClientSecret: string;

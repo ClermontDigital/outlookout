@@ -2,7 +2,7 @@ import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ElectronApplication, Locator, Page } from 'playwright-core';
 import { SKINS, THEMES } from '../../src/shared/themes.ts';
-import type { CalendarEvent, Contact, Task } from '../../src/shared/types.ts';
+import type { CalendarEvent, Contact, ContactGroup, Task } from '../../src/shared/types.ts';
 import { launch } from './app.ts';
 
 let app: ElectronApplication, page: Page;
@@ -171,6 +171,30 @@ test('people: add, find, edit and delete', async () => {
   await until('the delete', async () => !(await call<Contact[]>('contacts.list')).some(c => c.name === 'Quentin Ashby'));
   await page.getByText('No one found').waitFor();
   await page.getByRole('button', { name: 'Clear search' }).click();
+});
+
+test('people: a group is made, changed, written to, deleted and brought back', async () => {
+  await module('People'); const groups = async () => (await call<ContactGroup[]>('groups.list')).filter(g => g.name.startsWith('Survey')), form = page.locator('.person-form');
+  await page.locator('.ribbon').getByRole('button', { name: 'New Group' }).click();
+  await page.keyboard.press('ControlOrMeta+s'); await form.getByText('Give the group a name').waitFor(); await form.getByText('Add at least one person').waitFor();
+  await form.locator('[name=name]').fill('Survey team'); const who = form.getByRole('combobox', { name: 'People' });
+  await who.fill('tobias'); await page.getByRole('option', { name: /Tobias/ }).first().waitFor(); await page.keyboard.press('Enter');
+  await who.fill('nobody'); await page.keyboard.press('ControlOrMeta+s'); await form.getByText('“nobody” isn’t an email address').waitFor(); assert.deepEqual(await groups(), []);
+  await form.getByRole('button', { name: 'Remove nobody' }).click(); await who.fill('ana@example.com'); // what is still in the box counts too
+  await page.keyboard.press('ControlOrMeta+s'); await page.locator('.person h1', { hasText: 'Survey team' }).waitFor();
+  assert.deepEqual((await groups())[0]!.members.map(m => m.address), [(await call<Contact[]>('contacts.list', 'tobias'))[0]!.emails[0], 'ana@example.com']);
+  const row = page.locator('.contact-row', { hasText: 'Survey team' }); await row.getByText('2 people').waitFor(); assert.equal(await row.getAttribute('aria-selected'), 'true');
+
+  await page.getByRole('button', { name: 'Edit', exact: true }).last().click(); await form.getByRole('button', { name: 'Remove ana@example.com' }).click();
+  await page.keyboard.press('Escape'); await page.locator('.person h1', { hasText: 'Survey team' }).waitFor(); assert.equal((await groups())[0]!.members.length, 2, 'given up');
+  await page.getByRole('button', { name: 'Edit', exact: true }).last().click(); await form.locator('[name=name]').fill('Office'); await page.keyboard.press('ControlOrMeta+s'); await form.getByText(/already a group called “Office”/).waitFor();
+  await form.locator('[name=name]').fill('Survey crew'); await form.getByRole('button', { name: 'Save' }).click(); await page.locator('.person h1', { hasText: 'Survey crew' }).waitFor();
+
+  await page.locator('.mod-nav', { hasText: 'Groups' }).click(); await page.getByLabel('Search people').fill('ana@example.com'); await until('the search', async () => (await page.locator('.contact-row b').allInnerTexts()).join() === 'Survey crew');
+  const [w] = await Promise.all([app.waitForEvent('window'), page.locator('.person').getByRole('button', { name: 'Email' }).click()]); await w.locator('.cw-token').nth(1).waitFor(); assert.equal(await w.locator('.cw-token').count(), 2); await w.close({ runBeforeUnload: false });
+  await page.locator('.contacts').focus(); await page.keyboard.press('Delete'); await until('the delete', async () => !(await groups()).length);
+  await page.getByRole('button', { name: 'Undo' }).last().click(); await until('the group to be back', async () => (await groups())[0]?.members.length === 2); await page.locator('.person h1', { hasText: 'Survey crew' }).waitFor();
+  await call('groups.delete', (await groups())[0]!.id); await page.getByLabel('Search people').fill(''); await page.locator('.mod-nav', { hasText: 'All contacts' }).click(); await row.waitFor({ state: 'detached' });
 });
 
 test('tasks: add, put off, complete, and follow a flagged message', async () => {

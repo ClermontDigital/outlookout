@@ -92,6 +92,18 @@ export class Pim {
     return toContact(this.need('contact', this.save('contact', c.accountId, c.id, contactRow({ ...c, name, emails, phones: c.phones.map(p => ({ label: p.label, number: p.number.trim() })).filter(p => p.number) }))));
   }
   deleteContact(id: number) { const r = this.row('contact', id); if (r) this.erase('contact', r); }
+  groups() { return this.store.groups(); }
+  saveGroup(g: Omit<T.ContactGroup, 'id'> & { id?: number }): T.ContactGroup {
+    const all = this.groups(), name = g.name.trim().replace(/\s+/g, ' '), members = [...new Map(g.members.map(m => [m.address.trim().toLowerCase(), { name: m.name.trim(), address: m.address.trim() }])).values()].filter(m => m.address);
+    if (!name) throw new Error('Give the group a name.');
+    if (!members.length) throw new Error('Add at least one person to the group.');
+    if (all.some(x => x.id !== g.id && x.name.toLowerCase() === name.toLowerCase())) throw new Error(`There is already a group called “${name}”. Choose another name.`);
+    // Never a number that was used before, so that undoing a delete can't replace a newer group.
+    const saved = { id: g.id ?? Math.max(Date.now(), ...all.map(x => x.id + 1)), name, members };
+    this.store.setGroups([...all.filter(x => x.id !== saved.id), saved]);
+    return saved;
+  }
+  deleteGroup(id: number) { this.store.setGroups(this.groups().filter(g => g.id !== id)); }
   /** People for the To box: whoever is written to most, and most recently, first. */
   suggest(prefix: string): T.Address[] {
     const p = like(prefix.trim());

@@ -47,6 +47,7 @@
 
   /* Import, export */
   .choices { display: grid; gap: 8px; margin-bottom: 10px; } .choice { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--list-bg); } .choice:hover { background: var(--hover); } .choice:has(:checked) { border-color: var(--accent); background: var(--selected); } .choice b, .choice small { display: block; } .choice small { color: var(--text2); } .choice > svg { flex: none; }
+  &.send-later .choices { gap: 6px; } &.send-later .choice { min-height: 46px; padding: 6px 12px; } &.send-later div.choice { flex-wrap: wrap; } &.send-later .choice > label { display: flex; flex: 1; align-items: center; gap: 12px; } &.send-later .choice > span:not(.date-field, .time-field) { flex: 1; } &.send-later p { margin: 10px 0 0; }
   .progress { padding: 14px 0; } .progress progress { width: 100%; height: 8px; margin: 10px 0 6px; accent-color: var(--accent); }
 
   /* Options */
@@ -61,6 +62,7 @@
   .colors { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px 14px; } .colors label { display: flex; align-items: center; gap: 8px; } .colors .bad span { color: var(--danger); font-weight: 600; }
   .sample { padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--reading-bg); }
   .sig-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 4px; border: 1px solid var(--border); border-radius: var(--radius) var(--radius) 0 0; background: var(--pane-bg); } .sig-tools .on { background: var(--selected); } .sig-edit { margin-bottom: 14px; }
+  .sig-use { width: 100%; border-spacing: 0 6px; table-layout: fixed; } .sig-use th { padding: 0 10px 0 0; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; } .sig-use thead th { font-weight: 600; } .sig-use td { padding: 0 10px 0 0; } .sig-use td:last-child { padding-right: 0; }
   .keys { columns: 2 300px; column-gap: 28px; } .keys section { break-inside: avoid; } .keys dl > div { display: grid; grid-template-columns: 150px 1fr; align-items: center; padding: 4px 0; border-top: 1px solid var(--border); } kbd { font: 12px var(--font); padding: 1px 7px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; background: var(--pane-bg); }
   .about-head { display: flex; align-items: center; gap: 16px; } .about-head .welcome-mark { margin: 0; } .about-head h3 { margin: 0; font-size: 20px; } .about > p { margin: 10px 0; } .about h4 { margin: 14px 0 0; }
 

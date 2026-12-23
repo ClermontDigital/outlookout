@@ -146,6 +146,12 @@ test('with index and backups gone, folders keep their place, name and favourites
   assert.equal(new Rules(s).list()[0]!.enabled, true); s.close();
 });
 
+test('groups of people are still there with index and backups gone', async t => {
+  const dir = temp(t); let s = new MailStore(dir); s.setGroups([{ id: 5, name: 'Crew', members: [{ name: 'Ana', address: 'ana@example.com' }] }]); s.saveBodies([{ id: s.insert(s.localId(), s.role(s.localId(), 'inbox').id, { ...mail(1), remoteId: null }), raw: raw(1) }]); s.close();
+  for (const f of ['mail.db', 'search.db']) rmSync(path.join(dir, f));
+  s = new MailStore(dir); await s.reconcile(summarize); assert.deepEqual(s.groups(), [{ id: 5, name: 'Crew', members: [{ name: 'Ana', address: 'ana@example.com' }] }]); s.close();
+});
+
 test('a removed account leaves nothing behind: not in the index, the backups, the search file or the mail files', async t => {
   const dir = temp(t), e = createEngine({ dataDir: dir, emit: () => {}, encrypt: async x => x, decrypt: async x => x, openUrl: async () => {}, onFatal: x => { throw x; } }), s = e.store;
   const id = s.addAccount({ kind: 'graph', email: 'gone@example.com', name: 'Me', config: {}, secret: 'TOKENTOKEN' }), inbox = s.role(id, 'inbox').id; keep(s, 5);
@@ -320,4 +326,9 @@ test('a message put back unread is completed once it can be read', async t => {
   const dir = temp(t); let s = new MailStore(dir); keep(s, 2); s.close(); loseIndex(dir);
   s = new MailStore(dir); await s.reconcile(async r => { if (/Subject 1/.test(String(r))) throw new Error('not now'); return summarize(r); }); assert.equal(count(s, "subject LIKE '(This message%'"), 1);
   await s.completeUnread(summarize); assert.deepEqual(s.db.all<{ s: string; f: string }>('SELECT subject s, from_addr f FROM messages ORDER BY subject').map(m => `${m.s} ${m.f}`), ['Subject 0 ann@example.com', 'Subject 1 ann@example.com']); s.close();
+});
+
+test('an index lost before there was any mail still brings back the accounts, rules and settings', async t => {
+  const dir = temp(t); let s = new MailStore(dir); const a = account(s); s.setSettings({ undoSendSeconds: 20 }); s.close(); loseIndex(dir);
+  s = new MailStore(dir); await s.reconcile(summarize); assert.deepEqual(s.accounts().filter(x => x.kind !== 'local').map(x => x.id), [a.id]); assert.equal(s.settings().undoSendSeconds, 20); assert.equal(s.vault.restored, false); s.close();
 });

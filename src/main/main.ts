@@ -52,6 +52,9 @@ const APP_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe
 const mailCsp = (remote: boolean) => `default-src 'none'; style-src 'unsafe-inline'; img-src data: lookout://mail${remote ? ' https: http:' : ''}; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors lookout://app; sandbox allow-popups allow-popups-to-escape-sandbox`;
 const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.woff': 'font/woff', '.map': 'application/json' };
 
+/** Messages being printed together, by the last part of their address. */
+const printing = new Map<string, string>();
+
 async function serve(request: Request): Promise<Response> {
   const url = new URL(request.url);
   if (url.host === 'app') {
@@ -65,6 +68,8 @@ async function serve(request: Request): Promise<Response> {
   if (url.host === 'mail') {
     // lookout://mail/<id> is the message body (?images=1 allows remote pictures, dark=1, print=1 adds a header); lookout://mail/<id>/<cid> is a picture inside it.
     const [, id, cid] = url.pathname.split('/');
+    const headers = (remote: boolean) => ({ 'content-type': 'text/html; charset=utf-8', 'content-security-policy': mailCsp(remote), 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' });
+    if (id === 'several') return new Response(printing.get(cid ?? '') ?? '', { headers: headers(false) });
     const messageId = Number(id);
     if (!Number.isSafeInteger(messageId)) return new Response('', { status: 400 });
     if (cid) {
@@ -75,7 +80,7 @@ async function serve(request: Request): Promise<Response> {
     const remote = url.searchParams.get('images') === '1';
     const flag = (n: string) => url.searchParams.get(n) === '1';
     const html = await engine.call('body.html', [messageId, { images: remote, dark: flag('dark'), print: flag('print') }]).catch((e: Error) => `<p>${e.message.replace(/[<&]/g, '')}</p>`) as string;
-    return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': mailCsp(remote), 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' } });
+    return new Response(html, { headers: headers(remote) });
   }
   return new Response('', { status: 404 });
 }
@@ -191,6 +196,20 @@ async function writeUnique(dir: string, name: string, data: Uint8Array) {
   return file;
 }
 type Part = Awaited<ReturnType<EngineApi['attachments.read']>>;
+async function openPart(a: Part) {
+  const name = fileName(a.name);
+  if (!canOpen(name)) throw new Error(`${APP_NAME} doesn't open this type of file straight from a message, because it could be unsafe. Save ${name} first if you trust it.`);
+  const problem = await shell.openPath(await writeUnique(await openFolder(), name, a.data));
+  if (problem) throw new Error(problem);
+}
+async function savePart(a: Part) {
+  const opts = { defaultPath: path.join(app.getPath('downloads'), fileName(a.name)) };
+  const r = await ask(w => w ? dialog.showSaveDialog(w, opts) : dialog.showSaveDialog(opts));
+  if (r.canceled || !r.filePath) return null;
+  await writeFile(r.filePath, a.data);
+  await markFromInternet(r.filePath);
+  return r.filePath;
+}
 /** The page that made the current request, so its dialogs and actions land on the right window. */
 const caller = new AsyncLocalStorage<WebContents>();
 const sender = (): BrowserWindow | undefined => { const c = caller.getStore(); return (c && BrowserWindow.fromWebContents(c)) ?? BrowserWindow.getFocusedWindow() ?? main ?? undefined; };
@@ -216,13 +235,9 @@ const host: Handlers<HostApi> = {
   'host.closeWindow': () => { sender()?.close(); },
   'host.edit': action => { const c = caller.getStore(); if (c && ['cut', 'copy', 'paste', 'pasteAndMatchStyle'].includes(action)) c[action](); },
   'host.openLink': url => openLink(url),
-  'host.openAttachment': async (messageId, index) => {
-    const a = await engine.call('attachments.read', [messageId, index]) as Part;
-    const name = fileName(a.name);
-    if (!canOpen(name)) throw new Error(`${APP_NAME} doesn't open this type of file straight from a message, because it could be unsafe. Save ${name} first if you trust it.`);
-    const problem = await shell.openPath(await writeUnique(await openFolder(), name, a.data));
-    if (problem) throw new Error(problem);
-  },
+  'host.openAttachment': async (messageId, index) => openPart(await engine.call('attachments.read', [messageId, index]) as Part),
+  'host.openAttached': async (draftId, id) => openPart(await engine.call('compose.file', [draftId, id]) as Part),
+  'host.saveAttached': async (draftId, id) => savePart(await engine.call('compose.file', [draftId, id]) as Part),
   'host.saveAttachment': async (messageId, index) => {
     if (index === null) {
       const r = await ask(w => w ? dialog.showOpenDialog(w, { properties: ['openDirectory', 'createDirectory'], buttonLabel: 'Save here' }) : dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] }));
@@ -231,13 +246,7 @@ const host: Handlers<HostApi> = {
       for (const a of m?.attachments ?? []) if (!a.inline) { const f = await engine.call('attachments.read', [messageId, a.index]) as Part; await writeUnique(r.filePaths[0], fileName(f.name), f.data); }
       return r.filePaths[0];
     }
-    const a = await engine.call('attachments.read', [messageId, index]) as Part;
-    const opts = { defaultPath: path.join(app.getPath('downloads'), fileName(a.name)) };
-    const r = await ask(w => w ? dialog.showSaveDialog(w, opts) : dialog.showSaveDialog(opts));
-    if (r.canceled || !r.filePath) return null;
-    await writeFile(r.filePath, a.data);
-    await markFromInternet(r.filePath);
-    return r.filePath;
+    return savePart(await engine.call('attachments.read', [messageId, index]) as Part);
   },
   'host.pickFiles': async (kind, folder) => {
     const filters: Record<string, Electron.FileFilter[]> = {
@@ -264,13 +273,15 @@ const host: Handlers<HostApi> = {
     if (/\.eml$/i.test(suggested)) await markFromInternet(r.filePath); // a whole message, attachments and all
     return r.filePath;
   },
-  'host.print': async messageId => {
+  'host.print': async which => {
+    const ids = [which].flat(), key = String(ids[0]);
+    if (ids.length > 1) printing.set(key, await engine.call('body.print', [ids]) as string);
     const w = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true } });
     try {
       // The message is the whole page here, so long ones flow across sheets of paper.
-      await w.loadURL(`lookout://mail/${messageId}?print=1`);
+      await w.loadURL(ids.length > 1 ? `lookout://mail/several/${key}` : `lookout://mail/${ids[0]}?print=1`);
       await new Promise<void>(r => w.webContents.print({}, () => r()));
-    } finally { w.destroy(); }
+    } finally { w.destroy(); printing.delete(key); }
   },
   'host.showDataFolder': () => { void shell.openPath(dataDir); },
   'host.setTitleColors': (bg, fg, page) => {
