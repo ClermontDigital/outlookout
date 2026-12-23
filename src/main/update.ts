@@ -26,8 +26,8 @@ export interface Installer {
   /** Nothing comes of it after all. */
   undo(): Promise<void>;
   /** How the last step went, for a start that still finds the old version. busy: somebody was using it, so nothing was tried. refused: the system didn't allow it.
-   *  done: it was replaced, so somebody has put the old one back. full: there was no room. failed: another try would end the same way. null: it was cut short. */
-  outcome(): Promise<'busy' | 'refused' | 'done' | 'full' | 'failed' | null>;
+   *  done: it was replaced, so somebody has put the old one back. failed: another try would end the same way. null: it was cut short, or something is wrong that can't be told from here. */
+  outcome(): Promise<'busy' | 'refused' | 'done' | 'failed' | null>;
   /** Clears away what the last update left behind. */
   tidy(): Promise<void>;
 }
@@ -146,8 +146,7 @@ export class Updates {
       else {
         const how = await this.o.installer.outcome().catch(() => null);
         this.keep({ installing: null, ...(how === 'done' ? { ran: newest(this.kept.ran, was.version) } : {}) });
-        if (how === 'full') this.keep({ full: true });
-        else if (how !== 'busy') this.failedTo(was.version, how === 'refused' ? REFUSED : `Installing version ${was.version} didn’t work, so you still have ${version}. Your mail isn’t affected.`, how !== null);
+        if (how !== 'busy') this.failedTo(was.version, how === 'refused' ? REFUSED : `Installing version ${was.version} didn’t work, so you still have ${version}. Your mail isn’t affected.`, how !== null);
       }
     }
     const r = this.ready;

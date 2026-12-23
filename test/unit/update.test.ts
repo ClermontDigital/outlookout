@@ -191,7 +191,6 @@ test('no room to install what is ready: it says so, and goes on as soon as there
   assert.equal(await u.install(() => null), false); let next = x.make(); await next.start(true); assert.equal(next.status.state, 'failed'); assert.equal(next.status.version, '0.2.1'); assert.match(next.status.message!, /enough free space/); assert.equal((await look(next)).state, 'failed', 'not only until it looks again');
   for (let i = 0; i < 9; i++) await next.install(() => null); assert.equal(next.due, true, 'that isn’t the version’s fault'); assert.equal((await look(next, true)).state, 'ready', 'somebody who has made room can go on'); assert.equal(await next.prepare(), false);
   room = true; assert.equal(await next.install(() => null), true); next = x.make('0.2.1'); await next.start(true); assert.equal(next.status.state, 'current');
-  const y = setup(t, { installer: { outcome: async () => 'full' } }), v = y.make(); await y.release('0.2.1', data); await v.start(true); await look(v); await v.install(() => null); const w = y.make(); await w.start(true); assert.match(w.status.message!, /enough free space/, 'the installer can find out too'); assert.equal(w.due, true);
 });
 
 test('closing while "Restart now" is getting ready is one and the same update', async t => {
