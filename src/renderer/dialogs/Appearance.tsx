@@ -6,7 +6,7 @@ import { call } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { attempt, get, saveSettings, toast, useStore } from '../lib/store.ts';
 import { applyTheme, findTheme } from '../lib/theme.ts';
-import { Button, Field } from '../lib/ui.tsx';
+import { Button, Check, Field } from '../lib/ui.tsx';
 import { ask } from './ask.tsx';
 
 const SHAPE: Record<SkinId, { gap: number; radius: number; top: boolean }> = { modern: { gap: 2, radius: 3, top: false }, classic: { gap: 0, radius: 0, top: true }, soft: { gap: 5, radius: 6, top: false } };
@@ -113,5 +113,7 @@ export function Appearance() {
     <Segments label="Spacing" value={s.density} options={[['compact', 'Compact'], ['normal', 'Normal'], ['roomy', 'Roomy']]} onChange={density => put({ density })} />
     <Segments label="Ribbon" value={s.ribbon} options={[['classic', 'Classic'], ['simplified', 'Single row']]} onChange={ribbon => put({ ribbon })} />
     <Segments label="Reading pane" value={s.readingPane} options={[['right', 'Right'], ['bottom', 'Bottom'], ['off', 'Off']]} onChange={readingPane => put({ readingPane })} />
+    <Check label="Animate menus, panels and page changes" checked={s.animations} onChange={animations => put({ animations })} />
+    <p className="muted">Turn this off on a slow computer or over Remote Desktop. It’s always off if your computer is set to reduce motion.</p>
   </>;
 }

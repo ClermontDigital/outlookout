@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom';
 import type { Category, MessageRow, MessageSort } from '../../shared/types.ts';
 import { mod } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
+import { useArrive, useGlide } from '../lib/motion.ts';
 import { get, useStore } from '../lib/store.ts';
 import { Avatar, openMenu, type MenuItem } from '../lib/ui.tsx';
 import * as act from './actions.ts';
@@ -108,6 +109,8 @@ export function MessageList() {
   const picked = useMemo(() => new Set(selection), [selection]);
   const folder = folders.find(f => f.id === query.folder), role = folder?.role, toMe = role === 'sent' || role === 'drafts' || role === 'outbox';
   const spots = l.geo.spots(l.top - 240, l.top + l.viewH + 240), shift = at.current.shift;
+  useArrive(box, `${query.folder} ${query.filter} ${query.sort} ${query.desc}`, el => [el.firstElementChild!]);
+  useGlide(spots.flatMap(s => { const m = s.kind === 'head' ? undefined : l.row(s.index); return m ? [{ id: `m-${m.id}`, y: s.y + shift }] : []; }), `${l.top} ${l.viewH} ${rowH} ${JSON.stringify(query)}`);
   const cur = l.cursor, curId = cur && 'row' in cur ? l.row(cur.row)?.id : undefined;
 
   const hit = (e: { target: EventTarget }) => { const el = (e.target as HTMLElement).closest<HTMLElement>('[data-index]'); return el ? Number(el.dataset.index) : -1; };
@@ -154,7 +157,7 @@ export function MessageList() {
       <div className="mw-list-inner" style={{ height: map.height }}>
         {spots.map(s => {
           if (s.kind === 'head') { const b = l.geo.blocks[s.group]!; return <div key={`g${b.key}`} id={`g-${s.group}`} role="option" aria-selected={!!cur && 'head' in cur && cur.head === s.group} aria-expanded={b.open} aria-label={`${b.label}, ${count(b.count)}`} className={`mw-group${cur && 'head' in cur && cur.head === s.group ? ' mw-cursor' : ''}`} style={{ top: s.y + shift, height: headH }} onClick={() => l.toggleGroup(s.group)}>
-            <Icon name={b.open ? 'chevron_down' : 'chevron_right'} size={12} /><span>{b.label}</span>{!b.open && <span className="mw-num"> ({count(b.count)})</span>}</div>; }
+            <Icon name="chevron_right" size={12} /><span>{b.label}</span>{!b.open && <span className="mw-num"> ({count(b.count)})</span>}</div>; }
           const m = l.row(s.index), y = s.y + shift;
           return m ? <Row key={m.id} m={m} index={s.index} total={l.total} y={y} h={rowH} wide={wide} selected={picked.has(m.id)} cursor={m.id === curId} avatar={density === 'roomy' && !wide} toMe={toMe} cats={cats} />
             : <div key={`s${s.index}`} className="mw-row mw-skeleton" style={{ top: y, height: rowH }} aria-hidden="true"><i /><i /><i /></div>;

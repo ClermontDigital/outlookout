@@ -1,6 +1,7 @@
 import { StrictMode, lazy, Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles/base.css';
+import './styles/motion.css';
 import { MenuHost } from './lib/ui.tsx';
 
 const view = new URLSearchParams(location.search).get('view') ?? 'main';

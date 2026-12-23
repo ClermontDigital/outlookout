@@ -4,6 +4,7 @@ import '../styles/modules.css';
 import '../styles/calendar.css';
 import { mod, on, shortcut } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
+import { useArrive } from '../lib/motion.ts';
 import { get as app, saveSettings, useStore } from '../lib/store.ts';
 import { Button, openMenu } from '../lib/ui.tsx';
 import { Agenda } from './Agenda.tsx';
@@ -48,6 +49,8 @@ export default function CalendarModule() {
     return set;
   }, [visible]);
   const [picking, setPicking] = useState<Element | null>(null);
+  const main = useRef<HTMLElement>(null);
+  useArrive(main, days[0]!, el => el.querySelectorAll('.cal-view'));
   const viewName = VIEWS.find(v => v.id === view)!;
   const next = view === 'month' ? 'month' : view === 'day' ? 'day' : view === 'agenda' ? 'five weeks' : 'week';
 
@@ -59,7 +62,7 @@ export default function CalendarModule() {
         <input type="checkbox" checked={!hidden.includes(a.id)} onChange={() => toggleCalendar(a.id)} /><span>{a.name || a.email}</span></label></li>)}</ul>
       {!accounts.length && <p className="mod-note">Add an account to see its calendar here.</p>}
     </aside>}
-    <section className="mod-card calendar-main" data-pane aria-label="Calendar" aria-busy={loading}>
+    <section ref={main} className="mod-card calendar-main" data-pane aria-label="Calendar" aria-busy={loading}>
       <header className="cal-head">
         <button className="icon-btn" aria-label={paneOpen ? 'Hide the calendar pane' : 'Show the calendar pane'} aria-pressed={paneOpen} onClick={() => void saveSettings({ folderPaneOpen: !paneOpen })}><Icon name="panel_left" /></button>
         <Button onClick={() => goTo(Date.now())} disabled={L.sameDay(date, now)}>Today</Button>

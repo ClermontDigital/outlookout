@@ -117,7 +117,7 @@ export function FolderPane() {
           onContextMenu={e => { e.preventDefault(); const m = menu(l); if (m.length) openMenu({ x: e.clientX, y: e.clientY }, m); }}
           onDragOver={e => { if (droppable(l, e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; } if (over !== l.key) { setOver(droppable(l, e) ? l.key : null); clearTimeout(timers.current.open); if (l.open === false) timers.current.open = window.setTimeout(() => toggle(l.key, true), 700); } }}
           onDragLeave={() => { setOver(o => o === l.key ? null : o); clearTimeout(timers.current.open); }} onDrop={e => { if (droppable(l, e)) drop(l, e); }}>
-          <span className="mw-twist" onClick={e => { if (l.open === undefined) return; e.stopPropagation(); toggle(l.key); }}>{l.open !== undefined && <Icon name={l.open ? 'chevron_down' : 'chevron_right'} size={12} />}</span>
+          <span className="mw-twist" onClick={e => { if (l.open === undefined) return; e.stopPropagation(); toggle(l.key); }}>{l.open !== undefined && <Icon name="chevron_right" size={12} />}</span>
           {l.icon && <Icon name={l.icon} size={18} filled={l.key === active} />}
           <span className="mw-name">{l.label}</span>{l.account && l.account.status.state === 'auth' && <Icon name="warning" size={14} className="mw-warn" />}
           {l.count ? <span className="mw-unread-count mw-num">{count(l.count)}</span> : null}

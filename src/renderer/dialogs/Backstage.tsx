@@ -3,6 +3,7 @@ import { APP_NAME } from '../../shared/brand.ts';
 import type { MessageDetail } from '../../shared/types.ts';
 import { call, isMac } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
+import { useLeave } from '../lib/motion.ts';
 import { attempt, get, openDialog } from '../lib/store.ts';
 import { Button } from '../lib/ui.tsx';
 import { bytes, count, fullTime, senderOf, subjectOf } from '../mail/format.ts';
@@ -41,6 +42,7 @@ const LAST: typeof PAGES = [['about', 'About', () => <><h1>About {APP_NAME}</h1>
 /** Outlook's File screen: covers the window until you go back. */
 export function Backstage({ onClose }: { onClose: () => void }) {
   const [page, setPage] = useState('info'), root = useRef<HTMLDivElement>(null);
+  useLeave(root, 'm-away');
   useEffect(() => {
     const was = document.activeElement as HTMLElement | null;
     root.current!.querySelector<HTMLElement>('[role=tab][tabindex="0"]')?.focus();

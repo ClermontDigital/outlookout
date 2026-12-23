@@ -128,6 +128,8 @@ export interface Settings {
   customThemes: Theme[];
   skin: SkinId;
   density: 'compact' | 'normal' | 'roomy';
+  /** Menus, panels and pages glide instead of jumping. Always off if the computer asks for less motion. */
+  animations: boolean;
   ribbon: 'classic' | 'simplified';
   readingPane: 'right' | 'bottom' | 'off';
   folderPaneWidth: number; listWidth: number; listHeight: number; zoom: number;

@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from './icons.tsx';
+import { useLeave } from './motion.ts';
 
 export type MenuItem = 'separator' | { label: string; icon?: string; swatch?: string; checked?: boolean; disabled?: boolean; danger?: boolean; shortcut?: string; run?: () => void; items?: MenuItem[] };
 type MenuState = { x: number; y: number; items: MenuItem[]; minWidth?: number } | null;
@@ -28,8 +29,9 @@ export function MenuHost() {
   return menu ? createPortal(<MenuList {...menu} close={done} />, document.body) : null;
 }
 
-function MenuList({ x, y, items, minWidth, close }: NonNullable<MenuState> & { close: () => void }) {
+function MenuList({ x, y, items, minWidth, close, nested }: NonNullable<MenuState> & { close: () => void; nested?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
+  useLeave(ref);
   const [pos, setPos] = useState({ x, y });
   const [sub, setSub] = useState<{ i: number; x: number; y: number } | null>(null);
   useLayoutEffect(() => {
@@ -42,7 +44,7 @@ function MenuList({ x, y, items, minWidth, close }: NonNullable<MenuState> & { c
     all[(all.indexOf(document.activeElement as HTMLElement) + d + all.length) % all.length]?.focus();
   };
   const openSub = (i: number, el: HTMLElement) => { const r = el.getBoundingClientRect(); setSub({ i, x: r.right - 4, y: r.top - 4 }); };
-  return <div ref={ref} className="menu" role="menu" style={{ left: pos.x, top: pos.y, minWidth }} onContextMenu={e => e.preventDefault()}
+  return <div ref={ref} className={nested ? 'menu menu-sub' : 'menu'} role="menu" style={{ left: pos.x, top: pos.y, minWidth, width: 'max-content' }} onContextMenu={e => e.preventDefault()}
     onKeyDown={e => {
       e.stopPropagation();
       if (e.key === 'ArrowDown') { e.preventDefault(); move(1); } else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1); }
@@ -59,7 +61,7 @@ function MenuList({ x, y, items, minWidth, close }: NonNullable<MenuState> & { c
         {it.shortcut && <span className="menu-key">{it.shortcut}</span>}
         {it.items && <Icon name="chevron_right" size={12} />}
       </div>)}
-    {sub && (items[sub.i] as { items?: MenuItem[] })?.items && createPortal(<MenuList x={sub.x} y={sub.y} items={(items[sub.i] as { items: MenuItem[] }).items} close={close} />, document.body)}
+    {sub && (items[sub.i] as { items?: MenuItem[] })?.items && createPortal(<MenuList x={sub.x} y={sub.y} items={(items[sub.i] as { items: MenuItem[] }).items} close={close} nested />, document.body)}
   </div>;
 }
 
@@ -69,6 +71,7 @@ const FIRST = ['.dialog-body [data-first]', '.dialog-body :is(input:not([type=ch
 /** Modal dialog. Escape closes it, focus stays inside, and focus returns where it was. */
 export function Dialog({ title, onClose, children, footer, width = 520, className = '' }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; width?: number; className?: string }) {
   const ref = useRef<HTMLDialogElement>(null);
+  useLeave(ref, 'm-sink');
   const id = useId();
   useEffect(() => { const d = ref.current!, was = document.activeElement as HTMLElement | null; if (!d.open) { d.showModal(); for (const s of FIRST) { const el = d.querySelector<HTMLElement>(s); if (el) { el.focus(); break; } } } return () => { d.close(); was?.focus?.(); }; }, []);
   return <dialog ref={ref} className={'dialog ' + className} style={{ width }} aria-labelledby={id} onCancel={e => { e.preventDefault(); onClose(); }} onKeyDown={e => e.stopPropagation()}>

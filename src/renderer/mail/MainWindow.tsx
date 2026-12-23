@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react';
 import { boot, get, openDialog, saveSettings, set, useStore } from '../lib/store.ts';
 import { Toasts } from '../dialogs/Toasts.tsx';
 import { FolderPane } from './FolderPane.tsx';
@@ -15,12 +15,24 @@ import { setUi, useUi } from './ui-state.ts';
 import '../styles/mail.css';
 
 const openFile = () => setUi({ backstage: true });
+/**
+ * A part of the window whose code arrives after the inbox is on screen. By the time someone asks for it, it is normally
+ * there, and then it opens in the same frame: a lazy component would always show an empty page first.
+ */
+function later<P extends object>(load: () => Promise<ComponentType<P>>) {
+  let ready: ComponentType<P> | undefined, coming: Promise<ComponentType<P>> | undefined;
+  const warm = () => coming ??= load().then(c => ready = c, e => { coming = undefined; throw e; });
+  const Waiting = lazy(() => warm().then(c => ({ default: c })));
+  return { warm, get: () => ready ?? Waiting as unknown as ComponentType<P> };
+}
 const DialogHost = lazy(() => import('../dialogs/DialogHost.tsx').then(m => ({ default: m.DialogHost })));
-const Backstage = lazy(() => import('../dialogs/Backstage.tsx').then(m => ({ default: m.Backstage })));
+const backstagePage = later(() => import('../dialogs/Backstage.tsx').then(m => m.Backstage));
 // Each module brings its own ribbon, so the two always arrive together.
-const Calendar = lazy(() => import('../calendar/CalendarModule.tsx').then(m => ({ default: () => <Shell ribbon={<Ribbon tabs={m.useCalendarRibbon()} onFile={openFile} />}><m.default /></Shell> })));
-const People = lazy(() => import('../people/PeopleModule.tsx').then(m => ({ default: () => <Shell ribbon={<Ribbon tabs={m.usePeopleRibbon()} onFile={openFile} />}><m.default /></Shell> })));
-const Tasks = lazy(() => import('../tasks/TasksModule.tsx').then(m => ({ default: () => <Shell ribbon={<Ribbon tabs={m.useTasksRibbon()} onFile={openFile} />}><m.default /></Shell> })));
+const modules: Record<string, ReturnType<typeof later<object>>> = {
+  calendar: later(() => import('../calendar/CalendarModule.tsx').then(m => () => <Shell ribbon={<Ribbon tabs={m.useCalendarRibbon()} onFile={openFile} />}><m.default /></Shell>)),
+  people: later(() => import('../people/PeopleModule.tsx').then(m => () => <Shell ribbon={<Ribbon tabs={m.usePeopleRibbon()} onFile={openFile} />}><m.default /></Shell>)),
+  tasks: later(() => import('../tasks/TasksModule.tsx').then(m => () => <Shell ribbon={<Ribbon tabs={m.useTasksRibbon()} onFile={openFile} />}><m.default /></Shell>)),
+};
 
 const Shell = ({ ribbon, children }: { ribbon: ReactNode; children: ReactNode }) => <><div className="mw-ribbon-slot">{ribbon}</div><main className="mw-module">{children}</main></>;
 
@@ -56,7 +68,9 @@ export default function MainWindow() {
 
 function Ready({ module, skin, backstage }: { module: string; skin: string; backstage: boolean }) {
   useBadge();
-  const Other = module === 'calendar' ? Calendar : module === 'people' ? People : module === 'tasks' ? Tasks : null;
+  // Chosen once per visit, so a page that finishes loading while it is open isn't started afresh.
+  const Other = useMemo(() => modules[module]?.get(), [module]), Backstage = useMemo(() => backstagePage.get(), [backstage]);
+  useEffect(() => { const t = setTimeout(() => { for (const p of [...Object.values(modules), backstagePage]) p.warm().catch(() => {}); }, 400); return () => clearTimeout(t); }, []);
   return <div className={`mw-main-window${skin === 'classic' && module !== 'mail' ? ' mw-rail-below' : ''}`}>
     <MainTitle /><Banner />
     {(skin !== 'classic' || module !== 'mail') && <AppBar />}

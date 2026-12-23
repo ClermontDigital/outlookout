@@ -11,7 +11,7 @@ export interface State {
   query: MessageQuery;
   selection: number[]; focused: number | null;
   dialog: { name: string; props?: Record<string, unknown> } | null;
-  toasts: { id: number; text: string; action?: { label: string; run: () => void }; error?: boolean }[];
+  toasts: { id: number; text: string; action?: { label: string; run: () => void }; error?: boolean; leaving?: boolean }[];
   engine: { state: 'ready' | 'restarting' | 'repairing'; message?: string };
   linkHover: string;
 }
@@ -38,7 +38,10 @@ export function toast(text: string, opts: { action?: { label: string; run: () =>
   setTimeout(() => dismissToast(id), opts.ms ?? (opts.error ? 8000 : 5000));
   return id;
 }
-export const dismissToast = (id: number) => set(s => ({ toasts: s.toasts.filter(t => t.id !== id) }));
+export const dismissToast = (id: number) => {
+  set(s => ({ toasts: s.toasts.map(t => t.id === id ? { ...t, leaving: true } : t) }));
+  setTimeout(() => set(s => ({ toasts: s.toasts.filter(t => t.id !== id) })), 150);
+};
 /** Run something and show its failure as a toast instead of losing it. */
 export function attempt<T>(p: Promise<T>): Promise<T | undefined> { return p.catch(e => { toast((e as Error).message, { error: true }); return undefined; }); }
 
