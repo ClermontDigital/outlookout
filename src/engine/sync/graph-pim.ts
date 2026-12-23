@@ -203,7 +203,14 @@ export class GraphPim {
     };
     if (remote) { this.pim.putEvents(this.id, [toEvent(await this.http.call('PATCH', url, { body, prefer: EVENT }).then(x => x.body))], op.id); return; }
     // The server recognises this id if the same request arrives twice.
-    const made = await this.http.post('/me/events', { ...body, transactionId: `lookout-${this.id}-${op.id}` }, { prefer: EVENT });
+    const transactionId = `lookout-${this.id}-${op.id}`;
+    const made = await this.http.post('/me/events', { ...body, transactionId }, { prefer: EVENT }).catch(async e => {
+      if (!(e instanceof GraphError) || e.status !== 409) throw e;
+      const day = (t: number) => enc(new Date(t).toISOString());
+      const same = (await this.http.all(`/me/calendarView?startDateTime=${day(r.start - DAY)}&endDateTime=${day(r.end + DAY)}&$top=100`, EVENT)).find(x => x.transactionId === transactionId);
+      if (!same) throw e;
+      return same;
+    });
     if (!this.pim.link('event', r.id, made.id)) { await this.http.call('DELETE', `/me/events/${enc(made.id)}`); return; }
     this.pim.putEvents(this.id, [toEvent(made)], op.id);
   }

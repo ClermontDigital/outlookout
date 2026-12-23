@@ -1,0 +1,236 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { MailError } from '../../src/engine/provider.ts';
+import { connect } from '../support/graph-server.ts';
+
+const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString().replace(/\.\d+Z/, 'Z');
+const kind = (k: string) => (e: unknown) => e instanceof MailError && e.kind === k;
+const DELTA = /GET .*\/messages\/delta/;
+
+test('first download: every folder, newest mail first, nothing announced as new', async t => {
+  const c = await connect(t), { server } = c;
+  const work = server.addFolder('Work'), deep = server.addFolder('2027', server.addFolder('Clients', work.id).id);
+  server.addFolder('Hidden', null, { hidden: true }); server.addFolder('Unread anywhere', null, { search: true });
+  for (let i = 0; i < 25; i++) server.addFolder(`Extra ${i}`, work.id);
+  for (let i = 0; i < 230; i++) server.add('inbox', { receivedDateTime: ago(i + 1), subject: `Inbox ${i}` });
+  const k = server.add(deep.id, { isRead: true, flag: { flagStatus: 'flagged' }, importance: 'high', categories: ['Red category'], hasAttachments: true, bodyPreview: 'Line one\r\nline two', ccRecipients: [{ emailAddress: { name: 'Cc', address: 'cc@x.co' } }], receivedDateTime: ago(5) });
+  server.messages.get(k)!.ext.set('Integer 0x1081', '103');
+  await c.sync();
+  const names = c.store.folders(c.account).filter(f => f.remoteId).map(f => f.name);
+  assert.equal(names.filter(n => n.startsWith('Extra')).length, 25);
+  for (const n of ['Hidden', 'Unread anywhere', 'Outbox', 'Sync Issues', 'Search Folders']) assert.ok(!names.includes(n), n);
+  assert.deepEqual(['inbox', 'drafts', 'sent', 'trash', 'junk', 'archive'].map(r => c.folder(r).name), ['Inbox', 'Drafts', 'Sent Items', 'Deleted Items', 'Junk Email', 'Archive']);
+  assert.deepEqual(c.store.folderPath(c.folder('2027').id), ['Work', 'Clients', '2027']);
+  assert.deepEqual([c.in('inbox').length, c.in('inbox')[0]!.subject, c.in('inbox').at(-1)!.subject], [230, 'Inbox 0', 'Inbox 229']);
+  const m = c.msg(k)!;
+  assert.deepEqual([m.isRead, m.flag, m.importance, m.categories, m.hasAttachments, m.preview, m.size, m.isAnswered, m.fromAddr, m.messageId], [true, 1, 2, ['Red category'], true, 'Line one line two', 4321, true, 'ann@fabrikam.com', `<${k}@fabrikam.com>`]);
+  assert.equal(c.store.recipients(m.id).cc[0]!.address, 'cc@x.co');
+  assert.ok(c.arrived.length > 0 && c.arrived.every(a => a.first));
+  assert.ok(c.store.folders(c.account).filter(f => f.remoteId).every(f => f.complete));
+  assert.ok(server.peak <= 4, `${server.peak} requests at once`);
+  assert.ok(server.requests.every(r => /IdType="ImmutableId"/.test(r.headers.prefer ?? '')), 'every request asks for lasting ids');
+  assert.match(server.seen(DELTA)[0]!.path, /orderby=receivedDateTime/);
+});
+
+test('looking again fetches nothing twice and leaves quiet folders alone', async t => {
+  const c = await connect(t), { server } = c;
+  for (let i = 0; i < 20; i++) server.add(server.addFolder(`F${i}`).id);
+  server.add('inbox');
+  await c.sync();
+  const before = c.store.stats();
+  for (let i = 0; i < 3; i++) { server.requests = []; c.arrived = []; await c.sync(); assert.equal(server.seen(DELTA).length, 1); assert.deepEqual(c.arrived, []); }
+  assert.deepEqual(c.store.stats(), before);
+  server.requests = []; await c.sync(true); assert.equal(server.requests.length, 1);
+  const k = server.add('F7'), n = server.add('inbox');
+  server.requests = []; await c.sync();
+  assert.equal(server.seen(DELTA).length, 2);
+  assert.deepEqual(c.arrived.map(a => [a.folder, a.first, a.ids]), [['Inbox', false, [c.msg(n)!.id]], ['F7', false, [c.msg(k)!.id]]]);
+});
+
+test('closed part way through: carries on from the same page, with no duplicates', async t => {
+  const c = await connect(t), { server } = c;
+  for (let i = 0; i < 950; i++) server.add('inbox', { receivedDateTime: ago(i) });
+  c.stopIn = 4;
+  await assert.rejects(c.sync(), kind('offline'));
+  const had = c.in('inbox').length, asked = server.seen(DELTA).length;
+  assert.ok(had >= 300 && had < 950, `${had}`);
+  assert.equal(c.in('inbox')[0]!.id, c.msg('k10')!.id, 'the newest came first');
+  const gone = [...server.messages.keys()][900]!, late = server.add('inbox');
+  server.remove(gone);
+  c.reopen(); await c.sync();
+  assert.ok(server.seen(DELTA).length - asked <= 9 + 6, 'did not start again'); // the other six folders are read once each
+  await c.sync(true); // what changed during the first round is reported in the next
+  assert.equal(c.in('inbox').length, 950); assert.ok(c.msg(late)); assert.equal(c.msg(gone), null);
+  assert.equal(new Set(c.in('inbox').map(m => m.id)).size, 950);
+});
+
+test('repeated and empty pages, which Microsoft warns about, change nothing', async t => {
+  const c = await connect(t), { server } = c; server.untidy = true;
+  for (let i = 0; i < 350; i++) server.add('inbox', { receivedDateTime: ago(i) });
+  await c.sync(); assert.equal(c.in('inbox').length, 350);
+  for (let i = 0; i < 150; i++) server.add('inbox');
+  c.arrived = []; await c.sync(true);
+  assert.equal(c.in('inbox').length, 500); assert.equal(c.arrived.flatMap(a => a.ids).length, 150);
+});
+
+test('mail moved elsewhere keeps its content and is not announced again', async t => {
+  const c = await connect(t), { server } = c, k = server.add('inbox'); server.addFolder('Kept');
+  await c.sync(); const raw = await c.body(k);
+  c.arrived = []; server.requests = [];
+  server.move(k, 'Kept'); await c.sync();
+  const m = c.msg(k)!;
+  assert.deepEqual([m.folderId, m.bodyState, c.in('inbox').length], [c.folder('Kept').id, 1, 0]);
+  assert.deepEqual(c.store.raw(m.id), raw); assert.deepEqual(c.arrived, []);
+  assert.equal(server.seen(/\$value/).length, 0);
+  // Found in its new folder before the old one is looked at.
+  server.move(k, 'inbox'); await c.sync(true);
+  assert.deepEqual([c.msg(k)!.folderId, c.msg(k)!.bodyState], [c.folder('inbox').id, 1]);
+  await c.sync(); assert.equal(c.store.stats().messages, 1);
+});
+
+test('read and flag changes made elsewhere arrive, even when only the change is mentioned', async t => {
+  const c = await connect(t), { server } = c, k = server.add('inbox', { subject: 'Same', categories: ['A'] });
+  await c.sync(); const id = c.msg(k)!.id;
+  server.change(k, { isRead: true }); server.change(k, { flag: { flagStatus: 'complete' } });
+  await c.sync(true);
+  const m = c.msg(k)!;
+  assert.deepEqual([m.id, m.isRead, m.flag, m.subject, m.categories], [id, true, 2, 'Same', ['A']]);
+  server.change(k, { subject: 'New subject' }); await c.sync(true); await c.sync(true);
+  assert.equal(c.msg(k)!.subject, 'New subject');
+});
+
+test('changed here and there at once: ours wins, theirs is not lost', async t => {
+  const c = await connect(t), { server } = c, k = server.add('inbox');
+  await c.sync();
+  c.store.setFlag([c.msg(k)!.id], 1);
+  server.change(k, { flag: { flagStatus: 'complete' }, categories: ['Blue'] });
+  c.store.opRetry(c.store.nextOp(c.account)!.id, 'busy', 60_000);
+  await c.sync(true); // ours is still waiting to go
+  assert.deepEqual([c.msg(k)!.flag, c.msg(k)!.categories], [1, []]);
+  c.store.db.run('UPDATE ops SET next_at=0');
+  await c.sync(true);
+  assert.deepEqual([c.msg(k)!.flag, c.msg(k)!.categories], [1, ['Blue']]);
+  assert.equal(server.messages.get(k)!.props.flag.flagStatus, 'flagged');
+});
+
+test('a day of work offline is sent in order when the connection returns', async t => {
+  const c = await connect(t), { server } = c, [a, b, d, e] = [1, 2, 3, 4].map(() => server.add('inbox')) as [string, string, string, string];
+  server.addFolder('Old name'); const doomed = server.addFolder('Doomed'), inside = server.add('Doomed');
+  await c.sync();
+  server.fail(/./, 'drop', Infinity);
+  const id = (k: string) => c.msg(k)!.id;
+  c.store.setRead([id(a)], true); c.store.setRead([id(a)], false); c.store.setFlag([id(a)], 1); c.store.setCategoriesOf([id(a)], ['Red']);
+  const made = c.store.createFolder(c.account, c.folder('inbox').id, 'Projects'), sub = c.store.createFolder(c.account, made.id, 'Alpha');
+  c.store.move([id(b)], sub.id); c.store.renameFolder(c.folder('Old name').id, 'New name');
+  c.store.archive([id(b)]); c.store.move([id(b)], sub.id);
+  c.store.remove([id(d)]); c.store.remove([id(e)], true); c.store.setAnswered(id(a), 'answered');
+  c.store.deleteFolder(c.folder('Doomed').id);
+  await assert.rejects(c.sync(), kind('offline'));
+  assert.ok(c.store.pendingOps(c.account) >= 14, 'nothing was dropped');
+  server.faults = []; await c.sync();
+  assert.equal(c.store.pendingOps(c.account), 0); assert.deepEqual(c.refused, []);
+  const p = server.messages.get(a)!;
+  assert.deepEqual([p.props.isRead, p.props.flag.flagStatus, p.props.categories, p.ext.get('Integer 0x1081')], [false, 'flagged', ['Red'], '102']);
+  assert.deepEqual(server.in('Alpha').map(m => m.key), [b]); assert.equal(server.folder('Alpha').parent, server.folder('Projects').id); assert.equal(server.folder('Projects').parent, server.folder('inbox').id);
+  assert.deepEqual(server.in('deleteditems').map(m => m.key).sort(), [d, inside].sort()); assert.ok(!server.messages.has(e)); assert.ok(server.folder('New name')); assert.ok(!server.folders.has(doomed.id));
+  await c.sync();
+  assert.deepEqual([c.store.stats().messages, c.msg(b)!.folderId, c.msg(d)!.folderId, c.msg(a)!.flag], [4, c.folder('Alpha').id, c.folder('trash').id, 1]);
+  assert.equal(c.store.folders(c.account).filter(f => ['Projects', 'Alpha', 'New name'].includes(f.name)).length, 3);
+});
+
+test('hundreds of changes travel twenty at a time, and one bad one does not spoil the rest', async t => {
+  const c = await connect(t), { server } = c, keys = Array.from({ length: 65 }, () => server.add('inbox'));
+  await c.sync(); server.requests = [];
+  server.remove(keys[7]!);
+  c.store.setRead(keys.map(k => c.msg(k)!.id), true);
+  server.fail(new RegExp(`PATCH .*${keys[30]}=`), { status: 429, headers: { 'Retry-After': '0' }, body: { error: { code: 'ApplicationThrottled' } } });
+  server.fail(new RegExp(`PATCH .*${keys[40]}=`), { status: 500, body: { error: { code: 'ErrorInternalServerError' } } });
+  await c.sync(true);
+  assert.ok(server.in('inbox').every(m => m.props.isRead)); assert.equal(c.store.pendingOps(c.account), 0);
+  assert.ok(server.requests.filter(r => !r.batched).length < 15, `${server.requests.filter(r => !r.batched).length} requests`);
+  await c.sync(true); await c.sync(true); assert.equal(c.msg(keys[7]!), null); assert.equal(c.in('inbox').length, 64);
+});
+
+test('slows down when told to, for exactly as long as told', async t => {
+  const c = await connect(t), { server } = c; for (let i = 0; i < 150; i++) server.add('inbox');
+  server.throttle(/messages\/delta/, 1); server.throttle(/mailFolders\/inbox/, 0.3); server.throttle(/calendarView/, 0.2, 2);
+  const began = Date.now(); await c.sync();
+  assert.ok(Date.now() - began >= 1600, `${Date.now() - began} ms`); assert.equal(server.early, 0);
+  assert.equal(c.in('inbox').length, 150); assert.equal(server.faults.reduce((n, f) => n + f.times, 0), 0);
+  server.throttle(/messages\/delta/, 600);
+  await assert.rejects(c.sync(true), (e: MailError) => e.kind === 'retry' && e.retryAfter === 600_000);
+});
+
+test('an expired sign-in is renewed once; a withdrawn one asks the person', async t => {
+  const c = await connect(t), { server } = c; server.add('inbox');
+  await c.sync(); assert.equal(server.refreshes, 0);
+  server.expireAccess(); server.add('inbox'); await c.sync();
+  assert.equal(server.refreshes, 1); assert.equal(c.in('inbox').length, 2); assert.equal(c.secret.refreshToken, server.refresh);
+  server.expireAccess(); server.revoked = true;
+  await assert.rejects(c.sync(), (e: MailError) => e.kind === 'auth' && /sign in/i.test(e.message)); assert.equal(server.refreshes, 2);
+  assert.equal(c.in('inbox').length, 2);
+});
+
+test('when the server forgets our place, everything is checked but nothing is downloaded again', async t => {
+  const c = await connect(t), { server } = c, keys = Array.from({ length: 250 }, (_, i) => server.add('inbox', { receivedDateTime: ago(i) }));
+  await c.sync(); await c.body(keys[0]!); await c.body(keys[240]!);
+  const ids = new Map(keys.map(k => [k, c.msg(k)!.id])); server.addFolder('Other');
+  server.forgetTokens(); server.remove(keys[3]!); server.move(keys[240]!, 'Other'); server.change(keys[5]!, { isRead: true }); const fresh = server.add('inbox');
+  c.arrived = []; await c.sync();
+  assert.equal(c.in('inbox').length, 249); assert.equal(c.msg(keys[3]!), null); assert.equal(c.msg(keys[5]!)!.isRead, true);
+  assert.deepEqual([c.msg(keys[0]!)!.id, c.msg(keys[0]!)!.bodyState, c.msg(keys[240]!)!.bodyState, c.msg(keys[240]!)!.folderId], [ids.get(keys[0]!), 1, 1, c.folder('Other').id]);
+  assert.deepEqual(c.arrived.filter(a => !a.first).flatMap(a => a.ids), [c.msg(fresh)!.id]);
+  // Closed while checking: starts checking again instead of trusting half a list.
+  server.forgetTokens(); server.remove(keys[200]!); c.stopIn = 2; await assert.rejects(c.sync()); c.reopen(); await c.sync();
+  assert.equal(c.msg(keys[200]!), null); assert.equal(c.in('inbox').length, 248);
+});
+
+test('the connection dropping never removes mail or folders', async t => {
+  const c = await connect(t), { server } = c, f = server.addFolder('Work'); server.addFolder('Inner', f.id); server.add('Inner'); server.add('inbox');
+  await c.sync();
+  for (const where of [/GET \/me\/mailFolders\?/, /childFolders/, /messages\/delta/, /\$batch/]) {
+    server.fail(where, 'drop', 5); await c.sync().catch(e => assert.ok(kind('offline')(e) || kind('retry')(e), String(e))); server.faults = [];
+    server.fail(where, { status: 500, body: { error: { code: 'ErrorInternalServerError' } } }, 50); const p = c.provider; setTimeout(() => void p.close(), 300); await c.sync().catch(() => {}); server.faults = []; c.reopen();
+    assert.equal(c.store.stats().messages, 2); assert.ok(c.folder('Inner'));
+  }
+  server.fail(/./, 'drop', 1); await c.sync(); // a single hiccup isn't worth mentioning
+});
+
+test('a folder that cannot be read does not hold up the others', async t => {
+  const c = await connect(t), { server } = c, bad = server.addFolder('Bad'); server.add('Bad'); server.addFolder('Fine'); const k = server.add('Fine');
+  server.fail(new RegExp(`mailFolders/${bad.id}/messages/delta`), { status: 403, body: { error: { code: 'ErrorAccessDenied' } } }, Infinity);
+  await assert.rejects(c.sync(), kind('rejected')); assert.ok(c.msg(k));
+});
+
+test('folders renamed, moved and deleted elsewhere', async t => {
+  const c = await connect(t), { server } = c, a = server.addFolder('A'), b = server.addFolder('B'), x = server.addFolder('X', a.id); server.add('X'); server.add('B');
+  await c.sync(); const id = c.folder('X').id;
+  x.name = 'Y'; x.parent = b.id; server.dropFolder('A'); await c.sync();
+  assert.deepEqual([c.folder('Y').id, c.folder('Y').parentId, c.in('Y').length], [id, c.folder('B').id, 1]); assert.throws(() => c.folder('A'));
+});
+
+test('works with mailboxes that lack the optional parts', async t => {
+  const c = await connect(t), { server } = c; server.noExtended = server.noPermanentDelete = server.noAnswered = true; server.folders.delete(server.folder('archive').id);
+  const [k, d] = [server.add('inbox'), server.add('inbox')];
+  await c.sync(); assert.equal(c.in('inbox').length, 2);
+  c.store.setAnswered(c.msg(k)!.id, 'forwarded'); c.store.archive([c.msg(k)!.id]); c.store.remove([c.msg(d)!.id], true); await c.sync();
+  assert.deepEqual(c.refused, []); assert.deepEqual(server.in('Archive').map(m => m.key), [k]); assert.equal(server.in('inbox').length, 0);
+  await c.sync(); assert.equal(c.msg(k)!.folderId, c.folder('archive').id); assert.equal(c.store.folders(c.account).filter(f => f.name === 'Archive').length, 1);
+});
+
+test('a waiting account wakes when told and stops when closed', async t => {
+  const c = await connect(t), stop = new AbortController(), began = Date.now();
+  setTimeout(() => stop.abort(), 50); await c.provider.wait(25_000, stop.signal);
+  const w = c.provider.wait(25_000, new AbortController().signal); setTimeout(() => void c.provider.close(), 50); await w;
+  assert.ok(Date.now() - began < 2000); await assert.rejects(c.provider.sync(true), kind('offline'));
+});
+
+test('twenty thousand messages in one folder', async t => {
+  const c = await connect(t), { server } = c;
+  for (let i = 0; i < 20_000; i++) server.add('inbox', { receivedDateTime: ago(i), isRead: i % 3 > 0 });
+  const began = Date.now(); await c.sync(); const took = Date.now() - began;
+  assert.equal(c.store.stats().messages, 20_000); assert.equal(server.seen(DELTA).filter(r => decodeURIComponent(r.path).includes(server.folder('inbox').id)).length, 200);
+  t.diagnostic(`${took} ms`); assert.ok(took < 15_000, `${took} ms`);
+  assert.ok(c.statuses.some(s => s.progress && s.progress.total === 20_000 && s.progress.done > 0));
+  const again = Date.now(); server.add('inbox'); await c.sync(true); assert.ok(Date.now() - again < 1000); assert.equal(c.store.stats().messages, 20_001);
+});
