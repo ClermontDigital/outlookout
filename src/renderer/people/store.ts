@@ -60,7 +60,9 @@ export async function editContact(asked: Person) {
 export async function removeContact(c: Person) {
   let gone = c.id;
   if (!await contacts.remove(c.id, id => { gone = id; return c.members ? call('groups.delete', -id) : call('contacts.delete', id); })) return;
-  if (people.get().selected === gone) people.set({ selected: null, editing: null });
+  // A form that was opened meanwhile, for someone else, stays.
+  const { selected, editing } = people.get();
+  if (selected === gone) people.set({ selected: null, editing: editing?.id === gone ? null : editing });
   const { id: _, ...input } = c;
   toast(`Deleted ${nameOf(c)}`, { action: { label: 'Undo', run: () => {
     const was = people.get().selected;

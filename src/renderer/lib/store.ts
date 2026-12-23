@@ -55,7 +55,18 @@ export async function saveSettings(patch: Partial<Settings>) {
   await attempt(call('settings.set', patch));
 }
 
-export async function boot() {
+/**
+ * What every window needs before it can show anything. The mail engine may not be able to start at the first try, for instance while
+ * another program holds a file of its. Then this goes on as soon as it can; `waiting` is told why in the meantime.
+ */
+export async function boot(waiting: (why: string) => void = () => {}) {
+  for (;;) try { await load(); return; }
+  catch (e) {
+    waiting((e as Error).message);
+    await new Promise<void>(go => { const off = on('engine', e => { if (e.state === 'ready') done(); }), timer = setTimeout(() => done(), 5000), done = () => { off(); clearTimeout(timer); go(); }; });
+  }
+}
+async function load() {
   const [settings, accounts, folders, categories] = await Promise.all([call('settings.get'), call('accounts.list'), call('folders.list'), call('categories.list')]);
   applyTheme(settings);
   set({ ready: true, settings, accounts, folders, categories });
@@ -65,5 +76,5 @@ const undoable = () => call('messages.undoable').then(undo => { if (undo !== sta
 on('settings', e => { applyTheme(e.settings); set({ settings: e.settings }); });
 on('accounts', () => { void call('accounts.list').then(accounts => set({ accounts })); });
 on('folders', () => { void call('folders.list').then(folders => set({ folders })); void undoable(); });
-on('engine', e => { set({ engine: e }); if (e.state === 'ready' && state.ready) void boot(); });
+on('engine', e => { set({ engine: e }); if (e.state === 'ready' && state.ready) void load().catch(() => {}); });
 on('link-hover', e => set({ linkHover: e.url }));

@@ -103,6 +103,7 @@ class MailList {
   }
   private show(q: MessageQuery, layout: ListLayout | null, pages: Map<number, MessageRow[]>, top = 0) {
     this.gen++; this.q = q; this.layout = layout; this.error = ''; this.held = null; this.stale = false;
+    this.picks++; // A selection still being worked out was about the list before.
     this.put(pages); this.measure(); this.top = top; this.clamp(); this.jump++; this.cursor = null;
     this.emit();
   }
@@ -204,7 +205,8 @@ class MailList {
         else if (!layout.total && q.filter === 'all') { this.cursor = null; set({ selection: [], focused: null }); }
         else this.cursor = layout.total ? { row: Math.min(old, layout.total - 1) } : null;
       } else if (focused === null && !get().selection.length && layout.total && !q.search && !this.cursor) void this.pick({ row: 0 }, 'only', undefined, true);
-      if (anchor && this.anchor?.id === anchor.id) { const i = anchor.id === focused ? cur : anc; this.anchor = i >= 0 ? { id: anchor.id, index: i } : null; }
+      const from = this.anchor;
+      if (from) { const i = seen(from.id, from.id === focused ? cur : from.id === anchor?.id ? anc : from.index); this.anchor = i >= 0 ? { id: from.id, index: i } : null; }
       this.retries = 0; this.ensure(); this.emit();
     } catch { if (this.retries++ < 5) setTimeout(() => this.changed(), 1000 * this.retries); /* Keep showing the last good list meanwhile. */ }
     finally { this.refreshing = false; if (this.again) { this.again = false; this.changed(); } }
@@ -283,17 +285,17 @@ class MailList {
     this.anchor = { index: 0, id: ids[0]! }; this.auto = false;
     set(s => ({ selection: ids, focused: s.focused ?? ids[0]! })); this.emit();
   }
-  /** What Outlook selects once these are gone: the next message, or the one before when there is no next. */
+  /** What Outlook selects once these are gone: the next message, or the one before when there is no next. Undefined when that is not for this to say, also because something else was picked or opened meanwhile. */
   async after(gone: number[]): Promise<{ row: number; id: number } | null | undefined> {
     const focused = get().focused, out = new Set(gone);
     if (focused === null || !out.has(focused) || !this.cursor || !('row' in this.cursor)) return undefined;
     if (gone.length >= this.total) return null;
-    const ids = new Map<number, number>();
+    const ids = new Map<number, number>(), my = this.picks;
     for (const d of [1, -1] as const) {
       for (let s = this.geo.step(this.cursor, d); s && 'row' in s; s = this.geo.step(s, d)) {
         const i: number = s.row;
         let id = this.row(i)?.id ?? ids.get(i);
-        if (id === undefined) { const from = d > 0 ? i : Math.max(0, i - 499); (await call('messages.ids', this.q, from, 500)).forEach((x, k) => ids.set(from + k, x)); id = ids.get(i); }
+        if (id === undefined) { const from = d > 0 ? i : Math.max(0, i - 499); (await call('messages.ids', this.q, from, 500)).forEach((x, k) => ids.set(from + k, x)); if (my !== this.picks) return undefined; id = ids.get(i); }
         if (id !== undefined && !out.has(id)) return { row: i, id };
       }
     }

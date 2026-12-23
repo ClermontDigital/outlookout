@@ -180,12 +180,14 @@ export async function remove(asked: CalendarEvent, part?: Part) {
 const ANSWERED: Record<Answer, [string, string]> = { accepted: ['Accept', 'Accepted'], tentative: ['Accept tentatively', 'Tentatively accepted'], declined: ['Decline', 'Declined'] };
 /** Answer a meeting someone else called. Resolves to false when nothing came of it. */
 export async function respond(event: CalendarEvent, answer: Answer, part?: Part): Promise<boolean> {
-  const back = neighbours(event.id), [verb, done] = ANSWERED[answer], account = app().accounts.find(a => a.id === event.accountId);
+  const back = neighbours(event.id), form = cal.get().editor, [verb, done] = ANSWERED[answer], account = app().accounts.find(a => a.id === event.accountId);
   part ??= event.seriesId === null ? 'one' : await ask<Part>({ title: `${verb}: ${event.subject || 'repeating meeting'}`, text: 'This meeting repeats. What do you want to answer?', buttons: [{ id: 'one', label: 'Just this one' }, { id: 'all', label: 'The entire series', primary: true }] }) ?? undefined;
   if (!part || !await attempt(call('events.respond', part === 'all' ? event.seriesId ?? event.id : event.id, answer).then(() => true))) return false;
   await events.reload(); if (found.get().items.length) await found.reload();
   toast([`${done}.`, event.organizer && account?.kind !== 'local' && 'The organizer will be told.', answer === 'declined' && 'It’s no longer in your calendar.'].filter(Boolean).join(' '));
-  focusAfter(() => cal.set({ editor: null }), () => null); back();
+  // Only the form it was answered from closes, not one that was opened since.
+  if (cal.get().editor === form) focusAfter(() => cal.set({ editor: null }), () => null);
+  back();
   return true;
 }
 

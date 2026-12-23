@@ -232,6 +232,16 @@ test('an event that is still being saved does not push aside what was opened or 
   await call('events.delete', (await found('Lunch with Bea'))!.id); await chip('Lunch with Bea').waitFor({ state: 'detached' });
 });
 
+test('a form for someone new stays when the contact before it has been deleted', async () => {
+  await module('People'); await call('contacts.save', { accountId: (await call<{ id: string }[]>('accounts.list'))[0]!.id, name: 'Old Surveyor', company: '', title: '', emails: ['old@example.com'], phones: [], address: '', notes: '' });
+  await page.getByLabel('Search people').fill('old surveyor'); await page.locator('.contact-row', { hasText: 'Old Surveyor' }).click(); await slowly(app, 700);
+  try {
+    await page.locator('.contacts').focus(); await page.keyboard.press('Delete'); await page.locator('.people-search').getByRole('button', { name: 'New contact' }).click(); await page.getByLabel('Name', { exact: true }).fill('New Surveyor');
+    await page.locator('.toast', { hasText: 'Old Surveyor' }).waitFor(); await page.waitForTimeout(200); assert.equal(await page.getByLabel('Name', { exact: true }).inputValue(), 'New Surveyor');
+  } finally { await slowly(app); }
+  await page.keyboard.press('Escape'); await page.locator('.person-form').waitFor({ state: 'detached' }); await page.getByLabel('Search people').fill('');
+});
+
 test('a group brought back twice in a row keeps its own number', async () => {
   const mine = async () => (await call<ContactGroup[]>('groups.list')).filter(g => g.name === 'Ladder people'); await module('People');
   await call('groups.save', { name: 'Ladder people', members: [{ name: '', address: 'ana@example.com' }] }); const [{ id }] = await mine() as [ContactGroup];

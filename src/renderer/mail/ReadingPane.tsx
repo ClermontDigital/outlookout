@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { direction } from '../../shared/direction.ts';
 import type { Address, Answer, AttachmentInfo, MessageDetail, MessageRow } from '../../shared/types.ts';
 import { Answers, SAID } from '../calendar/Answers.tsx';
@@ -140,6 +140,8 @@ function Outbox({ m }: { m: MessageDetail }) {
 }
 
 const withPictures = new Set<number>();
+/** The message that was last here had the focus when it went. */
+let left = false;
 
 export function Message({ id, row, onGone }: { id: number; row?: MessageRow; onGone?: () => void }) {
   const { detail: d, missing, error, body } = useDetail(id);
@@ -149,6 +151,14 @@ export function Message({ id, row, onGone }: { id: number; row?: MessageRow; onG
   useArrive(page, id, el => el.children, { from: .25, ms: 160, still: true });
   useEffect(() => on('command', e => { if (e.command === 'find' && page.current?.querySelector('iframe')?.checkVisibility() && !document.querySelector('dialog[open]')) setFind(f => ({ id, asked: f.asked + 1 })); }), [id]);
   const m = d ? { ...d, ...(row ? { isRead: row.isRead, flag: row.flag, flagStart: row.flagStart, flagDue: row.flagDue, remindAt: row.remindAt, categories: row.categories } : {}) } : row;
+  // While another folder opens there may be no message for a moment. The focus comes back with the next one.
+  const here = !!m && !missing;
+  useLayoutEffect(() => {
+    if (!here) return;
+    const el = page.current; if (left && document.activeElement === document.body) el?.focus({ preventScroll: true });
+    left = false;
+    return () => { left = !!el?.contains(document.activeElement); };
+  }, [here]);
   if (missing) return <div className="mw-reading mw-none"><Icon name="mail_dismiss" size={56} /><p>This message has been moved or deleted.</p></div>;
   if (!m) return <div className="mw-reading mw-none">{error ? <><Icon name="warning" size={48} /><p>{error}</p></> : null}</div>;
   const t: act.Target = { ...act.only(m), gone: onGone }, junk = folderById(m.folderId)?.role === 'junk';

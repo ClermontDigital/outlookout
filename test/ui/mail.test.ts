@@ -37,7 +37,12 @@ before(async () => {
 });
 after(async () => { await app?.close(); if (data) rmSync(data, { recursive: true, force: true }); });
 /** Every test starts in All Inboxes with nothing filtered. */
-beforeEach(async () => { await line('All Inboxes').click(); await page.getByRole('button', { name: 'All', exact: true }).click(); await until('the inbox', async () => await row(0).count() && !(await page.locator('.menu:not(.ghost)').count())); });
+beforeEach(async () => {
+  await line('All Inboxes').click(); await page.getByRole('button', { name: 'All', exact: true }).click();
+  const ids = (await inbox()).map(m => `m-${m.id}`);
+  // The rows of the folder before may still be there for a moment.
+  await until('the inbox', async () => await row(0).count() && ids.includes(await row(0).getAttribute('id') ?? '') && !(await page.locator('.menu:not(.ghost)').count()));
+});
 
 test('a message is marked read only after someone has had it open long enough', async () => {
   const first = await idAt(0); assert.equal((await message(first))!.isRead, false, 'the sample inbox starts with unread mail');
@@ -92,6 +97,32 @@ test('while the next folder is on its way, Delete does not reach what can no lon
   await until('the inbox', async () => (await row(0).count()) && !(await page.locator('.mw-skeleton').count())); await pause(500);
   assert.equal((await message(id))?.folderId, at, 'still in Deleted Items'); assert.deepEqual(await app.evaluate(({ dialog }) => { const g = globalThis as { asked?: string[]; realBox?: unknown }; Object.assign(dialog, { showMessageBox: g.realBox }); return g.asked; }), []);
   await call('messages.undo'); await until('the message to return', () => page.locator(`#m-${id}`).count());
+});
+
+test('a selection that was still being worked out does not come back over another folder', async () => {
+  await row(1).click(); await slowly(app, 250);
+  try {
+    await page.keyboard.press(`${MOD}+a`); await line('Sent Items').click(); await page.locator('.mw-skeleton').first().waitFor();
+    for (let i = 0; i < 8; i++) { assert.equal(await page.locator('.mw-many').count(), 0, 'nothing is selected behind an empty list'); await pause(40); }
+  } finally { await slowly(app); }
+  await until('Sent Items', async () => (await picked()).join() === '0'); assert.equal(await page.locator('.mw-many').count(), 0);
+});
+
+test('the reading pane keeps the focus while another folder opens', async () => {
+  await row(1).click(); await page.locator('article.mw-reading').focus(); await slowly(app, 250);
+  try { await line('Sent Items').evaluate(el => (el as HTMLElement).click()); await page.locator('.mw-skeleton').first().waitFor(); await until('the message', () => page.locator('article.mw-reading').count()); await pause(300); }
+  finally { await slowly(app); }
+  assert.equal(await page.evaluate(() => document.activeElement?.matches('article.mw-reading')), true);
+});
+
+test('Shift goes on counting from the right message when mail comes in at that moment', async () => {
+  const top = await idAt(0); await row(0).click(); await page.keyboard.press('Delete'); await until('it to go', async () => !(await page.locator(`#m-${top}`).count())); await pause(400);
+  await row(1).click(); await row(3).click({ modifiers: ['Shift'] }); const id = await idAt(3), last = await idAt(5); await slowly(app, 200);
+  try {
+    await page.evaluate(() => { void window.outlookout.call('messages.undo' as never, [] as never); }); await pause(900); await page.locator(`#m-${id}`).click();
+    await until('the message to be back', () => page.locator(`#m-${top}`).count());
+  } finally { await slowly(app); }
+  await page.locator(`#m-${last}`).click({ modifiers: ['Shift'] }); assert.deepEqual(await picked(), [4, 5, 6]);
 });
 
 test('a list arrives however much is changing at the time', async () => {

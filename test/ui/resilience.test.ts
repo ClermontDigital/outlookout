@@ -35,6 +35,13 @@ test('the window stays open and mail is back within seconds when the mail engine
   assert.ok(await page.locator('[role=option]').count());
 });
 
+test('an engine that dies while the app is starting is no reason to stay without mail', async () => {
+  const { app, page } = await launch(); let pid = await enginePid(app); process.kill(pid, 'SIGKILL');
+  // The second time, the window is already waiting for its first answers.
+  pid = await enginePid(app, pid); process.kill(pid, 'SIGKILL'); assert.equal(await page.locator('.mw-row').count(), 0, 'nothing could be shown yet');
+  await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 30_000 }); assert.notEqual(await enginePid(app, pid), pid);
+});
+
 test('with the database file wrecked, the next start repairs it and every message is still there', async () => {
   const first = await launch();
   await first.page.waitForSelector('[role=option]'); const before = await totals(first.page);

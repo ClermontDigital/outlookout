@@ -38,6 +38,8 @@ export async function launch(opts: { demo?: boolean; data?: string; args?: strin
     env: { ...process.env, ...opts.env } as Record<string, string>,
   });
   if (!opts.data) folders.add(data);
+  // What the app says about its engine is worth knowing when a test fails somewhere this can't be looked at.
+  app.process().stderr?.on('data', d => { for (const l of String(d).split('\n')) if (/engine|repair|mail store/.test(l)) console.error(`[app] ${l.slice(0, 300)}`); });
   running.add(app); app.on('close', () => running.delete(app));
   // As when the computer shuts down, so mail a test left in the Outbox doesn't bring up the question about it. Quit from within the app to see that.
   const close = app.close.bind(app);

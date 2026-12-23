@@ -19,7 +19,7 @@ const close = () => void call('host.closeWindow');
 export default function MessageWindow({ id }: { id: number }) {
   const ready = useStore(s => s.ready), categories = useStore(s => s.categories), folders = useStore(s => s.folders);
   const { detail } = useDetail(id), [failed, setFailed] = useState('');
-  useEffect(() => { boot().catch(e => setFailed((e as Error).message)); }, []);
+  useEffect(() => { void boot(setFailed); }, []);
   useEffect(() => { document.title = detail ? subjectOf(detail) : 'Message'; }, [detail]);
   const unread = detail ? !detail.isRead : false;
   useEffect(() => { if (unread) void call('messages.setRead', [id], true, true).catch(() => {}); /* Only when it opens: marking it unread from here must stick. */ }, [detail === null]);

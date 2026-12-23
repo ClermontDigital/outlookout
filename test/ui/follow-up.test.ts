@@ -26,7 +26,7 @@ test('a day from the menu shows in the list, above the message and in Tasks', as
   await choose(0, 'Tomorrow'); assert.deepEqual(await days(ids[0]!), [1, day(1), day(1)]);
   assert.equal(await row(0).locator('.mw-due').innerText(), 'Tomorrow'); assert.match((await row(0).getAttribute('aria-label'))!, /Flagged, due: Tomorrow/);
   assert.match(await bar().innerText(), /^Follow up\. Due tomorrow\./);
-  await choose(0, 'No date'); assert.deepEqual(await days(ids[0]!), [1, null, null]); assert.equal(await row(0).locator('.mw-due').count(), 0);
+  await choose(0, 'No date'); assert.deepEqual(await days(ids[0]!), [1, null, null]); await row(0).locator('.mw-due').waitFor({ state: 'detached' });
   await choose(0, 'This week'); const [, start, due] = await days(ids[0]!) as [number, number, number];
   assert.ok(start >= day(0) && start <= due && due >= day(0) && due <= day(6)); if (new Date().getDay() % 6) assert.equal(new Date(due).getDay(), 5);
 });
