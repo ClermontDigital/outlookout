@@ -1,15 +1,534 @@
-import type { Context, Envelope, Provider } from '../provider.ts';
-import type { MessageRec, Op } from '../store/mailstore.ts';
+import type { FlagState, FolderRole, Importance } from '../../shared/types.ts';
+import { MailError, type Context, type Envelope, type Provider } from '../provider.ts';
+import { sha256 } from '../store/content.ts';
+import type { Row } from '../store/db.ts';
+import type { FolderRec, MessageRec, Op, OpKind, RemoteFolder, RemoteMessage, RemoteState } from '../store/mailstore.ts';
+import { GraphError, GraphHttp, sleep, type Call, type GraphOptions, type Reply } from './graph-http.ts';
+import { asJson, fileJson, flagStatus, header, isSealed, split } from './graph-mime.ts';
+import { GraphPim } from './graph-pim.ts';
 
 export { GRAPH_SCOPES } from './oauth.ts';
-export interface GraphOptions { clientId: string; baseUrl?: string; fetch?: typeof fetch }
+export type { GraphOptions } from './graph-http.ts';
+
+const MINUTE = 60_000, PAGE = 100, POLL = 20_000;
+const SIMPLE_LIMIT = 3_000_000; // a request may be 4 MB, and base64 adds a third
+const FILE_LIMIT = 150 * 2 ** 20, CHUNK = 12 * 320 * 1024;
+const FIELDS = 'internetMessageId,conversationId,subject,from,toRecipients,ccRecipients,bccRecipients,replyTo,receivedDateTime,bodyPreview,isRead,isDraft,flag,importance,hasAttachments,categories';
+/** Two things Outlook knows but Graph has no field for: how big a message is, and whether it was replied to or forwarded. */
+const SIZE = 0x0e08, LAST_VERB = 0x1081;
+const EXTRAS = `singleValueExtendedProperties($filter=id eq 'Integer 0x0E08' or id eq 'Integer 0x1081')`;
+const WELL_KNOWN: [FolderRole, string][] = [['inbox', 'inbox'], ['drafts', 'drafts'], ['sent', 'sentitems'], ['trash', 'deleteditems'], ['junk', 'junkemail'], ['archive', 'archive']];
+/** Outlook's own housekeeping. The Outbox shown in Lookout is Lookout's. */
+const SKIPPED = ['outbox', 'syncissues', 'searchfolders'];
+const FOLDER_FIELDS = '$top=100&$select=displayName,parentFolderId,childFolderCount,totalItemCount,unreadItemCount';
+const MESSAGE_KEYS = new Set(['id', 'isRead', 'flag', 'importance', 'categories', 'singleValueExtendedProperties', 'singleValueExtendedProperties@odata.context']);
+const enc = encodeURIComponent;
+const quote = (s: string) => enc(`'${s.replace(/'/g, "''")}'`);
+const verb = (item: any, tag: number): number | undefined => { const p = item.singleValueExtendedProperties?.find((x: any) => parseInt(String(x.id).split(' ')[1] ?? '', 16) === tag); return p ? Number(p.value) : undefined; };
+const person = (r: any) => ({ name: r?.emailAddress?.name ?? '', address: r?.emailAddress?.address ?? '' });
+const people = (r: any) => (Array.isArray(r) ? r : []).map(person).filter(a => a.address || a.name);
+const flagOf = (f: any): FlagState => f?.flagStatus === 'flagged' ? 1 : f?.flagStatus === 'complete' ? 2 : 0;
+const importanceOf = (i: any): Importance => i === 'high' ? 2 : i === 'low' ? 0 : 1;
+const answered = (item: any) => { const v = verb(item, LAST_VERB); return v === undefined ? {} : { isAnswered: v === 102 || v === 103, isForwarded: v === 104 }; };
+/** The server has forgotten where we were up to, so the folder has to be read again from the top. */
+const lostPlace = (e: unknown) => e instanceof GraphError && (e.status === 410 || /syncStateNotFound|syncStateInvalid|resyncRequired|ErrorInvalidSyncStateData/i.test(e.code));
+type Place = { mode: 'next' | 'check' | 'delta'; link: string } | null;
+const place = (f: FolderRec): Place => { const m = /^(next|check|delta) (.+)$/.exec(f.cursor ?? ''); return m ? { mode: m[1] as 'next', link: m[2]! } : null; };
 
 export class GraphProvider implements Provider {
-  constructor(_ctx: Context, _o: GraphOptions) {}
-  async sync(_quick: boolean): Promise<void> { throw new Error('not built yet'); }
-  async wait(_ms: number, _signal: AbortSignal): Promise<void> {}
-  async execute(_op: Op): Promise<void> { throw new Error('not built yet'); }
-  async fetchBody(_m: MessageRec): Promise<Buffer> { throw new Error('not built yet'); }
-  async send(_raw: Buffer, _envelope: Envelope): Promise<{ savedToSent: boolean }> { throw new Error('not built yet'); }
-  async close(): Promise<void> {}
+  private ctx: Context;
+  private http: GraphHttp;
+  private pim: GraphPim;
+  private started = Date.now();
+  private seen = new Map<number, Set<string>>();
+  private counts = new Map<string, string>();
+  private known: Map<string, string> | null = null;
+  private expected = 0;
+  private later: Set<string> | null = null;
+  private early = new Set<number>();
+  private plain = false;
+  private noPurge = false;
+  private checkedInbox = 0;
+  private walked = 0;
+  private left = 0;
+  private sentDue = 0;
+  private shown = 0;
+  private trouble: GraphError | null = null;
+
+  constructor(ctx: Context, o: GraphOptions) { this.ctx = ctx; this.http = new GraphHttp(ctx, o); this.pim = new GraphPim(ctx, this.http); }
+  private get id() { return this.ctx.accountId; }
+  private get store() { return this.ctx.store; }
+  private kv(key: string) { return `graph:${this.id}:${key}`; }
+  private find(role: FolderRole) { return this.store.folders(this.id).find(f => f.role === role && f.remoteId); }
+  private rec(id: number): FolderRec | null { try { return this.store.folder(id); } catch { return null; } }
+
+  async close() { this.http.close(); }
+  async wait(ms: number, signal: AbortSignal) { await sleep(Math.min(ms, this.sentDue > Date.now() ? 3000 : POLL), AbortSignal.any([signal, this.http.signal])).catch(() => {}); }
+
+  // ---- fetching what changed there ------------------------------------------------------------------
+  async sync(quick: boolean) {
+    this.trouble = null;
+    await this.catchUp();
+    const inbox = this.find('inbox'), sent = this.find('sent');
+    if (quick && inbox?.complete) {
+      this.left = 0;
+      await this.turn(inbox, Infinity);
+      if (sent && this.sentDue > Date.now()) await this.turn(sent, Infinity);
+      // Something left the Inbox elsewhere: find out where it went now rather than at the next full pass.
+      if (this.left && Date.now() - this.walked > MINUTE / 2) { await this.folders(); for (const f of this.due(false)) if (f.role !== 'inbox') await this.turn(f, Infinity); }
+    } else {
+      await this.folders();
+      let todo = this.due(true);
+      const step = async (f: FolderRec, pages: number) => { if (await this.turn(f, pages)) todo = todo.filter(x => x.id !== f.id); };
+      if (todo[0]?.role === 'inbox') await step(todo[0], 20);
+      await this.pim.sync();
+      // The newest of everything first, then the rest a stretch at a time, so no folder waits for another to finish.
+      for (let pages = 5; todo.length; pages = 20) for (const f of todo) await step(f, pages);
+    }
+    if (this.trouble) throw this.trouble;
+  }
+
+  /** Folders worth asking about: anything unfinished or whose counts moved, and a few of the others in turn. */
+  private due(all: boolean): FolderRec[] {
+    const mine = this.store.folders(this.id).filter(f => f.remoteId && this.counts.has(f.remoteId));
+    const now = mine.filter(f => !f.complete || place(f)?.mode !== 'delta' || f.modseq !== this.counts.get(f.remoteId!) || (all && f.role === 'inbox'));
+    const old = all ? mine.filter(f => !now.includes(f) && Date.now() - (f.syncedAt ?? 0) > 30 * MINUTE).sort((a, b) => (a.syncedAt ?? 0) - (b.syncedAt ?? 0)).slice(0, 10) : [];
+    const rank = (f: FolderRec) => f.role === 'inbox' ? 0 : f.role === 'sent' ? 1 : f.role === 'drafts' ? 2 : f.role === 'trash' ? 4 : f.role === 'junk' ? 5 : 3;
+    return [...now, ...old].sort((a, b) => rank(a) - rank(b));
+  }
+
+  /** Read some pages of a folder. True when it's up to date, or can't be read just now. */
+  private async turn(folder: FolderRec, pages: number): Promise<boolean> {
+    for (let i = 0; i < pages; i++) {
+      await this.ctx.breathe();
+      const f = this.rec(folder.id);
+      if (!f?.remoteId) return true;
+      try {
+        if (await this.page(f)) { if (this.counts.has(f.remoteId)) this.store.setFolderState(f.id, { modseq: this.counts.get(f.remoteId)! }); return true; }
+      } catch (e) {
+        if (!(e instanceof GraphError) || !['gone', 'rejected'].includes(e.kind)) throw e;
+        if (e.kind === 'gone') return true; // deleted elsewhere; the next look at the folder list will notice
+        // One folder in difficulty mustn't hold up the others. Reading still works in a full mailbox even when tracking changes doesn't.
+        this.trouble = e;
+        if (f.role === 'inbox') await this.newest(f);
+        return true;
+      }
+      if (f.role !== 'inbox') await this.glance();
+      this.progress();
+    }
+    return false;
+  }
+  private progress() {
+    if (Date.now() - this.shown < 500) return;
+    const mine = this.store.folders(this.id);
+    if (mine.every(f => f.complete || !f.remoteId)) return;
+    this.shown = Date.now();
+    const done = mine.reduce((n, f) => n + (f.remoteId ? f.total : 0), 0);
+    this.ctx.status({ state: 'syncing', message: 'Downloading your mail…', progress: { done: Math.min(done, this.expected), total: Math.max(this.expected, 1) } });
+  }
+  /** During a long download, keep new mail coming in. */
+  private async glance() {
+    if (Date.now() - this.checkedInbox < POLL) return;
+    const inbox = this.find('inbox');
+    if (!inbox) return;
+    try { if (inbox.complete) { while (!await this.page(this.store.folder(inbox.id))) await this.ctx.breathe(); } else await this.newest(inbox); }
+    catch (e) { if (e instanceof GraphError && e.kind === 'rejected') this.trouble = e; else throw e; }
+  }
+  private async newest(f: FolderRec) {
+    this.checkedInbox = Date.now();
+    const r = await this.http.get(`/me/mailFolders/${enc(f.remoteId!)}/messages?$top=50&$orderby=receivedDateTime%20desc&${this.wanted()}`);
+    const [fresh, older] = [true, false].map(x => r.value.filter((m: any) => (Date.parse(m.receivedDateTime) > this.started) === x));
+    this.take(f, fresh, false); this.take(f, older, !f.complete);
+  }
+
+  private wanted() { return `$select=${FIELDS}${this.plain ? '' : `&$expand=${enc(EXTRAS)}`}`; }
+  /** One page of changes, stored before our place in the list is. True when there's nothing more for now. */
+  private async page(f: FolderRec): Promise<boolean> {
+    if (f.role === 'inbox') this.checkedInbox = Date.now();
+    let at = place(f);
+    if (at?.mode === 'check' && !this.seen.has(f.id)) at = null; // restarted part way through checking, so start again
+    if (!at) {
+      // Anything already here has to be checked against the full list, or mail deleted meanwhile would linger.
+      if (this.store.db.get('SELECT 1 FROM messages WHERE folder_id=? AND remote_id IS NOT NULL LIMIT 1', f.id)) this.seen.set(f.id, new Set()); else this.seen.delete(f.id);
+    }
+    const seen = at?.mode === 'next' || at?.mode === 'delta' ? undefined : this.seen.get(f.id);
+    let r: any;
+    try { r = await this.http.get(at?.link ?? `/me/mailFolders/${enc(f.remoteId!)}/messages/delta?${this.wanted()}&$orderby=receivedDateTime%20desc`, { prefer: `odata.maxpagesize=${PAGE}` }); }
+    catch (e) {
+      if (at && lostPlace(e)) { this.seen.delete(f.id); this.store.setFolderState(f.id, { cursor: null, modseq: null }); return false; }
+      if (!at && !this.plain && e instanceof GraphError && e.status === 400) { this.plain = true; return false; }
+      throw e;
+    }
+    this.take(f, r.value, !f.complete, seen);
+    const next = r['@odata.nextLink'], delta = r['@odata.deltaLink'];
+    if (next) { this.store.setFolderState(f.id, { cursor: `${seen ? 'check' : 'next'} ${next}` }); return false; }
+    if (!delta) throw new GraphError('retry', 'Microsoft 365 is busy. Trying again shortly.', { code: 'noDeltaLink' });
+    if (seen) await this.prune(f, seen);
+    this.seen.delete(f.id);
+    this.store.setFolderState(f.id, { cursor: `delta ${delta}`, complete: true, syncedAt: Date.now() });
+    return true;
+  }
+
+  /** Remote ids with a change of ours still waiting to go. */
+  private held(): Set<string> {
+    if (!this.store.pendingOps(this.id)) return new Set();
+    return new Set(this.store.db.all<Row>('SELECT m.remote_id r FROM ops o JOIN messages m ON m.id=o.message_id WHERE o.account_id=? AND m.remote_id IS NOT NULL UNION SELECT remote_key FROM ops WHERE account_id=? AND remote_key IS NOT NULL', this.id, this.id).map(r => r.r));
+  }
+  /** Put a page of messages, changes and removals into the store. */
+  private take(f: FolderRec, items: any[], first: boolean, seen?: Set<string>) {
+    const last = new Map<string, any>();
+    for (const m of items) { const had = last.get(m.id); last.delete(m.id); last.set(m.id, had && !had['@removed'] && !m['@removed'] ? { ...had, ...m } : m); }
+    if (!last.size) return;
+    const ids = [...last.keys()], held = this.held(), marks = ids.map(() => '?').join(',');
+    const have = new Map(this.store.db.all<Row>(`SELECT remote_id r, size FROM messages WHERE account_id=? AND remote_id IN (${marks})`, this.id, ...ids).map(r => [r.r as string, r.size as number]));
+    const moved = new Set(this.store.db.all<Row>(`SELECT remote_id r FROM departed WHERE account_id=? AND remote_id IN (${marks})`, this.id, ...ids).map(r => r.r));
+    const full: RemoteMessage[] = [], states: RemoteState[] = [], gone: string[] = [], look: string[] = [];
+    for (const m of last.values()) {
+      if (held.has(m.id)) look.push(m.id);
+      if (m['@removed']) { seen?.delete(m.id); gone.push(m.id); continue; }
+      seen?.add(m.id);
+      if ('receivedDateTime' in m && 'subject' in m) full.push(this.message(m, have.get(m.id)));
+      // Only what changed is mentioned. Anything more than a mark on a message we have is worth reading in full.
+      else if (have.has(m.id) && Object.keys(m).every(k => k.startsWith('@') || MESSAGE_KEYS.has(k))) states.push({ remoteId: m.id, isRead: m.isRead, flag: 'flag' in m ? flagOf(m.flag) : undefined, importance: 'importance' in m ? importanceOf(m.importance) : undefined, categories: m.categories, ...answered(m) });
+      else look.push(m.id);
+    }
+    // Remember these first: if we stop here, reading them again is harmless and missing them isn't.
+    if (look.length) this.lookAgain(look);
+    const added = full.length ? this.store.upsert(f.id, full) : [];
+    if (states.length) this.store.updateStates(this.id, states);
+    if (gone.length) { this.left += gone.length; this.store.removeRemote(f.id, gone); }
+    if (added.length && f.role === 'sent') this.sentDue = 0;
+    const fresh = moved.size ? this.store.messages(added).filter(m => !moved.has(m.remoteId)).map(m => m.id) : added;
+    if (fresh.length) this.ctx.arrived(fresh, f, first);
+  }
+  private message(m: any, size?: number): RemoteMessage {
+    const from = person(m.from ?? m.sender), me = this.me();
+    return {
+      remoteId: m.id, messageId: m.internetMessageId ?? null, references: m.conversationId ? [m.conversationId] : undefined, subject: m.subject ?? '', from: from.address || from.name ? from : me,
+      to: people(m.toRecipients), cc: people(m.ccRecipients), bcc: people(m.bccRecipients), replyTo: people(m.replyTo), received: Date.parse(m.receivedDateTime) || Date.now(), size: verb(m, SIZE) ?? size ?? 0,
+      preview: (m.bodyPreview ?? '').replace(/\s+/g, ' ').trim(), isRead: m.isRead === true, flag: flagOf(m.flag), ...answered(m), isDraft: m.isDraft === true, importance: importanceOf(m.importance), hasAttachments: m.hasAttachments === true, categories: m.categories ?? [],
+    };
+  }
+  private me() { const a = this.store.account(this.id); return { name: a.name, address: a.email }; }
+
+  /** The server listed everything in the folder. Drop what it didn't list, asking about each unless there are very many. */
+  private async prune(f: FolderRec, seen: Set<string>) {
+    let missing = this.store.remoteIds(f.id).map(r => r.remoteId).filter(r => !seen.has(r));
+    if (missing.length && missing.length <= 1000) {
+      const r = await this.http.batch(missing.map(m => ({ method: 'GET', url: `/me/messages/${enc(m)}?$select=parentFolderId` })));
+      missing = missing.filter((_, i) => r[i]!.status === 404 || (r[i]!.status === 200 && r[i]!.body?.parentFolderId !== f.remoteId));
+    }
+    if (missing.length) this.store.removeRemote(f.id, missing);
+  }
+
+  // ---- messages to look at again, once our own change has gone through ---------------------------------
+  private lookList() { return this.later ??= new Set(JSON.parse(this.store.kv(this.kv('look')) ?? '[]') as string[]); }
+  private lookAgain(ids: string[]) { const l = this.lookList(), n = l.size; for (const i of ids) l.add(i); if (l.size !== n) this.saveLook(); }
+  private saveLook() { const l = this.lookList(); this.store.setKv(this.kv('look'), l.size ? JSON.stringify([...l]) : null); }
+  private async catchUp() {
+    const list = this.lookList();
+    if (!list.size) return;
+    const held = this.held(), ids = [...list].filter(i => !held.has(i));
+    for (let at = 0; at < ids.length; at += 100) {
+      await this.ctx.breathe();
+      const some = ids.slice(at, at + 100), r = await this.http.batch(some.map(i => ({ method: 'GET', url: `/me/messages/${enc(i)}?${this.wanted().replace('$select=', '$select=parentFolderId,')}` })));
+      const folders = new Map(this.store.folders(this.id).filter(f => f.remoteId).map(f => [f.remoteId!, f]));
+      some.forEach((id, i) => {
+        const x = r[i]!;
+        if (x.status === 200) { const f = folders.get(x.body.parentFolderId); if (f) this.take(f, [x.body], !f.complete); }
+        else if (x.status === 404) { const m = this.store.db.get<Row>('SELECT folder_id f FROM messages WHERE account_id=? AND remote_id=?', this.id, id); if (m) this.store.removeRemote(m.f, [id]); }
+      });
+      const still = this.held();
+      some.forEach((id, i) => { if ([200, 404].includes(r[i]!.status) && !still.has(id)) list.delete(id); });
+      this.saveLook();
+    }
+  }
+
+  // ---- folders ----------------------------------------------------------------------------------------
+  /** Read the whole folder tree. Anything short of all of it is thrown away, since a missing folder means a deleted one. */
+  private async folders() {
+    if (!this.known || !this.known.has('archive')) {
+      const names = [...WELL_KNOWN.map(w => w[1]), ...SKIPPED], r = await this.http.batch(names.map(n => ({ method: 'GET', url: `/me/mailFolders/${n}?$select=id` })));
+      this.known = new Map(names.flatMap((n, i) => r[i]!.status === 200 ? [[n, r[i]!.body.id as string]] : []));
+    }
+    const skip = new Set(SKIPPED.map(n => this.known!.get(n))), roles = new Map(WELL_KNOWN.map(([role, n]) => [this.known!.get(n), role]));
+    const found: any[] = [], add = (list: any[]) => { const ok = list.filter(f => !skip.has(f.id) && !/searchfolder/i.test(f['@odata.type'] ?? '')); found.push(...ok); return ok.filter(f => f.childFolderCount > 0); };
+    const top = await this.http.all(`/me/mailFolders?${FOLDER_FIELDS}`);
+    for (let parents = add(top); parents.length;) {
+      const r = await this.http.batch(parents.map(p => ({ method: 'GET', url: `/me/mailFolders/${enc(p.id)}/childFolders?${FOLDER_FIELDS}` }))), next: any[] = [];
+      for (const x of r) {
+        if (x.status === 404) continue;
+        if (x.status !== 200) throw new GraphError('retry', 'Microsoft 365 is busy. Trying again shortly.', { status: x.status });
+        next.push(...add(x.body.value), ...(x.body['@odata.nextLink'] ? add(await this.http.all(x.body['@odata.nextLink'])) : []));
+      }
+      parents = next;
+    }
+    if (!this.known.get('inbox') || !found.some(f => f.id === this.known!.get('inbox'))) throw new GraphError('retry', 'Microsoft 365 didn\'t return the folder list. Trying again shortly.', { code: 'noInbox' });
+    if (!this.known.has('archive')) { const a = top.find(f => /^archive$/i.test(f.displayName)); if (a) roles.set(a.id, 'archive'); }
+    this.counts = new Map(found.map(f => [f.id, `${f.totalItemCount}/${f.unreadItemCount}`]));
+    this.expected = found.reduce((n, f) => n + f.totalItemCount, 0);
+    this.walked = Date.now();
+    this.store.syncFolders(this.id, found.map((f): RemoteFolder => ({ remoteId: f.id, parentRemoteId: f.parentFolderId ?? null, name: f.displayName, role: roles.get(f.id) ?? null })));
+  }
+  private linkFolder(id: number, remoteId: string) {
+    const { db } = this.store;
+    db.tx(() => {
+      const twin = db.get<Row>('SELECT id FROM folders WHERE account_id=? AND remote_id=? AND id<>?', this.id, remoteId, id);
+      if (twin) { db.run('UPDATE messages SET folder_id=? WHERE folder_id=?', id, twin.id); db.run('UPDATE folders SET parent_id=? WHERE parent_id=?', id, twin.id); db.run('DELETE FROM folders WHERE id=?', twin.id); }
+      db.run('UPDATE folders SET remote_id=?, complete=0, cursor=NULL WHERE id=?', remoteId, id);
+    });
+  }
+  /** The server's id for one of our folders. The Archive folder is made the first time it's needed, as Outlook does. */
+  private async folderId(id: number): Promise<string | null> {
+    const f = this.rec(id);
+    if (!f || f.remoteId) return f?.remoteId ?? null;
+    const known = WELL_KNOWN.find(w => w[0] === f.role)?.[1];
+    if (!known) return null;
+    let rid: string;
+    try { rid = (await this.http.get(`/me/mailFolders/${known}?$select=id`)).id; }
+    catch (e) { if (f.role !== 'archive' || (e as MailError).kind !== 'gone') throw e; rid = await this.makeFolder(null, f.name); }
+    this.linkFolder(id, rid);
+    return rid;
+  }
+  private async makeFolder(parent: string | null, name: string): Promise<string> {
+    const at = parent ? `/me/mailFolders/${enc(parent)}/childFolders` : '/me/mailFolders';
+    try { return (await this.http.post(at, { displayName: name })).id; }
+    catch (e) {
+      // It may be there already: from an earlier try that got through, or made elsewhere.
+      const same = e instanceof GraphError && e.kind !== 'offline' && e.kind !== 'auth' ? (await this.http.all(`${at}?${FOLDER_FIELDS}`)).find(f => f.displayName.toLowerCase() === name.toLowerCase()) : null;
+      if (same) return same.id;
+      throw e;
+    }
+  }
+
+  // ---- sending changes made here -----------------------------------------------------------------------
+  async execute(op: Op) {
+    if (this.early.delete(op.id)) return;
+    const first = await this.callFor(op);
+    if (first === undefined) return this.special(op);
+    if (!first) return;
+    // Marking or deleting hundreds of messages goes twenty at a time rather than one by one.
+    const group = [{ op, ...first }], taken = new Set([first.rid]);
+    for (const r of this.store.db.all<Row>('SELECT * FROM ops WHERE account_id=? AND id>? ORDER BY id LIMIT 19', this.id, op.id)) {
+      const next: Op = { id: r.id, accountId: r.account_id, kind: r.kind, messageId: r.message_id, remoteKey: r.remote_key, payload: JSON.parse(r.payload), attempts: r.attempts, created: r.created };
+      const c = await this.callFor(next);
+      if (!c || taken.has(c.rid)) break;
+      group.push({ op: next, ...c }); taken.add(c.rid);
+    }
+    if (group.length > 1) {
+      const replies = await this.http.batch(group.map(g => g.call));
+      group.forEach((g, i) => { if (replies[i]!.status < 300) { this.settled(g.op, g.rid, replies[i]!); if (i) this.early.add(g.op.id); } });
+      if (replies[0]!.status < 300) return;
+    }
+    await this.single(op, first.rid, first.call);
+  }
+  private settled(op: Op, rid: string, r: Reply) { if (op.kind === 'move' && op.messageId && r.body?.id && r.body.id !== rid && this.store.message(op.messageId)) this.store.setRemoteId(op.messageId, r.body.id); }
+
+  /** undefined: not a simple request. null: the server never had this message, so there's nothing to tell it. */
+  private async callFor(op: Op): Promise<{ rid: string; call: Call } | null | undefined> {
+    const simple: OpKind[] = ['read', 'flag', 'categories', 'answered', 'move', 'delete'];
+    if (!simple.includes(op.kind)) return undefined;
+    const rid = op.remoteKey ?? (op.messageId ? this.store.message(op.messageId)?.remoteId : null), p = op.payload;
+    if (!rid) return op.kind === 'delete' && p.messageIdHeader ? undefined : null;
+    const url = `/me/messages/${enc(rid)}`, patch = (body: unknown) => ({ rid, call: { method: 'PATCH' as const, url, body, prefer: 'return=minimal' } });
+    if (op.kind === 'read') return patch({ isRead: p.value });
+    if (op.kind === 'flag') return patch({ flag: flagStatus(p.value) });
+    if (op.kind === 'categories') return patch({ categories: p.value });
+    if (op.kind === 'answered') { const f = p.how === 'forwarded'; return patch({ singleValueExtendedProperties: [{ id: 'Integer 0x1081', value: f ? '104' : '102' }, { id: 'SystemTime 0x1082', value: new Date(op.created).toISOString() }, { id: 'Integer 0x1080', value: f ? '262' : '261' }] }); }
+    if (op.kind === 'delete') return { rid, call: this.noPurge ? { method: 'DELETE', url } : { method: 'POST', url: `${url}/permanentDelete` } };
+    const to = await this.folderId(p.to);
+    return to ? { rid, call: { method: 'POST', url: `${url}/move`, body: { destinationId: to } } } : null; // folder deleted here since; a later change says where the message went
+  }
+  private async single(op: Op, rid: string, call: Call) {
+    try { this.settled(op, rid, await this.http.call(call.method, call.url, { body: call.body, prefer: call.prefer })); }
+    catch (e) {
+      if (!(e instanceof GraphError)) throw e;
+      if (op.kind === 'delete') {
+        if (e.kind === 'gone' && (this.noPurge || /ItemNotFound/i.test(e.code))) return;
+        if (e.kind !== 'gone' && e.kind !== 'rejected' || this.noPurge) throw e;
+        // Not every Microsoft cloud can delete for good; the ordinary kind can still be recovered for a while.
+        try { await this.http.call('DELETE', `/me/messages/${enc(rid)}`); } catch (x) { if ((x as MailError).kind !== 'gone') throw x; }
+        if (e.status !== 403) this.noPurge = true;
+        return;
+      }
+      if (e.kind === 'gone') this.lookAgain([rid]);
+      if (e.kind === 'rejected' && op.kind === 'answered') return; // only the little arrow in other mail programs
+      if (e.kind === 'rejected' && op.kind === 'move' && (await this.http.get(`/me/messages/${enc(rid)}?$select=parentFolderId`)).parentFolderId === (call.body as Row).destinationId) return;
+      throw e;
+    }
+  }
+
+  private async special(op: Op) {
+    const p = op.payload, m = op.messageId ? this.store.message(op.messageId) : null;
+    switch (op.kind) {
+      case 'append': {
+        const raw = m && this.store.raw(m.id);
+        if (!m || !raw || m.remoteId) return;
+        const to = await this.folderId(p.to) ?? await this.folderId(m.folderId);
+        if (!to) throw new GraphError('rejected', 'That folder is not on the server.');
+        const at = `/me/mailFolders/${enc(to)}/messages`;
+        const id = await this.make(op, () => this.append(raw, m, at), () => this.byMessageId(raw, at));
+        return this.adopt(m.id, id);
+      }
+      case 'draft': {
+        const raw = m && this.store.raw(m.id), old = op.remoteKey ?? m?.remoteId ?? null;
+        if (!m || !raw) return;
+        // MIME can't be edited in place: put the new draft up, then take the old one down.
+        const id = await this.make(op, () => this.upload(raw), () => this.byMessageId(raw, '/me/mailFolders/drafts/messages', old));
+        await this.adopt(m.id, id);
+        if (old && old !== id) await this.discard(old);
+        return;
+      }
+      case 'draft-delete': if (op.remoteKey) await this.discard(op.remoteKey, true); return;
+      case 'delete': {
+        // Deleted here before we heard its id. If it did reach the server, take it down.
+        const at = await this.folderId(p.from), id = at && await this.byHeader(p.messageIdHeader, `/me/mailFolders/${enc(at)}/messages`);
+        if (id && !this.store.db.get('SELECT 1 FROM messages WHERE account_id=? AND remote_id=?', this.id, id)) await this.discard(id, true);
+        return;
+      }
+      case 'folder-create': {
+        const f = this.rec(p.folderId);
+        if (!f || f.remoteId) return;
+        const parent = f.parentId ? await this.folderId(f.parentId) : null;
+        return this.linkFolder(f.id, await this.makeFolder(parent, f.name));
+      }
+      case 'folder-rename': {
+        const rid = op.remoteKey ?? this.rec(p.folderId)?.remoteId;
+        if (rid) await this.http.call('PATCH', `/me/mailFolders/${enc(rid)}`, { body: { displayName: p.name } });
+        return;
+      }
+      case 'folder-delete': {
+        const rid = op.remoteKey ?? p.remoteId;
+        if (!rid) return;
+        const url = `/me/mailFolders/${enc(rid)}`;
+        try {
+          // Its mail has already been moved to Deleted Items. If something arrived since, delete it the recoverable way.
+          const f = await this.http.get(`${url}?$select=totalItemCount,childFolderCount`);
+          if (!f.totalItemCount && !f.childFolderCount && !this.noPurge) try { await this.http.post(`${url}/permanentDelete`); return; } catch (e) { if (!['rejected', 'gone'].includes((e as MailError).kind)) throw e; }
+          await this.http.call('DELETE', url);
+        } catch (e) { if ((e as MailError).kind !== 'gone') throw e; }
+        return;
+      }
+      case 'folder-empty': {
+        const rid = op.remoteKey ?? this.rec(p.folderId)?.remoteId;
+        for (let before = ''; rid;) {
+          const ids: string[] = (await this.http.get(`/me/mailFolders/${enc(rid)}/messages?$select=id&$top=100`)).value.map((x: any) => x.id);
+          if (!ids.length) return;
+          if (ids[0] === before) throw new GraphError('retry', 'Some messages could not be deleted yet.');
+          before = ids[0]!;
+          await this.http.batch(ids.map(i => ({ method: this.noPurge ? 'DELETE' : 'POST', url: `/me/messages/${enc(i)}${this.noPurge ? '' : '/permanentDelete'}` })));
+        }
+        return;
+      }
+      default: return this.pim.execute(op);
+    }
+  }
+  /** Create something once, even if we're interrupted between the server making it and us writing that down. */
+  private async make(op: Op, create: () => Promise<string>, search: () => Promise<string | null>): Promise<string> {
+    const key = this.kv('making'), [last, made] = (this.store.kv(key) ?? '').split(' ');
+    const before = last === String(op.id) ? made ?? await search() : null;
+    if (!before) this.store.setKv(key, `${op.id}`);
+    const id = before ?? await create();
+    this.store.setKv(key, `${op.id} ${id}`);
+    return id;
+  }
+  private async adopt(messageId: number, id: string) {
+    const { db } = this.store;
+    if (!this.store.message(messageId)) return this.discard(id, true); // deleted here while it was going up
+    db.tx(() => { db.run('DELETE FROM messages WHERE account_id=? AND remote_id=? AND id<>?', this.id, id, messageId); this.store.setRemoteId(messageId, id); });
+  }
+  private byMessageId(raw: Buffer, at: string, not?: string | null) { return this.byHeader(header(raw, 'message-id'), at, not); }
+  private async byHeader(messageId: string, at: string, not?: string | null): Promise<string | null> {
+    if (!messageId) return null;
+    const r = await this.http.get(`${at}?$filter=internetMessageId%20eq%20${quote(messageId)}&$select=id`);
+    return r.value.find((x: any) => x.id !== not)?.id ?? null;
+  }
+  private async discard(id: string, must = false) {
+    try { await this.http.call('DELETE', `/me/messages/${enc(id)}`); } catch (e) { if (must && (e as MailError).kind !== 'gone') throw e; }
+  }
+
+  private async append(raw: Buffer, m: MessageRec, at: string): Promise<string> {
+    if (isSealed(raw)) return this.upload(raw, at); // an intact signature matters more than being shown as a draft
+    const { message, files } = await asJson(raw, m), send = files.reduce((n, f) => n + f.data.length, 0) * 4 / 3 + JSON.stringify(message).length < SIMPLE_LIMIT;
+    const id = (await this.http.post(at, send ? { ...message, attachments: files.map(fileJson) } : message, { once: true })).id as string;
+    if (!send) await this.attachAll(id, files);
+    return id;
+  }
+  /** A draft from MIME. Attachments too big for one request follow in pieces. */
+  private async upload(raw: Buffer, at = '/me/messages', begun: (id: string) => void = () => {}): Promise<string> {
+    const s = await split(raw, SIMPLE_LIMIT);
+    if (!s) throw new GraphError('rejected', isSealed(raw) ? 'Signed or encrypted messages can\'t be larger than 3 MB with Microsoft 365.' : 'The text of this message is too large to send. Attach it as a file instead.', { code: 'tooLarge' });
+    if (s.files.some(f => f.data.length > FILE_LIMIT)) throw new GraphError('rejected', 'Microsoft 365 can\'t take attachments larger than 150 MB. Send a link to the file instead.', { code: 'tooLarge' });
+    const id = (await this.http.post(at, undefined, { mime: s.rest.toString('base64'), once: true, timeout: 3 * MINUTE })).id as string;
+    begun(id);
+    await this.attachAll(id, s.files);
+    return id;
+  }
+  private async attachAll(id: string, files: Parameters<typeof fileJson>[0][]) {
+    try {
+      for (const f of files) {
+        const at = `/me/messages/${enc(id)}/attachments`;
+        if (f.data.length < SIMPLE_LIMIT) { await this.http.post(at, fileJson(f), { timeout: 3 * MINUTE }); continue; }
+        const s = await this.http.post(`${at}/createUploadSession`, { AttachmentItem: { attachmentType: 'file', name: f.name, size: f.data.length, contentType: f.mime, isInline: f.inline, ...(f.cid ? { contentId: f.cid } : {}) } });
+        for (let pos = 0; pos < f.data.length;) {
+          const end = Math.min(pos + CHUNK, f.data.length), r = await this.http.put(s.uploadUrl, f.data.subarray(pos, end), `bytes ${pos}-${end - 1}/${f.data.length}`);
+          const next = parseInt((r.body?.nextExpectedRanges ?? r.body?.NextExpectedRanges)?.[0] ?? '');
+          pos = r.status === 201 ? f.data.length : next > pos ? next : end;
+        }
+      }
+    } catch (e) { await this.discard(id).catch(() => {}); throw e; }
+  }
+
+  // ---- messages in full ---------------------------------------------------------------------------------
+  async fetchBody(m: MessageRec): Promise<Buffer> {
+    if (!m.remoteId) throw new GraphError('gone', 'This message is no longer on the server.');
+    return (await this.http.call('GET', `/me/messages/${enc(m.remoteId)}/$value`, { raw: true, timeout: 5 * MINUTE })).body;
+  }
+
+  /**
+   * Before handing a message over, note on disk that we're about to. If the answer never comes back, or Lookout is
+   * closed, the next try starts by asking the server whether it went, so nobody receives it twice.
+   */
+  async send(raw: Buffer, _envelope: Envelope): Promise<{ savedToSent: boolean }> {
+    const key = this.kv(`sending:${sha256(raw).slice(0, 32)}`), sent = () => { this.store.setKv(key, null); this.sentDue = Date.now() + 2 * MINUTE; return { savedToSent: true }; };
+    const before = this.store.kv(key);
+    if (before?.startsWith('part ')) await this.discard(before.slice(5));
+    else if (before) { const went = await this.went(raw, before); if (went) return sent(); if (went === null) throw this.unsure(); if (before !== 'direct') { await this.discard(before); } }
+    try {
+      if (raw.length <= SIMPLE_LIMIT) {
+        this.store.setKv(key, 'direct');
+        await this.http.post('/me/sendMail', undefined, { mime: raw.toString('base64'), once: true, timeout: 3 * MINUTE });
+      } else {
+        const id = await this.upload(raw, undefined, id => this.store.setKv(key, `part ${id}`));
+        this.store.setKv(key, id);
+        await this.http.post(`/me/messages/${enc(id)}/send`, undefined, { once: true, timeout: 3 * MINUTE });
+      }
+      return sent();
+    } catch (e) {
+      const state = this.store.kv(key);
+      if (!state || state.startsWith('part ')) throw e;
+      if (!(e instanceof GraphError) || !e.uncertain) { if (state !== 'direct') await this.discard(state).catch(() => {}); this.store.setKv(key, null); throw e; }
+      for (const ms of [1000, 3000]) {
+        const went = await sleep(ms, this.http.signal).then(() => this.went(raw, state)).catch(() => null);
+        if (went) return sent();
+        if (went === null) throw this.unsure();
+      }
+      e.uncertain = false; // the server has no sign of it, so it's safe to try again
+      throw e;
+    }
+  }
+  private unsure() { return new GraphError('offline', 'The connection dropped while this was being sent.', { uncertain: true }); }
+  /** true: it went. false: it didn't. null: can't tell. */
+  private async went(raw: Buffer, state: string): Promise<boolean | null> {
+    const drafts = this.find('drafts')?.remoteId ?? (await this.http.get('/me/mailFolders/drafts?$select=id')).id;
+    const waiting = (x: any) => x.isDraft && x.parentFolderId === drafts;
+    if (state !== 'direct') {
+      try { return !waiting(await this.http.get(`/me/messages/${enc(state)}?$select=isDraft,parentFolderId`)); }
+      catch (e) { if ((e as MailError).kind === 'gone') return true; throw e; } // on its way: it leaves Drafts before it reaches Sent Items
+    }
+    const id = header(raw, 'message-id');
+    if (!id) return null;
+    const r = (await this.http.get(`/me/messages?$filter=internetMessageId%20eq%20${quote(id)}&$select=isDraft,parentFolderId`)).value;
+    return r.some((x: any) => !waiting(x)) ? true : r.length ? null : false;
+  }
 }
