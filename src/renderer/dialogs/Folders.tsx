@@ -3,7 +3,9 @@ import type { Folder } from '../../shared/types.ts';
 import { call } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { attempt, toast, useStore } from '../lib/store.ts';
-import { Button, Dialog, Field } from '../lib/ui.tsx';
+import { Button, Field } from '../lib/ui.tsx';
+import { accountLabel } from './Accounts.tsx';
+import { Dialog } from './Frame.tsx';
 import { plural } from '../mail/format.ts';
 
 const ICONS: Record<string, string> = { inbox: 'mail_inbox', drafts: 'drafts', sent: 'send', trash: 'delete', junk: 'mail_prohibited', archive: 'archive', outbox: 'arrow_exit' };
@@ -33,7 +35,7 @@ export function FolderPicker({ value, onChange, onChoose, accountId, exclude = [
       onChange={e => { setQ(e.target.value); const s = e.target.value.toLowerCase(), hit = accounts.flatMap(a => flatten(folders, a.id)).find(n => (!accountId || n.folder.accountId === accountId) && n.folder.role !== 'outbox' && !exclude.includes(n.folder.id) && n.folder.name.toLowerCase().includes(s)); if (s && hit) onChange(hit.folder.id); }} />
     <ul ref={list} id="folder-list" role="listbox" aria-label="Folders" className="pick-list">
       {groups.map(g => <li key={g.account.id} role="presentation">
-        <div className="pick-head">{g.account.kind === 'local' ? 'On this computer' : g.account.email}</div>
+        <div className="pick-head">{accountLabel(g.account)}</div>
         <ul role="group" aria-label={g.account.email}>{g.nodes.map(({ folder: f, depth, path }) => <li key={f.id} id={`pick-${f.id}`} data-id={f.id} role="option" aria-selected={f.id === value} aria-disabled={exclude.includes(f.id)} title={path} style={{ paddingLeft: 10 + (q ? 0 : depth * 18) }}
           onClick={() => { if (!exclude.includes(f.id)) onChange(f.id); }} onDoubleClick={() => { if (!exclude.includes(f.id)) onChoose?.(); }}><Icon name={folderIcon(f)} size={18} />{q ? path : f.name}</li>)}</ul>
       </li>)}

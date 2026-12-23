@@ -15,7 +15,7 @@ const SHAPE: Record<SkinId, { gap: number; radius: number; top: boolean }> = { m
 export function Preview({ c, skin }: { c: ThemeColors; skin: SkinId }) {
   const { gap: g, radius: r, top } = SHAPE[skin], rail = top ? 0 : 12, y = top ? 27 : 28, h = 96 - y - g, x1 = rail + g, w1 = 34, x2 = x1 + w1 + g, w2 = 46, x3 = x2 + w2 + g, w3 = 160 - x3 - g;
   const line = (x: number, ly: number, w: number, fill: string, k: string, lh = 2.5) => <rect key={k} x={x} y={ly} width={w} height={lh} rx={top ? 0 : 1.2} fill={fill} />;
-  return <svg className="preview" viewBox="0 0 160 96" aria-hidden="true">
+  return <svg className="theme-preview" viewBox="0 0 160 96" aria-hidden="true">
     <rect width="160" height="96" fill={c.appBg} /><rect width="160" height="11" fill={c.titleBg} /><rect x="50" y="2.5" width="60" height="6" rx={top ? 0 : 2} fill={c.searchBg} />
     {top ? <rect y="11" width="160" height="16" fill={c.ribbonBg} /> : <><rect y="11" width="12" height="85" fill={c.railBg} /><rect x={x1} y={11 + g} width={160 - x1 - g} height={15 - g} rx={r} fill={c.ribbonBg} /></>}
     {[0, 1, 2, 3, 4].map(i => <rect key={i} x={x1 + 5 + i * 11} y={top ? 16 : 16} width="6" height="6" rx="1" fill={i ? c.text3 : c.accent} />)}

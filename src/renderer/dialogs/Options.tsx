@@ -5,7 +5,8 @@ import { fontName, fontStack, SIZES } from '../compose/richtext.ts';
 import { call } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { attempt, openDialog, saveSettings, useStore } from '../lib/store.ts';
-import { Button, Check, Dialog, Field } from '../lib/ui.tsx';
+import { Button, Check, Field } from '../lib/ui.tsx';
+import { Dialog } from './Frame.tsx';
 import { AccountList } from './Accounts.tsx';
 import { Appearance, Segments } from './Appearance.tsx';
 import { useInfo } from './Help.tsx';
@@ -77,7 +78,7 @@ export function Options({ page, tab, accountId, onClose }: { page?: string; tab?
     setOpen(next); e.currentTarget.querySelector<HTMLElement>(`[data-page="${next}"]`)?.focus();
   };
   return <Dialog title="Options" width={880} className="options" onClose={onClose}>
-    <nav role="tablist" aria-orientation="vertical" aria-label="Options" onKeyDown={keys}>{PAGES.map(([id, name, icon]) => <button key={id} type="button" role="tab" data-page={id} id={`tab-${id}`} aria-controls="options-page" aria-selected={id === open} tabIndex={id === open ? 0 : -1} title={name} onClick={() => setOpen(id)}><Icon name={icon} filled={id === open} /><span>{name}</span></button>)}</nav>
+    <nav role="tablist" aria-orientation="vertical" aria-label="Options" onKeyDown={keys}>{PAGES.map(([id, name, icon]) => <button key={id} type="button" role="tab" data-page={id} data-first={id === open || undefined} id={`tab-${id}`} aria-controls="options-page" aria-selected={id === open} tabIndex={id === open ? 0 : -1} title={name} onClick={() => setOpen(id)}><Icon name={icon} filled={id === open} /><span>{name}</span></button>)}</nav>
     <div className="options-page" id="options-page" role="tabpanel" aria-labelledby={`tab-${open}`} key={open}>{PAGES.find(p => p[0] === open)![3]({ accountId })}</div>
   </Dialog>;
 }

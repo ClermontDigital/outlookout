@@ -3,7 +3,9 @@ import type { MessageRow, Rule, RuleInput } from '../../shared/types.ts';
 import { call } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { get, useStore } from '../lib/store.ts';
-import { Button, Check, Dialog, Field } from '../lib/ui.tsx';
+import { Button, Check, Field } from '../lib/ui.tsx';
+import { accountLabel } from './Accounts.tsx';
+import { Dialog } from './Frame.tsx';
 import { plural } from '../mail/format.ts';
 import { ask } from './ask.tsx';
 import { flatten } from './Folders.tsx';
@@ -44,7 +46,7 @@ export function Rules({ fromMessage, onClose }: { fromMessage?: number | Message
   return <Dialog title="Rules" width={680} onClose={onClose} footer={<Button primary onClick={onClose}>Done</Button>}>
     <p className="lead">Rules sort new mail as it arrives, from the top of the list down.</p>
     <div className="bar"><Button icon="add" onClick={() => setEditing(blank())}>New rule</Button>
-      {!!rules?.length && <label className="inline">Run now in <select value={runIn} onChange={e => setRunIn(Number(e.target.value))}>{accounts.map(a => <optgroup key={a.id} label={a.kind === 'local' ? 'On this computer' : a.email}>{flatten(folders, a.id).map(n => <option key={n.folder.id} value={n.folder.id}>{n.path}</option>)}</optgroup>)}</select></label>}</div>
+      {!!rules?.length && <label className="inline">Run now in <select value={runIn} onChange={e => setRunIn(Number(e.target.value))}>{accounts.map(a => <optgroup key={a.id} label={accountLabel(a)}>{flatten(folders, a.id).map(n => <option key={n.folder.id} value={n.folder.id}>{n.path}</option>)}</optgroup>)}</select></label>}</div>
     {rules && !rules.length && <div className="empty"><Icon name="arrow_repeat_all" size={36} /><b>No rules yet</b><p>For example: move newsletters to a folder, or flag everything from your manager.</p></div>}
     <ul className="rule-list">{rules?.map((r, i) => <li key={r.id} className={r.enabled ? '' : 'off'}>
       <input type="checkbox" checked={r.enabled} aria-label={`Turn on ${r.name}`} onChange={e => void tryTo(() => save({ ...r, enabled: e.target.checked }))} />
@@ -83,7 +85,7 @@ function RuleEditor({ rule, onSave, onCancel, onClose }: { rule: Edit; onSave: (
     </fieldset>
     <fieldset className="group"><legend>Then</legend>
       <div className="form-grid">
-        <label htmlFor="rule-move">move it to</label><select id="rule-move" value={r.actions.moveTo ?? ''} disabled={r.actions.delete} onChange={e => then({ moveTo: Number(e.target.value) || undefined })}><option value="">(leave it where it is)</option>{accounts.map(a => <optgroup key={a.id} label={a.kind === 'local' ? 'On this computer' : a.email}>{flatten(folders, a.id).filter(n => n.folder.role !== 'outbox').map(n => <option key={n.folder.id} value={n.folder.id}>{n.path}</option>)}</optgroup>)}</select>
+        <label htmlFor="rule-move">move it to</label><select id="rule-move" value={r.actions.moveTo ?? ''} disabled={r.actions.delete} onChange={e => then({ moveTo: Number(e.target.value) || undefined })}><option value="">(leave it where it is)</option>{accounts.map(a => <optgroup key={a.id} label={accountLabel(a)}>{flatten(folders, a.id).filter(n => n.folder.role !== 'outbox').map(n => <option key={n.folder.id} value={n.folder.id}>{n.path}</option>)}</optgroup>)}</select>
         <label htmlFor="rule-cat">give it the category</label><select id="rule-cat" value={r.actions.category ?? ''} onChange={e => then({ category: e.target.value || undefined })}><option value="">(none)</option>{categories.map(c => <option key={c.name}>{c.name}</option>)}</select>
       </div>
       <Check label="mark it as read" checked={!!r.actions.markRead} onChange={v => then({ markRead: v || undefined })} />

@@ -4,7 +4,8 @@ import type { HealthStatus } from '../../shared/types.ts';
 import { call, on } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { attempt, useStore } from '../lib/store.ts';
-import { Button, Dialog } from '../lib/ui.tsx';
+import { Button } from '../lib/ui.tsx';
+import { Dialog } from './Frame.tsx';
 import { bytes, count, fullTime, plural } from '../mail/format.ts';
 
 /** "5 minutes ago", for things that happened recently; the full date otherwise. */
@@ -51,7 +52,7 @@ export function Health({ onClose }: { onClose: () => void }) {
   const [saving, setSaving] = useState(false), [all, setAll] = useState(false);
   const check = async () => { if (h) setH({ ...h, checking: true }); const r = await attempt(call('health.check')); if (r) setH(r); };
   const backup = async () => { setSaving(true); const r = await attempt(call('health.backup')); if (r) setH(r); setSaving(false); };
-  return <Dialog title="Mailbox health" width={720} className="health" onClose={onClose} footer={<><Button icon="folder_open" style={{ marginRight: 'auto' }} onClick={() => void attempt(call('host.showDataFolder'))}>Show data folder</Button><Button icon="save" disabled={saving || !h} onClick={() => void backup()}>{saving ? 'Backing up…' : 'Back up now'}</Button><Button primary icon="shield_checkmark" disabled={!h || h.checking} onClick={() => void check()}>{h?.checking ? 'Checking…' : 'Check now'}</Button></>}>
+  return <Dialog title="Mailbox health" width={720} className="health" onClose={onClose} footer={<><Button icon="folder_open" style={{ marginRight: 'auto' }} onClick={() => void attempt(call('host.showDataFolder'))}>Show data folder</Button><Button icon="save" disabled={saving || !h} onClick={() => void backup()}>{saving ? 'Backing up…' : 'Back up now'}</Button><Button primary icon="shield_checkmark" disabled={h?.checking} onClick={() => void check()}>{h?.checking ? 'Checking…' : 'Check now'}</Button></>}>
     {error && <p className="field-error" role="alert">{error}</p>}
     {h && <>
       <HealthBanner h={h} />

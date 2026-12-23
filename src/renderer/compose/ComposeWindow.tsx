@@ -58,7 +58,8 @@ function Compose({ draft }: { draft: Draft }) {
   // ---- saving: one queue, so saves, attachments and sending always reach the engine in order ----
   const dirty = useRef(false), touched = useRef(false), done = useRef(false), timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const tail = useRef<Promise<unknown>>(Promise.resolve());
-  const queue = <T,>(job: () => Promise<T>): Promise<T> => { const p = tail.current.then(job); tail.current = p.catch(() => {}); return p; };
+  const waiting = useRef(0);
+  const queue = <T,>(job: () => Promise<T>): Promise<T> => { waiting.current++; const p = tail.current.then(job); tail.current = p.catch(() => {}).then(() => { waiting.current--; }); return p; };
   const html = () => serialise(page.current!);
   const save = async () => {
     clearTimeout(timer.current);
@@ -83,7 +84,9 @@ function Compose({ draft }: { draft: Draft }) {
 
   // ---- closing ----
   const mine = () => !!(text.current.ownText() || text.current.hasOwnPictures() || listed(filesNow.current, pictures).length > (draft.mode === 'forward' ? listed(draft.attachments, pictures).length : 0) || (draft.mode === 'new' && (now.current.subject || now.current.to.length || now.current.cc.length || now.current.bcc.length)));
-  const leave = () => { done.current = true; clearTimeout(timer.current); window.close(); };
+  // Chromium ignores a close that comes straight after one was held back, so ask until it happens.
+  const leave = () => { done.current = true; clearTimeout(timer.current); window.close(); setInterval(() => window.close(), 120); };
+  const settled = () => !dirty.current && !waiting.current && (touched.current || !!draft.savedAt) && !Object.values(fields).some(r => r.current?.pending());
   const finish = async () => {
     await Promise.all(Object.values(fields).map(r => r.current?.commit()));
     // A new message nobody touched leaves nothing behind, as in Outlook.
@@ -184,7 +187,7 @@ function Compose({ draft }: { draft: Draft }) {
   };
 
   // Listeners outlive a render; this always points at the current functions.
-  const act = useRef({ flush, finish, send, takeFiles, embed, touch, discard }); act.current = { flush, finish, send, takeFiles, embed, touch, discard };
+  const act = useRef({ flush, finish, settled, send, takeFiles, embed, touch }); act.current = { flush, finish, settled, send, takeFiles, embed, touch };
 
   useEffect(() => {
     const el = page.current!;
@@ -197,7 +200,7 @@ function Compose({ draft }: { draft: Draft }) {
   }, []);
   useEffect(() => {
     const quiet = () => void act.current.flush().catch(() => {});
-    const before = (e: BeforeUnloadEvent) => { if (done.current) return; e.preventDefault(); void act.current.finish(); };
+    const before = (e: BeforeUnloadEvent) => { if (done.current || act.current.settled()) return; e.preventDefault(); void act.current.finish(); };
     const last = () => { if (!done.current) quiet(); };
     const keys = (e: KeyboardEvent) => {
       if ((mod(e) && e.key === 'Enter') || (!isMac && e.altKey && !e.ctrlKey && e.code === 'KeyS')) { e.preventDefault(); e.stopPropagation(); void act.current.send(); }
@@ -244,7 +247,7 @@ function Compose({ draft }: { draft: Draft }) {
     ]);
   };
   const row = listed(files, pictures), total = files.reduce((n, a) => n + a.size, 0);
-  const account = accounts.find(a => a.id === f.accountId), manyFrom = accounts.length > 1 || showFrom;
+  const account = accounts.find(a => a.id === f.accountId), senders = accounts.filter(a => a.kind !== 'local' || a.id === f.accountId), manyFrom = senders.length > 1 || showFrom;
   const field = (name: FieldName, next: () => void) => <RecipientField ref={fields[name]} name={name} tokens={f[name]} onChange={t => update({ [name]: t })} onMove={move} onPick={() => choose(name)} onNext={next} />;
   const hasFiles = (e: React.DragEvent) => e.dataTransfer.types.includes('Files');
 
@@ -260,7 +263,7 @@ function Compose({ draft }: { draft: Draft }) {
       <div className="cw-head">
         <button type="button" className="cw-send" onClick={() => void send()} disabled={sending} title={`Send (${isMac ? '⌘↩' : 'Ctrl+Enter or Alt+S'})`}><Icon name="send" size={26} /><span>Send</span></button>
         <div className="cw-fields">
-          {manyFrom && <div className="cw-row"><span className="cw-label flat" id="from">From</span><select aria-labelledby="from" className="bare" value={f.accountId} onChange={e => update({ accountId: e.target.value })}>{accounts.filter(a => a.kind !== 'local' || a.id === f.accountId).map(a => <option key={a.id} value={a.id}>{a.name && a.name !== a.email ? `${a.name} <${a.email}>` : a.email}</option>)}</select></div>}
+          {manyFrom && <div className="cw-row"><span className="cw-label flat" id="from">From</span><select aria-labelledby="from" className="bare" value={f.accountId} onChange={e => update({ accountId: e.target.value })}>{senders.map(a => <option key={a.id} value={a.id}>{a.name && a.name !== a.email ? `${a.name} <${a.email}>` : a.email}</option>)}</select></div>}
           {field('to', () => fields.cc.current?.focus())}
           {field('cc', () => (showBcc ? fields.bcc.current?.focus() : subject.current?.focus()))}
           {showBcc && field('bcc', () => subject.current?.focus())}
@@ -272,7 +275,7 @@ function Compose({ draft }: { draft: Draft }) {
           <button type="button" className="icon-btn" aria-label={`Remove ${a.name}`} onClick={() => void detach(a)}><Icon name="dismiss" size={14} /></button></li>)}
         {adding > 0 && <li className="busy" role="status"><span>Adding {adding === 1 ? 'a file' : `${adding} files`}…</span></li>}
       </ul>}
-      <div ref={page} className={`editor selectable${canDarken && dark ? ' dark' : ''}`} contentEditable suppressContentEditableWarning role="textbox" aria-multiline="true" aria-label="Message" spellCheck data-pane="editor" />
+      <div ref={page} className={`cw-page selectable${canDarken && dark ? ' dark' : ''}`} contentEditable suppressContentEditableWarning role="textbox" aria-multiline="true" aria-label="Message" spellCheck data-pane="editor" />
       {dropping && <div className="cw-drop"><Icon name="attach" size={28} /><b>Drop to attach</b><span>Pictures dropped on the text go into the message</span></div>}
     </main>
     <footer className="cw-status"><span role="status">{sending ? 'Sending…' : status}</span><span>{account?.email}</span></footer>

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Button, Dialog } from '../lib/ui.tsx';
+import { Button } from '../lib/ui.tsx';
+import { Dialog } from './Frame.tsx';
 
 interface Question<T extends string> { title: string; text: string; buttons: { id: T; label: string; primary?: boolean; danger?: boolean }[] }
 type Open = Question<string> & { answer: (id: string | null) => void };

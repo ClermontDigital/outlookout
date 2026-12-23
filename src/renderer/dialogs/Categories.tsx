@@ -2,7 +2,8 @@ import { useState } from 'react';
 import type { Category } from '../../shared/types.ts';
 import { call } from '../lib/api.ts';
 import { attempt, get, set } from '../lib/store.ts';
-import { Button, Dialog } from '../lib/ui.tsx';
+import { Button } from '../lib/ui.tsx';
+import { Dialog } from './Frame.tsx';
 
 export const SWATCHES = ['#E74856', '#FF8C00', '#E8C500', '#5FBE7D', '#00B7C3', '#3A96DD', '#8764B8', '#E3008C', '#A4262C', '#8F6B00', '#0B6A0B', '#004E8C', '#5C2E91', '#69797E'];
 

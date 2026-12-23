@@ -3,7 +3,9 @@ import type { JobProgress } from '../../shared/types.ts';
 import { call, on } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { attempt, useStore } from '../lib/store.ts';
-import { Button, Dialog, Field } from '../lib/ui.tsx';
+import { Button, Field } from '../lib/ui.tsx';
+import { accountLabel } from './Accounts.tsx';
+import { Dialog } from './Frame.tsx';
 import { count } from '../mail/format.ts';
 
 /** Follow one background job. Events can arrive before start() has returned its id, so recent ones are kept. */
@@ -65,7 +67,7 @@ export function Export({ folderId, onClose }: { folderId?: number; onClose: () =
     {over(job) ? <><Result job={job} noun="messages" done="Export finished" /><p className="muted path">{place.current}</p></> : <Progress job={job} noun="messages" />}
   </Dialog>;
   return <Dialog title="Export mail" width={500} onClose={onClose} footer={<><Button onClick={onClose}>Cancel</Button><Button primary disabled={!from} onClick={() => void start()}>Choose where to save…</Button></>}>
-    <Field label="Folder"><select value={from} onChange={e => setFrom(Number(e.target.value))}>{accounts.map(a => <optgroup key={a.id} label={a.kind === 'local' ? 'On this computer' : a.email}>{folders.filter(f => f.accountId === a.id).map(f => <option key={f.id} value={f.id}>{f.name} ({count(f.total)})</option>)}</optgroup>)}</select></Field>
+    <Field label="Folder"><select value={from} onChange={e => setFrom(Number(e.target.value))}>{accounts.map(a => <optgroup key={a.id} label={accountLabel(a)}>{folders.filter(f => f.accountId === a.id).map(f => <option key={f.id} value={f.id}>{f.name} ({count(f.total)})</option>)}</optgroup>)}</select></Field>
     <div role="radiogroup" aria-label="Format" className="choices">
       <label className="choice"><input type="radio" name="format" checked={format === 'mbox'} onChange={() => setFormat('mbox')} /><Icon name="mail_multiple" size={24} /><span><b>One mailbox file</b><small>.mbox, which most mail programs can open</small></span></label>
       <label className="choice"><input type="radio" name="format" checked={format === 'eml'} onChange={() => setFormat('eml')} /><Icon name="mail" size={24} /><span><b>A file for each message</b><small>.eml, saved in a folder you choose</small></span></label>

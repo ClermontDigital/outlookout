@@ -7,7 +7,7 @@ import { display, isValid, parseList, plain, same, token, type Token } from './a
 
 export type FieldName = 'to' | 'cc' | 'bcc';
 export const FIELD_LABELS: Record<FieldName, string> = { to: 'To', cc: 'Cc', bcc: 'Bcc' };
-export interface FieldHandle { focus: () => void; /** Turn half-typed text into a recipient; resolves once names have been looked up. */ commit: () => Promise<unknown> }
+export interface FieldHandle { focus: () => void; /** Turn half-typed text into a recipient; resolves once names have been looked up. */ commit: () => Promise<unknown>; pending: () => boolean }
 interface Props {
   name: FieldName; tokens: Token[]; onChange: (t: Token[]) => void;
   /** Move a recipient here from any field; before is the key it should land in front of. */
@@ -37,7 +37,7 @@ export const RecipientField = forwardRef<FieldHandle, Props>(function RecipientF
   const accept = (a: Address) => { add([a]); setText(''); setFound([]); input.current?.focus(); };
   const remove = (t: Token) => { change(latest.current.filter(x => x.key !== t.key)); input.current?.focus(); };
   const edit = (t: Token) => { commit(); change(latest.current.filter(x => x.key !== t.key)); setText(display(t)); input.current?.focus(); };
-  useImperativeHandle(ref, () => ({ focus: () => input.current?.focus(), commit: () => commit() }));
+  useImperativeHandle(ref, () => ({ focus: () => input.current?.focus(), commit: () => commit(), pending: () => !!input.current?.value.trim() }));
 
   useEffect(() => {
     const q = text.trim();
@@ -47,7 +47,7 @@ export const RecipientField = forwardRef<FieldHandle, Props>(function RecipientF
     return () => { live = false; clearTimeout(timer); };
   }, [text]);
 
-  const chips = () => [...box.current!.querySelectorAll<HTMLElement>('.token')];
+  const chips = () => [...box.current!.querySelectorAll<HTMLElement>('.cw-token')];
   const inputKey = (e: KeyboardEvent<HTMLInputElement>) => {
     const el = e.currentTarget, atStart = el.selectionStart === 0 && el.selectionEnd === 0;
     if (e.nativeEvent.isComposing) return;
@@ -78,17 +78,17 @@ export const RecipientField = forwardRef<FieldHandle, Props>(function RecipientF
   const open = found.length > 0;
   return <div className="cw-row">
     <button type="button" className="cw-label" onClick={onPick} title={`Choose people for ${label} from the address book`}>{label}…</button>
-    <div ref={box} className={`tokens${over ? ' over' : ''}`} onPointerDown={e => { if (e.target === e.currentTarget) { e.preventDefault(); input.current?.focus(); } }}
+    <div ref={box} className={`cw-tokens${over ? ' over' : ''}`} onPointerDown={e => { if (e.target === e.currentTarget) { e.preventDefault(); input.current?.focus(); } }}
       onDragOver={e => { if (dragged !== null) { e.preventDefault(); e.stopPropagation(); setOver(true); } }} onDragLeave={() => setOver(false)}
       onDrop={e => {
         if (dragged === null) return;
         e.preventDefault(); e.stopPropagation(); setOver(false);
-        const chip = (e.target as Element).closest<HTMLElement>('.token');
+        const chip = (e.target as Element).closest<HTMLElement>('.cw-token');
         onMove(dragged, name, chip ? Number(chip.dataset.key) : undefined); dragged = null;
       }}>
       {tokens.map((t, i) => {
         const ok = isValid(t.address);
-        return <span key={t.key} data-key={t.key} className={`token${ok ? '' : ' bad'}`} tabIndex={-1} role="button" draggable
+        return <span key={t.key} data-key={t.key} className={`cw-token${ok ? '' : ' bad'}`} tabIndex={-1} role="button" draggable
           aria-label={`${display(t)}${ok ? '' : ', not a complete email address'}. Press Enter to edit, Delete to remove.`}
           title={ok ? display(t) : `“${t.address}” isn’t a complete email address. Double-click to fix it.`}
           onDragStart={e => { dragged = t.key; e.dataTransfer.setData('text/plain', display(t)); e.dataTransfer.effectAllowed = 'move'; }} onDragEnd={() => { dragged = null; }}
@@ -100,7 +100,7 @@ export const RecipientField = forwardRef<FieldHandle, Props>(function RecipientF
       <input ref={input} className="bare" value={text} aria-label={label} role="combobox" aria-expanded={open} aria-controls={`${id}list`} aria-autocomplete="list" aria-activedescendant={open ? `${id}${active}` : undefined} autoComplete="off" spellCheck={false}
         onChange={e => setText(e.target.value)} onKeyDown={inputKey} onBlur={() => void commit()}
         onPaste={e => { const s = e.clipboardData.getData('text/plain'); if (/[,;\n\t<]|@.*\s.*@/.test(s.trim())) { e.preventDefault(); commit(text + s); } }} />
-      {open && <ul id={`${id}list`} className="suggest" role="listbox" aria-label="Suggestions">
+      {open && <ul id={`${id}list`} className="cw-suggest" role="listbox" aria-label="Suggestions">
         {found.map((a, i) => <li key={a.address} id={`${id}${i}`} role="option" aria-selected={i === active} onPointerEnter={() => setActive(i)} onPointerDown={e => { e.preventDefault(); accept(a); }}>
           <Avatar name={a.name} address={a.address} size={28} /><span><b>{a.name || a.address}</b>{a.name && <small>{a.address}</small>}</span></li>)}
       </ul>}

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Button, Dialog, Field } from '../lib/ui.tsx';
+import { Button, Field } from '../lib/ui.tsx';
+import { Dialog } from '../dialogs/Frame.tsx';
 import { tidyUrl } from './richtext.ts';
 
 /** A small panel under a ribbon button. Escape or a click elsewhere closes it. */
@@ -17,7 +18,7 @@ function Popover({ at, label, onClose, children }: { at: DOMRect; label: string;
     addEventListener('pointerdown', away, true); addEventListener('resize', onClose);
     return () => { removeEventListener('pointerdown', away, true); removeEventListener('resize', onClose); };
   }, []);
-  return createPortal(<div ref={ref} className="popover" role="dialog" aria-label={label} style={pos} onKeyDown={e => { e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); onClose(); } }}>{children}</div>, document.body);
+  return createPortal(<div ref={ref} className="cw-pop" role="dialog" aria-label={label} style={pos} onKeyDown={e => { e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); onClose(); } }}>{children}</div>, document.body);
 }
 
 const ROWS = 8, COLS = 10;
@@ -26,8 +27,8 @@ export function TablePicker({ at, onPick, onClose }: { at: DOMRect; onPick: (row
   const grid = useRef<HTMLDivElement>(null);
   const go = (r: number, c: number) => { r = Math.max(1, Math.min(ROWS, r)); c = Math.max(1, Math.min(COLS, c)); setSize({ r, c }); (grid.current!.children[(r - 1) * COLS + c - 1] as HTMLElement).focus(); };
   return <Popover at={at} label="Insert table" onClose={onClose}>
-    <p className="popover-title" aria-live="polite">{size.c} × {size.r} table</p>
-    <div ref={grid} className="table-grid" role="grid" onKeyDown={e => {
+    <p className="cw-pop-title" aria-live="polite">{size.c} × {size.r} table</p>
+    <div ref={grid} className="cw-table-grid" role="grid" onKeyDown={e => {
       const d = { ArrowRight: [0, 1], ArrowLeft: [0, -1], ArrowDown: [1, 0], ArrowUp: [-1, 0] }[e.key];
       if (d) { e.preventDefault(); go(size.r + d[0]!, size.c + d[1]!); }
     }}>{Array.from({ length: ROWS * COLS }, (_, i) => {
@@ -51,8 +52,8 @@ export function EmojiPicker({ at, onPick, onClose }: { at: DOMRect; onPick: (cha
   };
   return <Popover at={at} label="Insert emoji" onClose={onClose}><div onKeyDown={move}>
     <input type="search" placeholder="Search emoji" aria-label="Search emoji" value={q} onChange={e => setQ(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && shown[0]) { e.preventDefault(); onPick(shown[0].char); } }} />
-    <div ref={grid} className="emoji-grid">{shown.map(e => <button key={e.char} type="button" tabIndex={-1} title={e.name} aria-label={e.name} onClick={() => onPick(e.char)}>{e.char}</button>)}</div>
-    {!shown.length && <p className="popover-title">No emoji match “{q}”.</p>}
+    <div ref={grid} className="cw-emoji-grid">{shown.map(e => <button key={e.char} type="button" tabIndex={-1} title={e.name} aria-label={e.name} onClick={() => onPick(e.char)}>{e.char}</button>)}</div>
+    {!shown.length && <p className="cw-pop-title">No emoji match “{q}”.</p>}
   </div></Popover>;
 }
 

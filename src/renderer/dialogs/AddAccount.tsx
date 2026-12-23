@@ -5,7 +5,9 @@ import { isValid } from '../compose/addresses.ts';
 import { call } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { openDialog, toast, useStore } from '../lib/store.ts';
-import { Button, Dialog, Field } from '../lib/ui.tsx';
+import { Button, Field } from '../lib/ui.tsx';
+import { onlyHere } from './Accounts.tsx';
+import { Dialog } from './Frame.tsx';
 
 const NAMES = { microsoft: 'Microsoft', google: 'Google' };
 // Sign-in buttons carry each company's own mark, in its own colours, as their guidelines ask.
@@ -41,7 +43,7 @@ function Server({ title, value, onChange }: { title: string; value: ServerConfig
 
 export function AddAccount({ onClose }: { onClose: () => void }) {
   const accounts = useStore(s => s.accounts);
-  const [first] = useState(() => accounts.every(a => a.kind === 'local'));
+  const [first] = useState(() => accounts.every(onlyHere));
   const [email, setEmail] = useState(''), [name, setName] = useState(''), [password, setPassword] = useState('');
   const [found, setFound] = useState<Detected | null>(null), [config, setConfig] = useState<AccountConfig>({});
   const [step, setStep] = useState<'email' | 'signin' | 'done'>('email'), [busy, setBusy] = useState(false), [manual, setManual] = useState(false);

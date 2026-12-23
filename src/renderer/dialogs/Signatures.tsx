@@ -8,6 +8,7 @@ import { call } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { attempt, get, saveSettings, toast, useStore } from '../lib/store.ts';
 import { Button, Field } from '../lib/ui.tsx';
+import '../styles/compose.css';
 
 const asDataUrl = (f: Blob) => new Promise<string>((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result as string); r.onerror = () => no(r.error); r.readAsDataURL(f); });
 
@@ -36,7 +37,7 @@ function SignatureText({ html, onChange }: { html: string; onChange: (html: stri
     {tool('Smaller text', 'font_decrease', () => rt.current.setSize(Math.max(8, f.size - 1)))}{tool('Bigger text', 'font_increase', () => rt.current.setSize(f.size + 1))}
     {tool('Link', 'link', () => setLink({ text: rt.current.linkText(), href: rt.current.link()?.getAttribute('href') ?? '' }), f.link)}
     {tool('Picture', 'image', () => void attempt(call('host.pickFiles', 'image')).then(l => addPictures((l ?? []).map(x => new Blob([x.data! as BlobPart], { type: x.mime })))))}
-  </div><div ref={box} className="editor small selectable" contentEditable suppressContentEditableWarning role="textbox" aria-multiline="true" aria-label="Signature" spellCheck />
+  </div><div ref={box} className="cw-page small selectable" contentEditable suppressContentEditableWarning role="textbox" aria-multiline="true" aria-label="Signature" spellCheck />
     {link && <LinkDialog {...link} onClose={() => later(() => rt.current.restore())} onSave={(t, h) => later(() => rt.current.setLink(t, h))} onRemove={link.href ? () => later(() => rt.current.unlink()) : undefined} />}</div>;
 }
 

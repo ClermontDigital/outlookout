@@ -3,7 +3,8 @@ import type { Address, Contact } from '../../shared/types.ts';
 import { display, parseList, same } from '../compose/addresses.ts';
 import { FIELD_LABELS, type FieldName } from '../compose/RecipientField.tsx';
 import { call, mod } from '../lib/api.ts';
-import { Avatar, Button, Dialog } from '../lib/ui.tsx';
+import { Avatar, Button } from '../lib/ui.tsx';
+import { Dialog } from './Frame.tsx';
 
 type Lists = Record<FieldName, Address[]>;
 type Row = Address & { company: string };

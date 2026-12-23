@@ -63,11 +63,14 @@ function MenuList({ x, y, items, minWidth, close }: NonNullable<MenuState> & { c
   </div>;
 }
 
+/** Where the focus starts in a dialog: the first box to fill in, or the main button; never the close cross. */
+const FIRST = ['.dialog-body [data-first]', '.dialog-body :is(input:not([type=checkbox], [type=radio], [type=color]), textarea):not(:disabled)', '.dialog-foot .primary:not(:disabled)', '.dialog-foot button:not(:disabled)'];
+
 /** Modal dialog. Escape closes it, focus stays inside, and focus returns where it was. */
 export function Dialog({ title, onClose, children, footer, width = 520, className = '' }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; width?: number; className?: string }) {
   const ref = useRef<HTMLDialogElement>(null);
   const id = useId();
-  useEffect(() => { const d = ref.current!, was = document.activeElement as HTMLElement | null; if (!d.open) d.showModal(); return () => { d.close(); was?.focus?.(); }; }, []);
+  useEffect(() => { const d = ref.current!, was = document.activeElement as HTMLElement | null; if (!d.open) { d.showModal(); for (const s of FIRST) { const el = d.querySelector<HTMLElement>(s); if (el) { el.focus(); break; } } } return () => { d.close(); was?.focus?.(); }; }, []);
   return <dialog ref={ref} className={'dialog ' + className} style={{ width }} aria-labelledby={id} onCancel={e => { e.preventDefault(); onClose(); }} onKeyDown={e => e.stopPropagation()}>
     <header className="dialog-head"><h2 id={id}>{title}</h2><button className="icon-btn" aria-label="Close" onClick={onClose}><Icon name="dismiss" size={16} /></button></header>
     <div className="dialog-body">{children}</div>

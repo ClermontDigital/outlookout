@@ -1,5 +1,5 @@
-import { lazy, Suspense, useEffect, type ComponentType } from 'react';
-import { call } from '../lib/api.ts';
+import { lazy, Suspense, useEffect, useRef, type ComponentType } from 'react';
+import { on } from '../lib/api.ts';
 import { closeDialog, get, openDialog, useStore } from '../lib/store.ts';
 import { AskHost } from './ask.tsx';
 import { useOutboxToasts } from './outbox.ts';
@@ -25,15 +25,19 @@ function MainOnly() {
   const ready = useStore(s => s.ready);
   useOutboxToasts();
   // Nothing to show until there's an account, so start there.
-  useEffect(() => { if (ready && !get().dialog && get().accounts.every(a => a.kind === 'local')) void call('host.info').then(i => { if (!i.demo) openDialog('add-account'); }); }, [ready]);
+  useEffect(() => { if (ready && !get().dialog && get().accounts.every(a => a.kind === 'local' && !a.email)) openDialog('add-account'); }, [ready]);
   return null;
 }
 
 /** Shows whichever dialog openDialog() asked for. Render once per window. */
 export function DialogHost() {
+  // Menus in the main process open a dialog with "dialog:health", or "dialog:options {"page":"mail"}".
+  useEffect(() => on('command', ({ command: c }) => { const m = /^dialog:([a-z-]+)(?: (\{.*\}))?$/.exec(c); if (m && DIALOGS[m[1]!]) openDialog(m[1]!, m[2] ? JSON.parse(m[2]) : undefined); }), []);
   const dialog = useStore(s => s.dialog), Open = dialog && DIALOGS[dialog.name];
+  // Asking for a dialog again starts it afresh, even when it's already open on another page.
+  const turn = useRef({ dialog, n: 0 }); if (turn.current.dialog !== dialog) turn.current = { dialog, n: turn.current.n + 1 };
   return <>
-    {Open && <Suspense fallback={null}><Open key={dialog.name} {...dialog.props} onClose={closeDialog} /></Suspense>}
+    {Open && <Suspense fallback={null}><Open key={turn.current.n} {...dialog.props} onClose={closeDialog} /></Suspense>}
     <AskHost />
     {isMain && <MainOnly />}
   </>;

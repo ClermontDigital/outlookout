@@ -1,0 +1,269 @@
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { ElectronApplication, Page } from 'playwright-core';
+import type { Draft, Folder, MessageRow } from '../../src/shared/types.ts';
+import { launch } from './app.ts';
+
+let app: ElectronApplication, main: Page;
+const problems: string[] = [];
+const MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
+const call = <T,>(p: Page, method: string, ...args: unknown[]) => p.evaluate(([m, a]) => window.lookout.call(m as string, a as unknown[]), [method, args] as const) as Promise<T>;
+const until = async (what: string, fn: () => Promise<unknown>, ms = 8000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 60))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
+const gone = (p: Page) => until('the window to close', async () => p.isClosed());
+const watch = (p: Page) => { p.on('pageerror', e => problems.push(e.message)); return p; };
+/** Close the way the person does, with the window's own button. */
+const closeWindow = async (w: Page) => { const title = await w.title(); await app.evaluate(({ BrowserWindow }, t) => BrowserWindow.getAllWindows().find(b => b.getTitle() === t)!.close(), title); };
+const text = (w: Page) => w.locator('.cw-page');
+
+async function open(input: object): Promise<{ w: Page; id: number }> {
+  const [w] = await Promise.all([app.waitForEvent('window'), call(main, 'host.compose', input)]);
+  watch(w); await text(w).waitFor();
+  return { w, id: Number(new URL(w.url()).searchParams.get('id')) };
+}
+async function reopen(id: number): Promise<Page> {
+  const [w] = await Promise.all([app.waitForEvent('window'), call(main, 'host.openCompose', id)]);
+  watch(w); await text(w).waitFor();
+  return w;
+}
+async function folder(role: string) { return (await call<Folder[]>(main, 'folders.list')).filter(f => f.role === role); }
+const inFolder = (id: number) => call<MessageRow[]>(main, 'messages.page', { folder: id, filter: 'all', sort: 'date', desc: true }, 0, 100);
+async function firstMail() { for (const f of await folder('inbox')) { const [m] = await inFolder(f.id); if (m) return m; } throw new Error('no sample mail'); }
+const exists = async (id: number) => (await call(main, 'messages.get', id)) !== null;
+const paste = (w: Page, data: Record<string, string>, files: { name: string; type: string; b64: string }[] = []) => text(w).evaluate((el, [data, files]) => {
+  const d = new DataTransfer();
+  for (const [k, v] of Object.entries(data)) d.setData(k, v);
+  for (const f of files) d.items.add(new File([Uint8Array.from(atob(f.b64), c => c.charCodeAt(0))], f.name, { type: f.type }));
+  el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }));
+}, [data, files] as const);
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAFUlEQVR42mNk+M9Qz0AEYBxVSF+FABJADveWkH6oAAAAAElFTkSuQmCC';
+
+before(async () => { ({ app, page: main } = await launch()); watch(main); await main.locator('.ribbon').waitFor(); });
+after(async () => { await app?.close(); });
+
+test('closing right after typing keeps the last keystrokes', async () => {
+  const { w, id } = await open({ mode: 'reply', sourceId: (await firstMail()).id });
+  await text(w).pressSequentially('The very last word is marmalade');
+  await closeWindow(w); await gone(w);
+  const d = await call<Draft>(main, 'compose.load', id);
+  assert.match(d.html, /last word is marmalade/);
+  assert.match(d.html, /id="lookout-quote"/, 'the quoted message is kept');
+  await call(main, 'compose.discard', id);
+});
+
+test('a reply nobody touched leaves nothing in Drafts', async () => {
+  const { w, id } = await open({ mode: 'reply', sourceId: (await firstMail()).id });
+  await closeWindow(w); await gone(w);
+  await until('the draft to go', async () => !await exists(id));
+});
+
+test('typing is saved by itself, and Enter gives a new line without a gap', async () => {
+  const { w, id } = await open({ mode: 'new' });
+  await w.getByRole('textbox', { name: 'Subject' }).fill('Autosave');
+  await text(w).click();
+  await text(w).pressSequentially('one'); await w.keyboard.press('Enter'); await text(w).pressSequentially('two');
+  await w.getByText(/^Draft saved/).waitFor();
+  const d = await call<Draft>(main, 'compose.load', id);
+  assert.equal(d.subject, 'Autosave');
+  assert.match(d.html, /<div>one<\/div><div>two<\/div>/);
+  assert.equal(await w.title(), 'Autosave - Message (HTML)');
+  await call(main, 'compose.discard', id); await w.close({ runBeforeUnload: false });
+});
+
+test('if saving fails the window stays open and says so', async () => {
+  const { w, id } = await open({ mode: 'new' });
+  await text(w).click(); await text(w).pressSequentially('Do not lose me');
+  await call(main, 'compose.discard', id);
+  await closeWindow(w);
+  await w.getByRole('heading', { name: /changes aren’t saved/ }).waitFor();
+  await w.getByRole('button', { name: 'Keep open' }).click();
+  assert.equal(await text(w).innerText(), 'Do not lose me');
+  await closeWindow(w);
+  await w.getByRole('button', { name: 'Close anyway' }).click(); await gone(w);
+});
+
+test('recipients: pasted lists, bad addresses, editing and moving', async () => {
+  const { w, id } = await open({ mode: 'new' });
+  const to = w.getByRole('combobox', { name: 'To', exact: true });
+  await to.evaluate((el, s) => { const d = new DataTransfer(); d.setData('text/plain', s); el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })); },
+    'Ana Reyes <ana@example.com>; "Doe, Jane" <jane@example.com>\nbob@example.com, Smith, Al <al@example.com>; broken@nowhere; ana@example.com');
+  const tokens = w.locator('.cw-row', { hasText: 'To…' }).locator('.cw-token');
+  assert.deepEqual(await tokens.locator('> span').allInnerTexts(), ['Ana Reyes', 'Doe, Jane', 'bob@example.com', 'Smith, Al', 'broken@nowhere']);
+  assert.equal(await w.locator('.cw-token.bad').count(), 1);
+  await w.getByRole('textbox', { name: 'Subject' }).fill('Hi');
+  await w.getByRole('button', { name: 'Send', exact: true }).click();
+  await w.getByRole('alert').getByText(/“broken@nowhere” isn’t a complete email address/).waitFor();
+  assert.ok(await exists(id), 'nothing was sent');
+  // Backspace selects the last one, then removes it.
+  await to.click(); await w.keyboard.press('Backspace'); await w.keyboard.press('Backspace');
+  assert.equal(await tokens.count(), 4);
+  await tokens.nth(2).click({ button: 'right' }); await w.getByRole('menuitem', { name: 'Move to Cc' }).click();
+  assert.deepEqual(await w.locator('.cw-row', { hasText: 'Cc…' }).locator('.cw-token > span').allInnerTexts(), ['bob@example.com']);
+  await w.keyboard.press(`${MOD}+s`);
+  await until('the save', async () => (await call<Draft>(main, 'compose.load', id)).cc.length === 1);
+  await call(main, 'compose.discard', id); await w.close({ runBeforeUnload: false });
+});
+
+test('names are suggested and can be chosen from the keyboard', async () => {
+  const { w, id } = await open({ mode: 'new' });
+  const person = (await call<{ name: string; emails: string[] }[]>(main, 'contacts.list')).find(c => c.name && c.emails[0])!;
+  await w.getByRole('combobox', { name: 'To', exact: true }).pressSequentially(person.name.slice(0, 4));
+  await w.getByRole('option').first().waitFor();
+  const want = await w.getByRole('option').first().locator('b').innerText();
+  await w.keyboard.press('Enter');
+  assert.equal(await w.locator('.cw-token > span').innerText(), want);
+  await call(main, 'compose.discard', id); await w.close({ runBeforeUnload: false });
+});
+
+const HOSTILE = `<style>@import url(https://evil.example/a.css); .x{background:url(https://evil.example/b.png);position:fixed;color:#ff0000}</style><meta http-equiv="refresh" content="0;url=https://evil.example"><base href="https://evil.example/">
+<script>window.__owned=1</script><img src=x onerror="window.__owned=2"><svg onload="window.__owned=3"><script>window.__owned=4</script></svg><iframe srcdoc="<script>parent.__owned=5</script>"></iframe>
+<object data="https://evil.example/x"></object><embed src="https://evil.example/x"><form action="https://evil.example"><input name=q autofocus onfocus="window.__owned=6"><button>Go</button></form>
+<a href="javascript:window.__owned=7" id="bad">click</a><a href="https://fine.example/ok">fine</a><div class="x" style="position:fixed;inset:0;z-index:99999;background-image:url('https://evil.example/c.png');color:rgb(0,0,255)">over</div>
+<math><mtext><table><mglyph><style><!--</style><img title="--&gt;&lt;img src=1 onerror=window.__owned=8&gt;"></table></mtext></math><img src="https://evil.example/track.gif" alt="logo"><details open ontoggle="window.__owned=9">d</details><p id="root" class="btn">clobber</p>`;
+/** Nothing in the page being written may be able to run, load, navigate or cover the window. */
+async function assertHarmless(w: Page, where: string) {
+  await w.waitForTimeout(150);
+  const r = await text(w).evaluate(el => ({
+    owned: (window as unknown as { __owned?: number }).__owned ?? null,
+    tags: [...new Set([...el.querySelectorAll('*')].map(e => e.localName))].filter(t => /^(script|style|link|meta|base|iframe|object|embed|form|input|button|svg|math|details|video|audio)$/.test(t)),
+    handlers: [...el.querySelectorAll('*')].flatMap(e => [...e.attributes]).filter(a => /^on|^srcset$|^background$|^class$/.test(a.name) || (a.name === 'id' && !a.value.startsWith('lookout-'))).map(a => `${a.name}=${a.value}`),
+    links: [...el.querySelectorAll('[href], [src]')].map(e => e.getAttribute('href') ?? e.getAttribute('src')!).filter(u => !/^(https?:|mailto:)/.test(u) ? !/^(blob:|data:image\/)/.test(u) : false),
+    loads: [...el.querySelectorAll('img')].map(i => i.src).filter(s => /^https?:/.test(s)), css: [...el.querySelectorAll('[style]')].map(e => e.getAttribute('style')!).filter(s => /url\(|position|z-index|image-set/i.test(s)),
+  }));
+  assert.deepEqual(r, { owned: null, tags: [], handlers: [], links: [], loads: [], css: [] }, where);
+}
+
+test('hostile html cannot run or load anything: opened draft, paste, drop, quoted mail', async () => {
+  const requests: string[] = [];
+  const { w, id } = await open({ mode: 'new' });
+  await call(main, 'compose.save', { id, accountId: (await call<Draft>(main, 'compose.load', id)).accountId, mode: 'new', sourceId: null, to: [{ name: '', address: 'someone@example.com' }], cc: [], bcc: [], subject: 'Hostile', html: HOSTILE, importance: 1, readReceipt: false });
+  await w.close({ runBeforeUnload: false }).catch(() => {});
+  await until('the window to go', async () => w.isClosed());
+  const d = await reopen(id);
+  d.on('request', r => requests.push(r.url()));
+  await assertHarmless(d, 'opened draft');
+  assert.ok(await text(d).getByRole('link', { name: 'fine' }).count(), 'ordinary links survive');
+  await text(d).click();
+  await paste(d, { 'text/html': HOSTILE, 'text/plain': 'x' }); await assertHarmless(d, 'paste');
+  await text(d).evaluate((el, html) => { const t = new DataTransfer(); t.setData('text/html', html); const r = el.getBoundingClientRect(); el.dispatchEvent(new DragEvent('drop', { dataTransfer: t, bubbles: true, cancelable: true, clientX: r.x + 30, clientY: r.y + 20 })); }, HOSTILE);
+  await assertHarmless(d, 'drop');
+  // Pictures on the web stay in the message for the recipient even though they're never fetched here.
+  await d.keyboard.press(`${MOD}+s`); await d.getByText(/^Draft saved/).waitFor();
+  assert.match((await call<Draft>(main, 'compose.load', id)).html, /src="https:\/\/evil\.example\/track\.gif"/);
+  assert.deepEqual(requests.filter(u => u.includes('evil')), []);
+  await d.close({ runBeforeUnload: false }).catch(() => {});
+
+  // The same message, received and answered.
+  const r = await open({ mode: 'forward', sourceId: id }).catch(() => null);
+  if (r) { r.w.on('request', x => requests.push(x.url())); await assertHarmless(r.w, 'quoted mail'); await call(main, 'compose.discard', r.id); await r.w.close({ runBeforeUnload: false }); }
+  assert.ok(r, 'a forward opened');
+  assert.deepEqual(requests.filter(u => u.includes('evil')), []);
+  await call(main, 'compose.discard', id);
+});
+
+test('Word lists and Excel colours survive a paste', async () => {
+  const { w, id } = await open({ mode: 'new' });
+  await text(w).click();
+  await paste(w, { 'text/html': `<html><head><style>p.MsoListParagraph{margin-left:36pt} .xl65{background:#FFFF00;border:.5pt solid windowtext}</style></head><body>
+    <p class=MsoListParagraph style='text-indent:-18pt;mso-list:l0 level1 lfo1'><span style='mso-list:Ignore'>·<span>&nbsp;&nbsp;</span></span>First</p><p class=MsoListParagraph style='mso-list:l0 level2 lfo1'><span style='mso-list:Ignore'>o&nbsp;</span>Inside</p><p class=MsoListParagraph style='mso-list:l0 level1 lfo1'><span style='mso-list:Ignore'>·</span>Second</p>
+    <table><tr><td class=xl65>42</td></tr></table></body></html>` });
+  const shape = await text(w).evaluate(el => ({ top: [...el.querySelector('ul')!.children].map(li => li.firstChild!.textContent!.trim()), nested: el.querySelector('ul ul li')?.textContent, cell: getComputedStyle(el.querySelector('td')!).backgroundColor }));
+  assert.deepEqual(shape, { top: ['First', 'Second'], nested: 'Inside', cell: 'rgb(255, 255, 0)' });
+  await call(main, 'compose.discard', id); await w.close({ runBeforeUnload: false });
+});
+
+test('a pasted picture is stored as an attachment, shown again on reopening, and dropped if deleted', async () => {
+  const { w, id } = await open({ mode: 'new' });
+  await w.getByRole('textbox', { name: 'Subject' }).fill('Picture');
+  await text(w).click(); await paste(w, {}, [{ name: 'image.png', type: 'image/png', b64: PNG }]);
+  await text(w).locator('img[data-cid]').waitFor();
+  await until('the attachment', async () => (await call<Draft>(main, 'compose.load', id)).attachments.length === 1);
+  await w.keyboard.press(`${MOD}+s`);
+  await until('the save', async () => /src="cid:/.test((await call<Draft>(main, 'compose.load', id)).html));
+  assert.doesNotMatch((await call<Draft>(main, 'compose.load', id)).html, /blob:|data-cid/);
+  assert.equal(await w.locator('.cw-files li').count(), 0, 'pictures in the text are not listed as attachments');
+  await closeWindow(w); await gone(w);
+  const again = await reopen(id);
+  await until('the picture', async () => text(again).locator('img').evaluate(i => (i as HTMLImageElement).naturalWidth === 10).catch(() => false));
+  await call(main, 'compose.discard', id); await again.close({ runBeforeUnload: false });
+});
+
+test('files dropped on the window are attached; a promised attachment is asked about', async () => {
+  const { w, id } = await open({ mode: 'new', to: [{ name: 'Ana', address: 'ana@example.com' }] });
+  await w.getByRole('textbox', { name: 'Subject' }).fill('Plans');
+  await text(w).click(); await text(w).pressSequentially('The plan is attached.');
+  await w.keyboard.press(`${MOD}+Enter`);
+  await w.getByRole('heading', { name: 'Did you forget an attachment?' }).waitFor();
+  await w.getByRole('button', { name: 'Don’t send' }).click();
+  await w.locator('.cw-head').evaluate(el => { const d = new DataTransfer(); d.items.add(new File(['hello'], 'plan.txt', { type: 'text/plain' })); el.dispatchEvent(new DragEvent('drop', { dataTransfer: d, bubbles: true, cancelable: true })); });
+  await w.locator('.cw-files').getByText('plan.txt').waitFor();
+  assert.deepEqual((await call<Draft>(main, 'compose.load', id)).attachments.map(a => [a.name, a.size]), [['plan.txt', 5]]);
+  await w.getByRole('button', { name: 'Remove plan.txt' }).click();
+  await until('it to go', async () => !(await call<Draft>(main, 'compose.load', id)).attachments.length);
+  await call(main, 'compose.discard', id); await w.close({ runBeforeUnload: false });
+});
+
+test('sending can be undone from the main window', async () => {
+  await call(main, 'settings.set', { undoSendSeconds: 30 });
+  const { w, id } = await open({ mode: 'new', to: [{ name: 'Ana', address: 'ana@example.com' }] });
+  await text(w).click(); await text(w).pressSequentially('Lunch?');
+  await w.keyboard.press(`${MOD}+Enter`);
+  await w.getByRole('heading', { name: 'Send without a subject?' }).waitFor();
+  await w.getByRole('button', { name: 'Send anyway' }).click(); await gone(w);
+  await main.getByText(/Message will be sent in \d+ s/).waitFor();
+  const [back] = await Promise.all([app.waitForEvent('window'), main.getByRole('button', { name: 'Undo' }).last().click()]);
+  watch(back); await text(back).waitFor();
+  assert.equal((await text(back).innerText()).trim(), 'Lunch?');
+  assert.deepEqual(await back.locator('.cw-token > span').allInnerTexts(), ['Ana']);
+  await call(main, 'compose.discard', Number(new URL(back.url()).searchParams.get('id')) || id); await back.close({ runBeforeUnload: false });
+});
+
+test('formatting, links and lists', async () => {
+  const { w, id } = await open({ mode: 'new' });
+  await text(w).click();
+  await text(w).pressSequentially('Look'); await w.keyboard.press(`${MOD}+a`); await w.keyboard.press(`${MOD}+b`);
+  await until('bold', async () => await w.getByRole('button', { name: 'Bold', exact: true }).first().getAttribute('aria-pressed') === 'true');
+  await w.getByRole('button', { name: 'Font size' }).or(w.locator('button[title="Font size"]')).first().click(); await w.getByRole('menuitemcheckbox', { name: '18', exact: true }).click();
+  await w.keyboard.press('End'); await w.keyboard.press('Enter'); await w.keyboard.press(`${MOD}+b`);
+  await text(w).pressSequentially('see www.example.com now'); await w.keyboard.press('Enter'); await text(w).pressSequentially('- milk'); await w.keyboard.press('Enter'); await text(w).pressSequentially('eggs');
+  const html = await text(w).innerHTML();
+  assert.match(html, /font-size: 18pt/); assert.match(html, /<a href="https:\/\/www\.example\.com\/"[^>]*>www\.example\.com<\/a>/); assert.match(html, /<ul>.*milk.*eggs.*<\/ul>/s);
+  assert.equal(await text(w).locator('a').innerText(), 'www.example.com', 'typing after a link is not part of it');
+  await w.keyboard.press(`${MOD}+k`);
+  await w.getByLabel('Text to display').fill('our site'); await w.getByLabel('Address').fill('javascript:alert(1)'); await w.keyboard.press('Enter');
+  await w.getByText('Enter a web address').waitFor();
+  await w.getByLabel('Address').fill('example.org'); await w.keyboard.press('Enter');
+  await text(w).getByRole('link', { name: 'our site' }).waitFor();
+  assert.equal(await text(w).getByRole('link', { name: 'our site' }).getAttribute('href'), 'https://example.org/');
+  await call(main, 'compose.discard', id); await w.close({ runBeforeUnload: false });
+});
+
+test('every dialog opens, takes the focus, and closes with Escape', async () => {
+  const inbox = (await folder('inbox'))[0]!, m = await firstMail();
+  const all: [string, object?][] = [['add-account'], ['options'], ['options', { page: 'appearance' }], ['options', { page: 'compose' }], ['rules'], ['rules', { fromMessage: m.id }], ['categories'], ['new-folder', { accountId: inbox.accountId, parentId: null }], ['rename-folder', { id: inbox.id }], ['move-to', { ids: [m.id] }], ['health'], ['shortcuts'], ['about'], ['import'], ['export', { folderId: inbox.id }], ['recipients', {}]];
+  for (const [name, props] of all) {
+    await app.evaluate(({ BrowserWindow }, c) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('event', { type: 'command', command: c }); }, `dialog:${name}${props ? ` ${JSON.stringify(props)}` : ''}`);
+    const d = main.locator('dialog[open]'); await d.waitFor();
+    assert.ok(await d.evaluate(e => e.contains(document.activeElement) && document.activeElement?.getAttribute('aria-label') !== 'Close'), `${name}: focus starts on something useful`);
+    await main.keyboard.press('Escape'); await until(`${name} to close`, async () => !await d.count());
+  }
+});
+
+test('a theme made from one colour is saved, worn and readable', async () => {
+  await app.evaluate(({ BrowserWindow }) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('event', { type: 'command', command: 'dialog:options {"page":"appearance"}' }); });
+  await main.getByRole('radio', { name: 'Clermont Digital' }).check();
+  await until('the theme', async () => await main.evaluate(() => document.documentElement.dataset.theme) === 'clermont-digital');
+  await until('the font', () => main.evaluate(async () => { await document.fonts.load('600 18px Poppins'); return document.fonts.check('600 18px Poppins') && [...document.fonts].some(f => f.family === 'Poppins' && f.status === 'loaded'); }));
+  await main.getByRole('button', { name: 'Make your own…' }).click();
+  await main.getByLabel('Name').fill('Beach'); await main.locator('.maker-row input[type=color]').fill('#f5c518');
+  assert.equal(await main.getByText('Some text will be hard to read').count(), 0);
+  await main.getByRole('button', { name: 'Edit every colour' }).click(); await main.getByLabel('Text', { exact: true }).fill('#eeeeee');
+  await main.getByText('Some text will be hard to read').waitFor();
+  await main.getByRole('button', { name: 'Fix these' }).click(); await until('the warning to go', async () => !await main.getByText('Some text will be hard to read').count());
+  await main.getByRole('button', { name: 'Save theme' }).click();
+  await until('the saved theme', async () => { const s = await call<{ theme: string; customThemes: { id: string }[] }>(main, 'settings.get'); return s.theme === 'custom-beach' && s.customThemes.length === 1; });
+  await main.getByRole('button', { name: 'Delete Beach' }).click(); await main.locator('dialog[open]').last().getByRole('button', { name: 'Delete', exact: true }).click();
+  await until('it to go', async () => (await call<{ customThemes: unknown[] }>(main, 'settings.get')).customThemes.length === 0);
+  await main.keyboard.press('Escape'); await call(main, 'settings.set', { theme: 'colorful' });
+});
+
+test('no script errors along the way', () => assert.deepEqual(problems, []));

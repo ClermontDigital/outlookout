@@ -4,11 +4,12 @@ import type { Result } from '../../shared/api.ts';
 import { call, isMac } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { attempt, openDialog } from '../lib/store.ts';
-import { Button, Dialog } from '../lib/ui.tsx';
+import { Button } from '../lib/ui.tsx';
+import { Dialog } from './Frame.tsx';
 
 const KEYS: [string, [string, string][]][] = [
   ['Anywhere', [['Ctrl+1 to 4', 'Mail, Calendar, People, Tasks'], ['Ctrl+Shift+M', 'New message'], ['Ctrl+E', 'Search'], ['F9', 'Send and receive'], ['F6', 'Move between the main areas'], ['Ctrl+,', 'Options']]],
-  ['Reading mail', [['Ctrl+N', 'New message'], ['Ctrl+R', 'Reply'], ['Ctrl+Shift+R', 'Reply to all'], ['Ctrl+F', 'Forward'], ['Delete', 'Delete'], ['Backspace', isMac ? 'Delete' : 'Archive'], ['Ctrl+Shift+V', 'Move to a folder'], ['Insert', 'Flag'], [isMac ? 'Ctrl+T' : 'Ctrl+Q', 'Mark as read'], ['Ctrl+U', 'Mark as unread'], ['Ctrl+Z', 'Undo'], ['Ctrl+P', 'Print']]],
+  ['Reading mail', [['Ctrl+N', 'New message'], ['Ctrl+R', 'Reply'], ['Ctrl+Shift+R', 'Reply to all'], ['Ctrl+F', 'Forward'], ['Delete', 'Delete'], ...(isMac ? [] : [['Backspace', 'Archive'], ['Insert', 'Flag']] as [string, string][]), ['Ctrl+Shift+V', 'Move to a folder'], [isMac ? 'Ctrl+T' : 'Ctrl+Q', 'Mark as read'], ['Ctrl+U', 'Mark as unread'], ['Ctrl+Z', 'Undo'], ['Ctrl+P', 'Print']]],
   ['Writing mail', [['Ctrl+Enter', 'Send'], ...(isMac ? [] : [['Alt+S', 'Send'] as [string, string]]), ['Ctrl+S', 'Save the draft'], ['Ctrl+K', 'Add a link'], ['Ctrl+B, I, U', 'Bold, italic, underline'], ['Ctrl+Shift+L', 'Bullets'], ['Ctrl+Shift+> or <', 'Bigger or smaller text'], ['Ctrl+L, E, R', 'Align left, centre, right'], ['Tab', 'Indent a list, or next table cell'], ['Shift+Tab', 'Leave the text']]],
 ];
 const mac = (k: string) => k.replace('Ctrl+', '⌘').replace('Shift+', '⇧').replace('Alt+', '⌥').replace('Enter', '↩');
