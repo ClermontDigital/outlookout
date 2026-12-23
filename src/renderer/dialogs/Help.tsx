@@ -32,7 +32,7 @@ export function AboutText() {
     <p>A fast email program for Windows and Mac that keeps your mail safe on your own computer.</p>
     <p>{APP_NAME} is free, open-source software under the MIT licence. It isn’t made by or connected with Microsoft.</p>
     <h4>Made with</h4>
-    <p className="muted">Electron, React, DOMPurify, ImapFlow, Nodemailer, MailParser and PST Extractor (MIT, MPL-2.0 or Apache-2.0). Icons: Fluent System Icons by Microsoft (MIT). Poppins typeface by the Poppins Project Authors (SIL Open Font License 1.1).</p>
+    <p className="muted">Electron, React, DOMPurify, ImapFlow, Nodemailer, MailParser and PST Extractor (MIT, MPL-2.0 or Apache-2.0). Icons: Fluent System Icons by Microsoft (MIT). Typefaces: Poppins by the Poppins Project Authors and Albert Sans by the Albert Sans Project Authors (SIL Open Font License 1.1).</p>
     <p className="muted">The full licence texts come with the program.</p>
   </div>;
 }

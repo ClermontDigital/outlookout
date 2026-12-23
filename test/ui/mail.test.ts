@@ -244,7 +244,7 @@ test('nothing is cut off or overlapping in the smallest window, in every style',
 test('text is easy to read in every theme', async () => {
   await row(1).click();
   try {
-    for (const { id: theme } of THEMES) {
+    for (const { id: theme, font } of THEMES) {
       await set({ theme }); await until(theme, () => page.evaluate(t => document.documentElement.dataset.theme === t && document.getAnimations().every(a => a.playState === 'finished'), theme));
       const faint = await page.evaluate(() => {
         const c = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!; type C = number[];
@@ -261,6 +261,7 @@ test('text is easy to read in every theme', async () => {
         return [...out];
       });
       assert.deepEqual(faint, [], theme);
+      if (font) assert.ok(await page.evaluate(async f => (await document.fonts.load(`600 18px "${f}"`)).length === 1, font), `${theme} brings its typeface`);
     }
   } finally { await set({ theme: 'colorful' }); }
 });

@@ -28,6 +28,7 @@ try {
   await shot('mail');
   await look('black'); await shot('mail-dark');
   await look('clermont-digital'); await shot('mail-clermont');
+  await look('solar-juice'); await shot('mail-solar-juice');
   await look('forest', 'classic'); await shot('mail-classic');
   await look('colorful'); await go('Calendar');
   await page.locator('.cal-view').evaluate(el => { el.scrollTop = 7.75 * 48; }); await shot('calendar'); // the working day, whatever the time is now

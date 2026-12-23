@@ -39,7 +39,7 @@ The tests damage these files on purpose, and kill the app over and over in the m
 - **Moves your old mail in.** Import `.pst` files (including damaged ones, as far as they can be read), `.mbox` and `.eml`, or a whole folder from Thunderbird or Apple Mail. Export to `.mbox` or `.eml` whenever you like.
 - **Calendar, People and Tasks**, kept in step with Microsoft 365. Repeating appointments, reminders with snooze, calendar search, and invitations that remember what you answered.
 - **Send later**, at a time you choose, and **undo** for deletes, moves, folders, flags, categories and mail you've just sent. Outlookout asks before you quit with mail still waiting to go.
-- **Themes and skins**: nine themes, three skins, or make your own from one colour and share it as a file.
+- **Themes and skins**: ten themes, three skins, or make your own from one colour and share it as a file.
 - **Easy to read.** Text from 80% to 150% in every window, and keyboard shortcuts throughout.
 - **Private.** No tracking, no ads, no Outlookout server. Remote pictures are blocked until you ask for them.
 
@@ -55,11 +55,12 @@ These pictures are of the sample mailbox (`npm run demo`).
 
 <img src="docs/images/calendar.webp" alt="The calendar showing a work week, with two small months and the list of calendars at the side">
 
-**Themes and skins**: the Clermont Digital theme, and the Forest theme with the Classic 2016 skin.
+**Themes and skins**: the Clermont Digital and Solar Juice themes, and the Forest theme with the Classic 2016 skin.
 
 | | |
 |---|---|
-| <img src="docs/images/mail-clermont.webp" alt="The mail window in the Clermont Digital theme: navy, cream and red"> | <img src="docs/images/mail-classic.webp" alt="The mail window in the Forest theme with the Classic skin: green, with square edges and the app switcher at the bottom"> |
+| <img src="docs/images/mail-clermont.webp" alt="The mail window in the Clermont Digital theme: navy, cream and red"> | <img src="docs/images/mail-solar-juice.webp" alt="The mail window in the Solar Juice theme: a yellow title bar, near-black app bar and warm white folder pane"> |
+| <img src="docs/images/mail-classic.webp" alt="The mail window in the Forest theme with the Classic skin: green, with square edges and the app switcher at the bottom"> | |
 
 ## Opening it the first time
 
