@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { constants, existsSync } from 'node:fs';
-import { access, mkdtemp, readdir, readFile, rm, rmdir, statfs, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readdir, readFile, rm, rmdir, statfs, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { APP_ID, APP_NAME } from '../shared/brand.ts';
@@ -35,6 +35,7 @@ function windows(exe: string, dir: string): Installer {
       const probe = path.join(path.dirname(exe), `.${process.pid}.tmp`), ok = await writeFile(probe, '').then(() => true, () => false); await rm(probe, { force: true }).catch(() => {});
       return ok ? null : `${APP_NAME} was installed for everyone who uses this computer, so an administrator has to install new versions.`;
     },
+    note: async () => null,
     prepare: async () => {},
     // What electron-builder's own updater passes on. /S: no questions. --updated: keep shortcuts and settings, and wait for the program to end. --force-run: start it afterwards.
     finish: async (file, again) => { await rm(path.join(dir, OPEN), { force: true }); await writeFile(path.join(dir, RUNNING), String(await leave(file, ['/S', '/currentuser', '--updated', ...(again ? ['--force-run'] : [])], dir))); },
@@ -58,12 +59,12 @@ export async function makingWay(dir: string): Promise<boolean> {
 // ---- Mac ---------------------------------------------------------------------------------------
 const OUTCOME = 'outcome', PREFIX = `.${APP_NAME}-`;
 /** Exchanges two folders in one step, so there is no moment without a working program. Only the system's own call can, and this is a way to it. */
-const SWAP = "function run(a) { ObjC.bindFunction('renamex_np', ['int', ['char *', 'char *', 'unsigned int']]); return $.renamex_np(a[0], a[1], 2); }";
+export const SWAP = "function run(a) { ObjC.bindFunction('renamex_np', ['int', ['char *', 'char *', 'unsigned int']]); return $.renamex_np(a[0], a[1], 2); }";
 /**
  * $1 the process to wait for, $2 the program, $3 its replacement, $4 where to say how it went, $5 the exchange, $6 whether to open it again, and the rest is how.
  * Afterwards $3 is the old version. It stays until the new one has worked for a while.
  */
-const LAST_STEP = `
+export const LAST_STEP = `
 trap '' HUP INT TERM
 p=$1 app=$2 new=$3 say=$4 swap=$5 again=$6; shift 6
 used() { /bin/ps -axo comm= | /usr/bin/grep -qF "$app/Contents/"; }
@@ -83,11 +84,18 @@ start "$@" && exit
 exchange && { echo failed > "$say"; /bin/rm -rf "$new"; start "$@"; }
 `;
 
+/** Not with Node's own rm: in Electron that takes the app.asar in a program for a folder, and stops there. */
+const scrap = (what: string) => run('/bin/rm', ['-rf', what]).then(() => {}, e => console.error('updates: left behind', (e as Error).message));
+
+/** hdiutil is on its way out, and what replaces it isn't on every Mac yet. */
+const either = (a: [string, string[]], b: [string, string[]]) => run(...a).catch(() => run(...b));
+
 function mac(exe: string, dir: string, system: string): Installer {
-  const app = path.resolve(exe, '../../..'), home = path.dirname(app); let fresh: string | null = null, trial: string | null = null;
-  /** What earlier updates left. Somebody else's can't be removed, and may be in use at this moment. */
-  const sweep = async () => { for (const f of await readdir(home).catch(() => [])) if (f.startsWith(PREFIX) && /\.app(\.old)?$/.test(f) && path.join(home, f) !== fresh) await rm(path.join(home, f), { recursive: true, force: true }).catch(() => {}); };
-  const undo = async () => { const was = [fresh, trial]; fresh = trial = null; for (const d of was) if (d) await rm(d, { recursive: true, force: true }).catch(() => {}); };
+  const app = path.resolve(exe, '../../..'), home = path.dirname(app), image = path.join(dir, 'image'); let fresh: string | null = null, trial: string | null = null;
+  const close = async () => { if (existsSync(image)) { await either(['/usr/sbin/diskutil', ['eject', image]], ['/usr/bin/hdiutil', ['detach', '-force', image]]).catch(() => {}); await rmdir(image).catch(() => {}); } };
+  /** What earlier updates left, or one that was ended halfway. Somebody else's can't be removed, and may be in use at this moment. */
+  const sweep = async () => { await close(); for (const f of await readdir(dir).catch(() => [])) if (f.startsWith('trial-')) await scrap(path.join(dir, f)); for (const f of await readdir(home).catch(() => [])) if (f.startsWith(PREFIX) && /\.app(\.old)?$/.test(f) && path.join(home, f) !== fresh) await scrap(path.join(home, f)); };
+  const undo = async () => { const was = [fresh, trial]; fresh = trial = null; for (const d of was) if (d) await scrap(d); };
   return {
     byHand: async () => {
       const move = `Drag ${APP_NAME} to your Applications folder and open it from there. After that it keeps itself up to date.`;
@@ -95,24 +103,25 @@ function mac(exe: string, dir: string, system: string): Installer {
       if (!await may(home)) return app.startsWith('/Volumes/') ? move : `You aren’t allowed to change the folder ${APP_NAME} is in. Whoever looks after this Mac can install the new version.`;
       return await may(app) ? null : `Somebody else who uses this Mac installed ${APP_NAME}, so they have to install the new version.`;
     },
+    // Without a certificate every version is a program of its own to the keychain, and this one's sign-ins belong to this one.
+    note: async () => /=> .*\bcdhash\b/.test(await run('/usr/bin/codesign', ['-d', '-r-', app])) ? 'Afterwards your Mac may ask for the password you unlock it with. Choose Always Allow.' : null,
     prepare: async (file, version, signal) => {
       await sweep();
       const s = await statfs(home); if (s.bavail * s.bsize < 1.5 * 2 ** 30) throw Object.assign(new Error('full'), { code: 'ENOSPC' });
-      const unfit = (why: string, cause?: unknown) => new UpdateError('unfit', why, cause), image = await mkdtemp(path.join(os.tmpdir(), 'outlookout-image-')), next = path.join(home, `${PREFIX}${version}-${process.pid}.app`);
+      const unfit = (why: string, cause?: unknown) => new UpdateError('unfit', why, cause), next = path.join(home, `${PREFIX}${version}-${process.pid}.app`);
       try {
-        await run('/usr/bin/hdiutil', ['attach', '-readonly', '-nobrowse', '-noautoopen', '-noverify', '-mountpoint', image, file], signal);
+        await mkdir(image); await either(['/usr/bin/hdiutil', ['attach', '-readonly', '-nobrowse', '-noautoopen', '-noverify', '-mountpoint', image, file]], ['/usr/sbin/diskutil', ['image', 'attach', '--readOnly', '--nobrowse', '--mountPoint', image, file]]);
+        signal.throwIfAborted();
         fresh = next; await run('/usr/bin/ditto', [path.join(image, `${APP_NAME}.app`), next], signal);
-      } finally {
-        await run('/usr/bin/hdiutil', ['detach', image]).catch(() => run('/usr/bin/hdiutil', ['detach', '-force', image])).catch(() => {}); await rmdir(image).catch(() => {});
-      }
+      } finally { await close(); }
       const says = async (key: string) => (await run('/usr/bin/plutil', ['-extract', key, 'raw', path.join(next, 'Contents/Info.plist')], signal)).trim();
       if (await says('CFBundleIdentifier') !== APP_ID || await says('CFBundleShortVersionString') !== version) throw unfit('The download holds something other than it should, so it wasn’t installed.');
       const least = await says('LSMinimumSystemVersion').catch(() => '0'); if (compare(`${least}.0.0`, `${system}.0.0`) > 0) throw unfit(`Version ${version} needs macOS ${least} or later, and this Mac has ${system}.`);
       await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', next], signal);
       // Whether it starts on this computer is better known before the old one goes. It gets an empty folder of its own, and nobody sees it.
-      trial = await mkdtemp(path.join(os.tmpdir(), 'outlookout-trial-'));
+      trial = await mkdtemp(path.join(dir, 'trial-'));
       await run(path.join(next, 'Contents/MacOS', APP_NAME), ['--trial', '--demo', '--hidden=1', `--data=${trial}`], signal, 2 * 60_000).catch(e => { signal.throwIfAborted(); throw unfit(`Version ${version} doesn’t start on this Mac, so you keep the one you have.`, e); });
-      await rm(trial, { recursive: true, force: true }).catch(() => {}); trial = null;
+      await scrap(trial); trial = null;
       await run('/bin/sync', [], signal); // all of it on the disk before anything depends on it
     },
     finish: async (_file, again) => {

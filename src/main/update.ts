@@ -17,6 +17,8 @@ export interface Source {
 export interface Installer {
   /** Why this has to be done by hand, or null. */
   byHand(): Promise<string | null>;
+  /** What a person should know before it happens, or null. */
+  note(): Promise<string | null>;
   /** Everything that takes time or can fail, while the present version stays as it is. */
   prepare(file: string, version: string, signal: AbortSignal): Promise<void>;
   /** The last step: happens as soon as this process has ended. again: start afterwards, with these arguments. */
@@ -73,6 +75,7 @@ export class Updates {
   private getting: Promise<void> | null = null;
   private stop = new AbortController();
   private prepared = false;
+  private note: string | null = null;
   private next = Infinity;
   private failures = 0;
   private timer: NodeJS.Timeout | undefined;
@@ -95,22 +98,22 @@ export class Updates {
     this.o.changed(this.status);
   }
   private get ready() { return this.kept.ready; }
-  private showReady() { this.set('ready', { version: this.ready!.version }); }
+  private showReady() { this.set('ready', { version: this.ready!.version, message: this.note }); }
 
   // ---- when ------------------------------------------------------------------------------------
   /** Once, when Outlookout has started. It looks a few minutes later, and then about once a day: not everybody at the same moment. */
   async start(auto: boolean) {
     if (this.o.off) return;
-    await this.settle();
+    await this.settle(); this.note = await this.o.installer.note().catch(() => null);
     this.auto = auto;
     this.next = Math.max(this.now() + (2 + 8 * this.random()) * MINUTE, this.kept.checked && this.kept.checked <= this.now() ? this.kept.checked + DAY + 3 * HOUR * this.random() : 0);
     // By the clock and not by one long timer, which stands still while the computer sleeps.
     this.timer = setInterval(() => this.tick(), MINUTE); this.timer.unref?.();
     if (this.ready) this.showReady(); else this.set(auto ? 'current' : 'off');
   }
-  private tidied = false;
+  private tidying: Promise<void> | null = null;
   tick() {
-    if (!this.tidied) { this.tidied = true; if (!this.ready) void this.clear(/\.(dmg|exe)$/); void this.o.installer.tidy().catch(() => {}); } // by now this version has shown that it works
+    if (!this.tidying && this.status.state !== 'installing') { if (!this.ready) void this.clear(/\.(dmg|exe)$/); this.tidying = this.o.installer.tidy().catch(() => {}); } // by now this version has shown that it works
     if (this.auto && this.now() >= this.next && !this.getting) void this.check();
   }
   /** Follows the switch in Options. */
@@ -279,7 +282,7 @@ export class Updates {
     try {
       const why = await this.o.installer.byHand(); if (why) { this.set('manual', { version: r.version, message: why }); return false; }
       // The download was checked when it came. That may be weeks ago, and it is about to be run.
-      await this.unchanged();
+      await this.unchanged(); await this.tidying;
       await this.o.installer.prepare(this.at(r.name), r.version, signal);
       signal.throwIfAborted();
       this.prepared = true; return true;

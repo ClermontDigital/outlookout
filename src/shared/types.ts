@@ -138,7 +138,7 @@ export interface UpdateStatus {
   /** The newer one. */
   version: string | null;
   /** 0 to 1. */ progress: number | null;
-  /** Plain language, for failed, manual and off. */
+  /** Plain language: why, for failed, manual and off, and what to expect, for ready. */
   message: string | null; checked: number | null;
 }
 

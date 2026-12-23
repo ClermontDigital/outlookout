@@ -24,7 +24,7 @@ function setup(t: TestContext, o: { version?: string; installer?: Partial<Instal
   const hop: Hop = async (url, headers) => { asked.push({ url, range: headers.range }); const page = site.pages.get(url); if (!page) throw new Error('no such address'); return page(headers); };
   const make = (version = o.version ?? '0.2.0') => new Updates({ version, platform: 'darwin', arch: 'arm64', dir, hop, off: o.off ?? null, changed: s => seen.push(s), now: () => site.now, random: () => site.random, free: async () => o.free ?? 1e12,
     source: async () => ({ base: BASE, also: null, keys: o.keys ?? own.keys, newerKeys: o.newer ? { url: KEYS_AT, first: o.newer } : null }),
-    installer: { byHand: async () => null, prepare: async () => { done.push('prepare'); }, finish: async (_f, again) => { done.push(again ? 'finish again' : 'finish'); }, undo: async () => { done.push('undo'); }, outcome: async () => null, tidy: async () => { done.push('tidy'); }, ...o.installer } });
+    installer: { byHand: async () => null, note: async () => null, prepare: async () => { done.push('prepare'); }, finish: async (_f, again) => { done.push(again ? 'finish again' : 'finish'); }, undo: async () => { done.push('undo'); }, outcome: async () => null, tidy: async () => { done.push('tidy'); }, ...o.installer } });
   /** What the newest release says and holds. */
   const release = async (version: string, data: Uint8Array, by?: Maker, given = data) => {
     const text = await own.offer(listOf(version, data), by), file = `https://release-assets.githubusercontent.com/${version}`;

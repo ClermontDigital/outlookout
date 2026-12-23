@@ -20,7 +20,8 @@ const demo = process.argv.includes('--demo');
 const arg = (name: string) => process.argv.find(a => a.startsWith(`--${name}=`))?.slice(name.length + 3);
 /** The version before this one tries whether this one starts, on an empty folder, before it makes way for it. The exit code is the answer. */
 const trial = process.argv.includes('--trial');
-if (trial) { app.commandLine.appendSwitch('use-mock-keychain'); app.dock?.hide(); }
+if (trial || process.env.OUTLOOKOUT_UPDATE_TEST) app.commandLine.appendSwitch('use-mock-keychain'); // nobody is there to answer the question a Mac would ask
+if (trial) app.dock?.hide();
 
 app.setName(APP_NAME);
 // Looking up a link's address before it is clicked tells its owner the message was read, and page policies don't cover it.
