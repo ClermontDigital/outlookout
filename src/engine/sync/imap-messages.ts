@@ -57,14 +57,16 @@ export function hasAttachments(s?: MessageStructureObject, inside = ''): boolean
 }
 
 const time = (d?: Date | string) => { const t = d ? new Date(d).getTime() : NaN; return Number.isFinite(t) && t > 0 ? t : 0; };
+export const received = (m: FetchMessageObject) => time(m.internalDate) || time(m.envelope?.date);
+export const sender = (m: FetchMessageObject) => person(m.envelope?.from?.[0] ?? m.envelope?.sender?.[0]);
 export function toMessage(f: FolderRec, m: FetchMessageObject, keywords: boolean): RemoteMessage {
-  const e = m.envelope ?? {}, h = headerLines(m.headers), from = person(e.from?.[0] ?? e.sender?.[0]), replyTo = people(e.replyTo);
+  const e = m.envelope ?? {}, h = headerLines(m.headers), from = sender(m), replyTo = people(e.replyTo);
   return {
     remoteId: imapKey(f.id, m.uid), uid: m.uid, ...toState(m.flags!, keywords), flag: toState(m.flags!, keywords).flag ?? 0,
     messageId: e.messageId || null, inReplyTo: /<[^<>\s]+>/.exec(e.inReplyTo ?? '')?.[0] ?? null, references: h.get('references')?.match(/<[^<>\s]+>/g) ?? [],
     subject: e.subject ?? '', from, to: people(e.to), cc: people(e.cc), bcc: people(e.bcc),
     replyTo: replyTo.length === 1 && replyTo[0]!.address.toLowerCase() === from.address.toLowerCase() ? [] : replyTo, // servers fill this in from From
-    received: time(m.internalDate) || time(e.date) || Date.now(), size: m.size ?? 0,
+    received: received(m) || Date.now(), size: m.size ?? 0,
     isDraft: f.role === 'drafts' || has(m.flags!, '\\Draft'), importance: importanceOf(h), hasAttachments: hasAttachments(m.bodyStructure),
   };
 }

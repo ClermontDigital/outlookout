@@ -4,8 +4,9 @@ import type { ServerConfig } from '../../shared/types.ts';
 import { MailError, type Context, type Envelope, type Provider } from '../provider.ts';
 import { parseMail } from '../mime.ts';
 import { imapKey, type FolderRec, type MessageRec, type Op, type RemoteMessage, type RemoteState } from '../store/mailstore.ts';
+import { certain, likely, ofRemote, ours, type Traits } from './imap-find.ts';
 import { importance, planFolders, type FolderPlan } from './imap-folders.ts';
-import { Line, pause } from './imap-line.ts';
+import { LARGEST, Line, pause } from './imap-line.ts';
 import { HEADERS, isDeleted, ranges, toMessage, toState } from './imap-messages.ts';
 import { canKeep, Changes, numberIn } from './imap-ops.ts';
 import { sendMail, type Login } from './smtp.ts';
@@ -59,6 +60,8 @@ export class ImapProvider implements Provider {
   private inboxAt = 0;
   private steps = 0;
   private hurt = new Map<string, number>();
+  /** Folders found to be renumbered while sending a change. */
+  private outdated = new Set<number>();
   private wants: { m: MessageRec; ok: (b: Buffer) => void; no: (e: unknown) => void }[] = [];
   private pumping = false;
   private listening: Promise<unknown> | null = null;
@@ -73,7 +76,7 @@ export class ImapProvider implements Provider {
     const line = { config: config.imap, login: () => this.login(), tlsOptions: options.tlsOptions, idleMs: options.idleMs ?? 9 * 60_000, quietMs: 2 * 60_000 };
     this.main = new Line({ ...line, onChange: (path, what) => this.noticed(path, what) });
     this.content = new Line(line);
-    this.changes = new Changes({ store: ctx.store, accountId: ctx.accountId, line: this.main, gmail: () => this.gmail, ready: () => this.ready() });
+    this.changes = new Changes({ store: ctx.store, accountId: ctx.accountId, line: this.main, gmail: () => this.gmail, ready: () => this.ready(), outdated: id => { this.outdated.add(id); } });
     ctx.signal.addEventListener('abort', () => { this.main.drop(); this.content.drop(); }, { once: true });
   }
   private async login(): Promise<Login> {
@@ -125,6 +128,11 @@ export class ImapProvider implements Provider {
   async sync(quick: boolean): Promise<void> {
     await this.steady(this.main, quick ? 2 : 3, async () => { // a few seconds, then the person is told; the manager keeps trying
       this.check();
+      // Everything else done here waits behind the change that ran into it, so these can't wait for the next full sync.
+      for (const id of this.outdated) {
+        if (this.alive(id)) try { await this.syncFolder(id); } catch (e) { if (!['gone', 'rejected'].includes(this.main.problem(e).kind)) throw e; }
+        this.outdated.delete(id);
+      }
       if (quick && this.inbox().remoteId) return this.syncInbox();
       const status = await this.list(), { store, accountId } = this.ctx;
       if (quick) return this.syncInbox();
@@ -177,7 +185,9 @@ export class ImapProvider implements Provider {
     if (f.uidvalidity !== validity) {
       const before = f.uidvalidity !== null;
       store.db.tx(() => {
-        if (before) { store.forgetRemoteIds(id); this.changes.renumbered(id); }
+        if (before) { this.changes.renumbered(id); store.forgetRemoteIds(id); }
+        // Content kept for mail that may come back goes by number too, and would end up under another message.
+        store.db.run('DELETE FROM departed WHERE account_id=? AND remote_id>=? AND remote_id<?', this.ctx.accountId, `${id}:`, `${id};`);
         store.setFolderState(id, { uidvalidity: validity, modseq: null, cursor: before ? JSON.stringify({ rematch: true }) : null, complete: false });
       });
       f = store.folder(id);
@@ -251,11 +261,19 @@ export class ImapProvider implements Provider {
 
   /** Fetch messages newest first, saving every page, so stopping at any point loses nothing. top: the newest message known about when this began. */
   private async download(f: FolderRec, uids: number[], first: boolean, top = 0): Promise<boolean> {
-    const { store } = this.ctx, queue = [...uids].sort((a, b) => b - a);
-    const keep = async (list: number[], isFirst: boolean) => {
+    const { store } = this.ctx, queue = [...uids].sort((a, b) => b - a), rematch = this.mark(f).rematch;
+    // Messages that may be one filed here or known by an old number, but not beyond doubt. They wait until every better claim is settled.
+    const doubtful = new Map<string, number[]>();
+    const keep = async (list: number[], isFirst: boolean, last = false) => {
       const rows = await this.rows(f, list);
       if (!this.alive(f.id)) return false;
-      const ids = store.upsert(f.id, rows);
+      const ids = store.db.tx(() => {
+        const { sure, doubt } = this.adopt(f, rows, last ? m => !rematch || doubtful.get(m.messageId!)!.length === 1 : null);
+        for (const m of doubt) if (!last) doubtful.set(m.messageId!, [...doubtful.get(m.messageId!) ?? [], m.uid!]);
+        // Told apart by more than the store looks at, so these are added without asking it.
+        return [...store.upsert(f.id, sure), ...last ? doubt.map(m => store.insert(this.ctx.accountId, f.id, m)) : []];
+      });
+      if (last) store.onChange({ messages: [f.id], folders: true });
       if (ids.length) this.ctx.arrived(ids, f, isFirst);
       this.steps++;
       return true;
@@ -272,7 +290,29 @@ export class ImapProvider implements Provider {
       this.todo.done = Math.min(this.todo.total, this.todo.done + PAGE);
       if (queue.length > PAGE) this.ctx.status({ state: 'syncing', message: `Downloading ${f.name}…`, progress: { ...this.todo } });
     }
+    const later = [...doubtful.values()].flat();
+    for (let i = 0; i < later.length; i += PAGE) if (i && !await this.between(f) || !await keep(later.slice(i, i + PAGE), first, true)) return false;
     return true;
+  }
+  /**
+   * Give rows that have no number yet the one of the message that is really theirs. That's mail filed or moved here, or a whole
+   * folder the server renumbered. The Message-ID alone could tie someone's message to a stranger's that copies it.
+   * sure: for the store to add or update. doubt: shares a Message-ID with such a row, and too little else.
+   */
+  private adopt(f: FolderRec, list: RemoteMessage[], accept: ((m: RemoteMessage) => boolean) | null): { sure: RemoteMessage[]; doubt: RemoteMessage[] } {
+    const { store, accountId } = this.ctx, wanted = list.flatMap(m => m.messageId ?? []), own = f.role === 'sent' || f.role === 'drafts';
+    const waiting = wanted.length ? store.db.all<{ id: number; message_id: string; size: number; received: number; subject: string; from_addr: string; moving: number }>(`SELECT id, message_id, size, received, subject, from_addr, EXISTS(SELECT 1 FROM ops WHERE message_id=m.id AND kind NOT IN ('read','flag','answered','categories')) moving
+      FROM messages m WHERE +folder_id=? AND remote_id IS NULL AND message_id IN (${wanted.map(() => '?').join(',')}) AND id NOT IN (SELECT message_id FROM outbox)`, f.id, ...wanted) : [];
+    if (!waiting.length) return { sure: list, doubt: [] };
+    const rows = Map.groupBy(waiting.map(w => ({ ...w, is: { id: w.message_id, size: w.size, received: w.received, subject: w.subject, from: w.from_addr } satisfies Traits, taken: false })), w => w.message_id), sure: RemoteMessage[] = [], doubt: RemoteMessage[] = [];
+    for (const m of list) {
+      const same = (m.messageId ? rows.get(m.messageId) ?? [] : []).filter(w => !w.taken), is = ofRemote(m);
+      if (!same.length || store.db.get('SELECT 1 FROM messages WHERE account_id=? AND remote_id=? UNION ALL SELECT 1 FROM ops WHERE account_id=? AND remote_key=?', accountId, m.remoteId, accountId, m.remoteId)) { sure.push(m); continue; }
+      const maybe = same.filter(w => own ? ours(w.is, is) : likely(w.is, is)), row = same.find(w => certain(w.is, is)) ?? (accept?.(m) ? maybe.find(w => own || !w.moving) : undefined);
+      if (row) { row.taken = true; store.setRemoteId(row.id, m.remoteId, m.uid); }
+      (row || !maybe.length ? sure : doubt).push(m);
+    }
+    return { sure, doubt };
   }
   /** A pause in a long job: send what the person just did, look for new mail, then go back to the folder. False if the folder is gone. */
   private async between(f: FolderRec | null): Promise<boolean> {
@@ -414,6 +454,7 @@ export class ImapProvider implements Provider {
   // ---- content -----------------------------------------------------------------------------------------
   /** Requests made together are answered with one command, which is many times faster than one each. */
   fetchBody(m: MessageRec): Promise<Buffer> {
+    if (m.size > LARGEST) return Promise.reject(new MailError('rejected', 'This message is too large to download.'));
     return new Promise((ok, no) => { this.wants.push({ m, ok, no }); if (!this.pumping) { this.pumping = true; setImmediate(() => void this.pump()); } });
   }
   private async pump() {

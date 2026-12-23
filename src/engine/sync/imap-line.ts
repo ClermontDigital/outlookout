@@ -8,11 +8,15 @@ import type { Login } from './smtp.ts';
 
 export const pause = (ms: number, signal?: AbortSignal) => new Promise<void>(r => { if (signal?.aborted) return r(); const t = setTimeout(done, ms); function done() { clearTimeout(t); signal?.removeEventListener('abort', done); r(); } signal?.addEventListener('abort', done); });
 
+/** The largest message Lookout downloads. No mail provider takes more than 150 MB. */
+export const LARGEST = 200 * 2 ** 20;
 export function clientOptions(c: ServerConfig, login: Login, tlsOptions?: ConnectionOptions): ImapFlowOptions {
   return {
     host: c.host, port: c.port, secure: c.security === 'tls', doSTARTTLS: c.security === 'tls' ? undefined : c.security === 'starttls',
     auth: login.accessToken ? { user: c.username, accessToken: login.accessToken } : { user: c.username, pass: login.password ?? '' },
     tls: trust(tlsOptions), logger: false, connectionTimeout: 20_000, greetingTimeout: 15_000, disableIMAP4rev2: true,
+    // A server may not fill this computer's memory. A line has to hold the numbers of a million messages and more.
+    maxLiteralSize: LARGEST, maxLineLength: 32 * 2 ** 20, maxResponseSize: LARGEST + 32 * 2 ** 20,
     clientInfo: { name: APP_NAME, vendor: false, 'support-url': false, os: false, 'os-version': false },
   };
 }

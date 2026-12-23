@@ -2,6 +2,7 @@ import type { ImapFlow } from 'imapflow';
 import { MailError } from '../provider.ts';
 import type { Row } from '../store/db.ts';
 import { imapKey, type FolderRec, type MailStore, type MessageRec, type Op, type OpKind } from '../store/mailstore.ts';
+import { certain, ofRow, ofServer, ours, searchable, TRAITS, type Rule, type Traits } from './imap-find.ts';
 import { NEW_NAMES } from './imap-folders.ts';
 import type { Line } from './imap-line.ts';
 import { COMPLETE, FORWARDED, fromKeyword, ranges, toKeyword } from './imap-messages.ts';
@@ -10,10 +11,14 @@ export interface Host {
   store: MailStore; accountId: string; line: Line; gmail(): boolean;
   /** Reads the server's folder list if that hasn't happened yet. */
   ready(): Promise<void>;
+  /** The server renumbered a folder that sync hasn't read since. Changes in it wait until it has. */
+  outdated(folderId: number): void;
 }
 /** Where the server has a message right now. */
-interface Place { path: string; folderId: number; uid: number | null; header: string | null }
+interface Place { path: string; folderId: number; uid: number | null; look: Traits }
 const BATCH = 500;
+/** More messages than this with the same Message-ID is somebody playing games. */
+const MANY = 100;
 export const canKeep = (c: ImapFlow, flag: string) => { const p = c.mailbox && c.mailbox.permanentFlags; return !p || p.has('\\*') || [...p].some(f => f.toLowerCase() === flag.toLowerCase()); };
 
 /** A message's number in a folder. While moves are waiting, the number a row holds can belong to the folder it passed through. */
@@ -48,8 +53,9 @@ export class Changes {
 
   // ---- finding things ------------------------------------------------------------------------------
   private folder(id: number): FolderRec | null { try { return this.h.store.folder(id); } catch { return null; } }
-  /** The server renumbered a folder, so every number held for it now belongs to some other message. Changes still waiting must find theirs by Message-ID. */
+  /** The server renumbered a folder, so every number held for it now belongs to some other message. Changes still waiting must find theirs again. Called while the old numbers are still in place. */
   renumbered(folderId: number) {
+    this.h.store.db.run("UPDATE ops SET payload=json_set(payload,'$.renumbered',json('true')) WHERE message_id IN (SELECT id FROM messages WHERE folder_id=? AND uid IS NOT NULL)", folderId);
     this.h.store.db.run("UPDATE ops SET remote_key=NULL, payload=json_set(payload,'$.uid',NULL,'$.renumbered',json('true')) WHERE account_id=? AND json_extract(payload,'$.from')=? AND json_extract(payload,'$.uid') IS NOT NULL", this.h.accountId, folderId);
     for (const [id, m] of this.moved) if (m.folderId === folderId) this.moved.delete(id);
   }
@@ -61,23 +67,30 @@ export class Changes {
     const next = store.db.get<Row>("SELECT payload FROM ops WHERE message_id=? AND id>? AND kind IN ('move','delete') ORDER BY id LIMIT 1", id, op.id);
     if (next) {
       const p = JSON.parse(next.payload), at = this.moved.get(id), path = p.fromRemote ?? this.folder(p.from)?.remoteId;
-      return path ? { path, folderId: p.from, uid: p.uid ?? (at?.folderId === p.from ? at!.uid : numberIn(m, p.from)), header: m?.messageId ?? p.messageIdHeader ?? null } : null;
+      return path ? { path, folderId: p.from, uid: p.uid ?? (at?.folderId === p.from ? at!.uid : numberIn(m, p.from)), look: this.look(m, p) } : null;
     }
     const path = m && this.folder(m.folderId)?.remoteId;
-    return m && path ? { path, folderId: m.folderId, uid: numberIn(m, m.folderId), header: m.messageId } : null;
+    return m && path ? { path, folderId: m.folderId, uid: numberIn(m, m.folderId), look: ofRow(m) } : null;
   }
+  /** What is known about a message, which may only be what was noted down when it was deleted. */
+  private look(m: MessageRec | null, p: Row): Traits { return m ? ofRow(m) : { ...p.about, id: p.messageIdHeader ?? null }; }
   private async open(p: { path: string; folderId: number }): Promise<ImapFlow> {
     const { c, box } = await this.h.line.open(p.path), known = this.folder(p.folderId)?.uidvalidity;
     // Sync puts the new numbers in place first; until then any number held here could be the wrong message.
-    if (known && known !== String(box.uidValidity)) throw new MailError('retry', 'The server reorganised this folder. Reading it again first.', 1000);
+    if (known && known !== String(box.uidValidity)) { this.h.outdated(p.folderId); throw new MailError('retry', 'The server reorganised this folder. Reading it again first.', 1000); }
     return c;
   }
-  private async search(path: string, header: string | null): Promise<number | null> {
-    if (!header) return null;
-    const { c } = await this.h.line.open(path);
-    const r = await this.h.line.must(c, () => c.search({ header: { 'message-id': header }, deleted: false }, { uid: true }));
-    return r.at(-1) ?? null;
+  /** The numbers of every message in a folder that fits. Finding none is always safe: the server is left as it is, and sync shows what it has. */
+  private async find(path: string, look: Traits, rule: Rule = certain): Promise<number[]> {
+    if (!searchable(look.id)) return [];
+    const { c } = await this.h.line.open(path), id = look.id;
+    const hits = await this.h.line.must(c, () => c.search({ header: { 'message-id': id }, deleted: false }, { uid: true }));
+    if (!hits.length || hits.length > MANY) return [];
+    return (await this.h.line.must(c, () => c.fetchAll(ranges(hits), TRAITS, { uid: true }))).filter(m => hits.includes(m.uid) && rule(look, ofServer(m))).map(m => m.uid);
   }
+  /** The one message that fits. With two there is no telling which was meant, so then it's none. */
+  private async one(path: string, look: Traits, rule?: Rule): Promise<number | null> { const r = await this.find(path, look, rule); return r.length === 1 ? r[0]! : null; }
+  private rule(folderId: number): Rule { return ['sent', 'drafts'].includes(this.folder(folderId)?.role ?? '') ? ours : certain; }
   private async exists(c: ImapFlow, uid: number) { return (await this.h.line.must(c, () => c.search({ uid: String(uid), deleted: false }, { uid: true }))).includes(uid); }
   /** Changes right behind this one that can go in the same command. */
   private following(op: Op, same: (o: { kind: OpKind; payload: Row; messageId: number | null }) => boolean): Op[] {
@@ -96,8 +109,8 @@ export class Changes {
   // ---- flags -----------------------------------------------------------------------------------------
   private async located(op: Op): Promise<{ at: Place; uid: number }> {
     await this.h.ready();
-    const at = this.place(op), uid = at && (at.uid ?? await this.search(at.path, at.header));
-    if (!at || !uid) throw new MailError('gone', 'That message is no longer on the server.');
+    const at = this.place(op), uid = at && (at.uid ?? await this.one(at.path, at.look, this.rule(at.folderId)));
+    if (!at || !uid) throw this.lost(op);
     return { at, uid };
   }
   private async mark(op: Op) {
@@ -134,14 +147,14 @@ export class Changes {
   private settle(messageId: number | null, folderId: number, path: string, uid: number, validity?: bigint) {
     const { store } = this.h, f = this.folder(folderId);
     if (messageId === null || !f) return;
-    if (validity && f.uidvalidity && f.uidvalidity !== String(validity)) return; // renumbered: the next sync matches it by Message-ID
+    if (validity && f.uidvalidity && f.uidvalidity !== String(validity)) return; // renumbered: the next sync matches it up
     if (validity && !f.uidvalidity) store.setFolderState(folderId, { uidvalidity: String(validity) });
     if (!store.message(messageId)) { this.moved.set(messageId, { folderId, path, uid }); return; }
     const key = imapKey(folderId, uid), twin = store.db.get<{ id: number; folder_id: number }>('SELECT id, folder_id FROM messages WHERE account_id=? AND remote_id=? AND id<>?', this.h.accountId, key, messageId);
     if (twin) store.removeRemote(twin.folder_id, [key]); // a sync got there first; keep the one that was here all along
     try { store.setRemoteId(messageId, key, uid); } catch { /* the other copy has changes waiting, so it stays the server's one */ }
   }
-  /** The server no longer has a message that was being moved. Don't leave a copy behind that exists nowhere else, unless it never came from the server. */
+  /** The server no longer has a message that was being changed. Don't leave a copy behind that exists nowhere else, unless it never came from the server. */
   private lost(op: Op): MailError {
     const { store } = this.h, id = op.messageId;
     if (id !== null && (typeof op.payload.uid === 'number' || op.payload.renumbered || this.vanished.has(id))) {
@@ -154,29 +167,34 @@ export class Changes {
     }
     return new MailError('gone', 'That message is no longer on the server.');
   }
-  private async anywhere(header: string | null): Promise<string | null> {
-    const list = header ? this.h.store.folders(this.h.accountId) : [];
-    for (const f of list) if (f.remoteId && await this.search(f.remoteId, header).catch(e => { if (!['gone', 'rejected'].includes((e as MailError).kind)) throw e; return null; })) return f.remoteId;
-    return null;
+  private async anywhere(look: Traits): Promise<{ path: string; folderId: number; uid: number } | null> {
+    const all: { path: string; folderId: number; uid: number }[] = [];
+    if (searchable(look.id)) for (const f of this.h.store.folders(this.h.accountId)) if (f.remoteId) {
+      const path = f.remoteId, r = await this.find(path, look, this.rule(f.id)).catch(e => { if (!['gone', 'rejected'].includes((e as MailError).kind)) throw e; return []; });
+      all.push(...r.map(uid => ({ path, folderId: f.id, uid })));
+    }
+    return all.length === 1 ? all[0]! : null;
   }
   private async move(op: Op) {
     const { store, line } = this.h, p = op.payload;
     await this.h.ready();
     const target = this.folder(p.to);
     if (!target) return; // that folder is gone as well, and what was in it has been moved on again
-    const m = op.messageId === null ? null : store.message(op.messageId), header = m?.messageId ?? null, to = await this.path(target);
-    const path = p.fromRemote ?? this.folder(p.from)?.remoteId ?? await this.anywhere(header); // it never reached a folder that only existed here for a while
-    if (!path) throw this.lost(op);
-    if (path === to) { const there = m && !numberIn(m, p.to) ? await this.search(to, header) : null; if (there) this.settle(op.messageId, p.to, to, there); return; }
-    const from = { path, folderId: p.from as number }, before = this.moved.get(op.messageId ?? -1);
+    const m = op.messageId === null ? null : store.message(op.messageId), look = this.look(m, p), to = await this.path(target);
+    let path: string | null = p.fromRemote ?? this.folder(p.from)?.remoteId ?? null, folderId = p.from as number;
+    const before = this.moved.get(op.messageId ?? -1);
     let uid: number | null = p.uid ?? (before?.folderId === p.from ? before!.uid : numberIn(m, p.from));
-    uid ??= await this.search(path, header);
+    if (!path) { const at = await this.anywhere(look); if (at) ({ path, folderId, uid } = at); } // it never reached a folder that only existed here for a while
+    if (!path) throw this.lost(op);
+    if (path === to) { const there = m && !numberIn(m, p.to) ? await this.one(to, look, this.rule(p.to)) : null; if (there) this.settle(op.messageId, p.to, to, there); return; }
+    const from = { path, folderId };
+    uid ??= await this.one(path, look, this.rule(folderId));
     let c = await this.open(from);
     const mapped = c.capabilities.has('MOVE') && c.capabilities.has('UIDPLUS'), again = op.attempts > 0 || op.created < this.started;
     // The message may already have been moved, with the answer lost to a crash. COPYUID tells; without it, look first.
     if (uid && !mapped && !await this.exists(c, uid)) uid = null;
     if (!uid) {
-      const there = await this.search(to, header);
+      const there = await this.one(to, look);
       if (!there) throw this.lost(op);
       return this.settle(op.messageId, p.to, to, there);
     }
@@ -193,22 +211,23 @@ export class Changes {
       const r = await this.creating(to, () => line.must(c, () => c.messageMove(String(uid), to, { uid: true })));
       const n = r.uidMap?.get(uid);
       if (n) return this.settle(op.messageId, p.to, to, n, r.uidValidity);
-      if (mapped) { const there = await this.search(to, header); if (!there) throw this.lost(op); return this.settle(op.messageId, p.to, to, there); }
+      if (mapped) { const there = await this.one(to, look); if (!there) throw this.lost(op); return this.settle(op.messageId, p.to, to, there); }
     } else {
-      const copied = again && header ? await this.search(to, header) : null;
+      const copied = again ? await this.find(to, look) : [];
       c = await this.open(from);
-      const r = copied ? null : await this.creating(to, () => line.must(c, () => c.messageCopy(String(uid), to, { uid: true })));
+      const r = copied.length ? null : await this.creating(to, () => line.must(c, () => c.messageCopy(String(uid), to, { uid: true })));
       await this.erase(c, [uid]);
-      const n = copied ?? r?.uidMap?.get(uid);
+      const n = copied.at(-1) ?? r?.uidMap?.get(uid);
       if (n) return this.settle(op.messageId, p.to, to, n, r?.uidValidity);
     }
-    const there = await this.search(to, header) ?? await this.newest(to, next);
+    const there = await this.newest(to, next, look);
     if (there) this.settle(op.messageId, p.to, to, there);
   }
-  /** The one message that arrived in a folder since a moment ago, if there's exactly one. */
-  private async newest(path: string, next: number): Promise<number | null> {
-    const { c } = await this.h.line.open(path, { again: true });
-    const r = (await this.h.line.must(c, () => c.search({ uid: `${next}:*` }, { uid: true }))).filter(u => u >= next);
+  /** What was just put in a folder: the only message, or the only one with that Message-ID, to arrive there since. */
+  private async newest(path: string, next: number, look: Traits): Promise<number | null> {
+    const { line } = this.h, { c } = await line.open(path, { again: true });
+    let r = (await line.must(c, () => c.search({ uid: `${next}:*` }, { uid: true }))).filter(u => u >= next);
+    if (r.length > 1 && r.length <= MANY && look.id) r = (await line.must(c, () => c.fetchAll(ranges(r), TRAITS, { uid: true }))).filter(m => r.includes(m.uid) && ofServer(m).id === look.id).map(m => m.uid);
     return r.length === 1 ? r[0]! : null;
   }
   /** Delete for good. A plain EXPUNGE also removes whatever other mail programs have marked, so it's only used when that's nothing. */
@@ -225,7 +244,7 @@ export class Changes {
     await this.h.ready();
     const known = op.messageId === null ? undefined : this.moved.get(op.messageId), folder = this.folder(p.from), path = p.fromRemote ?? folder?.remoteId ?? null;
     if (!path) return;
-    const uid: number | null = p.uid ?? (known?.folderId === p.from ? known!.uid : null) ?? await this.search(path, p.messageIdHeader ?? null);
+    const uid: number | null = p.uid ?? (known?.folderId === p.from ? known!.uid : null) ?? await this.one(path, this.look(null, p));
     if (!uid) return;
     const more = this.following(op, o => (o.kind === 'delete' || o.kind === 'draft-delete') && o.payload.from === p.from && typeof o.payload.uid === 'number');
     let c: ImapFlow;
@@ -243,16 +262,16 @@ export class Changes {
   }
 
   // ---- uploading -------------------------------------------------------------------------------------
-  private async upload(m: MessageRec, folder: FolderRec, flags: string[], look: boolean): Promise<void> {
+  private async upload(m: MessageRec, folder: FolderRec, flags: string[], look: boolean): Promise<void> { // look: whether it could be there already
     const { store, line } = this.h, path = await this.path(folder), raw = store.raw(m.id);
     if (!raw) throw m.bodyState === 1 ? new MailError('retry', 'This message is being repaired.', 10_000) : new MailError('rejected', 'This message can\'t be uploaded because it was never fully downloaded.');
-    const there = look ? await this.search(path, m.messageId) : null;
+    const there = look ? (await this.find(path, ofRow(m), this.rule(folder.id))).at(-1) : undefined;
     if (there) return this.settle(m.id, folder.id, path, there);
-    const c = await line.get(), bytes = hasBareNewline(raw) ? Buffer.from(raw.toString('latin1').replace(/\r?\n/g, '\r\n'), 'latin1') : raw;
+    const c = await line.get(), next = c.capabilities.has('UIDPLUS') ? 0 : (await line.must(c, () => c.status(path, { uidNext: true })).catch(e => { if ((e as MailError).kind !== 'gone') throw e; return null; }))?.uidNext ?? 1, bytes = hasBareNewline(raw) ? Buffer.from(raw.toString('latin1').replace(/\r?\n/g, '\r\n'), 'latin1') : raw;
     const send = (f: string[]) => this.creating(path, () => line.must(c, () => c.append(path, bytes, f, new Date(m.received))));
     // Some servers refuse the whole message over a keyword they don't keep.
     const r = await send(flags).catch(e => { const plain = flags.filter(f => f.startsWith('\\')); if ((e as MailError).kind !== 'rejected' || plain.length === flags.length) throw e; return send(plain); });
-    const uid = r.uid ?? await this.search(path, m.messageId);
+    const uid = r.uid ?? (next ? await this.newest(path, next, ofRow(m)) : await this.one(path, ofRow(m), this.rule(folder.id)));
     if (uid) this.settle(m.id, folder.id, path, uid, r.uidValidity);
   }
   private async append(op: Op) {
@@ -269,7 +288,7 @@ export class Changes {
     const folder = current && this.folder(current.folderId), before = numberIn(current, p.from);
     // Saved again since, so only the latest version needs to go. It replaces the same old copy.
     if (op.attempts === 0 && store.db.get("SELECT 1 FROM ops WHERE message_id=? AND id>? AND kind='draft'", id, op.id)) return;
-    if (current && folder) await this.upload(current, folder, ['\\Draft', '\\Seen'], op.attempts > 0 || op.created < this.started);
+    if (current && folder) await this.upload(current, folder, ['\\Draft', '\\Seen'], typeof old !== 'number' || op.attempts > 0 || op.created < this.started);
     const now = store.message(id), path = p.fromRemote ?? this.folder(p.from)?.remoteId, stale = new Set<number>([old, before].filter(u => typeof u === 'number'));
     if (now) stale.delete(numberIn(now, p.from) ?? 0);
     const orphan = this.moved.get(id); // thrown away while it was being uploaded

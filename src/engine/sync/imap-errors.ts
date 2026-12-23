@@ -47,17 +47,20 @@ export function imapProblem(error: unknown, host: string, port: number): MailErr
   if (error instanceof MailError) return error;
   const e = error as Raw, code = (e.serverResponseCode ?? '').toUpperCase();
   const said = quote(e.responseText || (typeof e.response === 'string' ? e.response : ''));
-  const passing = /UNAVAILABLE|INUSE|SERVERBUG|LIMIT|THROTTLED|EXPUNGEISSUED/.test(code) || /temporar|try again|too many|rate limit|throttl|\bbusy\b|internal (server )?error|timed? ?out|unavailable/i.test(said);
+  // Asked again for days, so only for what can pass. LIMIT and "too many flags" are about the change itself; too many connections are not.
+  const passing = /^(UNAVAILABLE|INUSE|SERVERBUG|THROTTLED|EXPUNGEISSUED)$/.test(code) || /temporar|try again|too many (\w+ )*(connections|sessions|log-?ins|requests|commands|users)|bandwidth|rate limit|throttl|\bbusy\b|internal (server )?error|timed? ?out|unavailable/i.test(said);
   if (e.authenticationFailed) {
-    if (passing) return new MailError('retry', `${host} isn't accepting sign-ins right now${said ? `: "${said}"` : ''}.`, 60_000);
+    if (passing || code === 'LIMIT') return new MailError('retry', `${host} isn't accepting sign-ins right now${said ? `: "${said}"` : ''}.`, 60_000);
     const err = badPassword(host);
     if (code === 'WEBALERT' || code === 'ALERT' || /web ?login|browser|app(lication)?-specific|disabled|enable/i.test(said)) err.message += ` The server said: "${said}"`;
     return err;
   }
   if (e.code === 'ETHROTTLE') return new MailError('retry', `${host} asked for a pause because of heavy use.`, e.throttleReset || 30_000);
   if (e.mailboxMissing || e.code === 'NotFound' || /^(NONEXISTENT|TRYCREATE)$/.test(code)) return new MailError('gone', 'That folder no longer exists on the server.');
+  if (/^(TOOBIG|APPENDLIMIT)$/.test(code)) return new MailError('rejected', 'This message is larger than the server accepts.');
   if (!e.responseStatus) { const network = networkProblem(e, host, port); if (network) return network; throw error; }
-  if (code === 'OVERQUOTA' || /quota|mailbox (is )?full|storage limit/i.test(said)) return new MailError('rejected', 'The mailbox on the server is full. Delete some mail or ask for more space.');
+  // Gmail also says OVERQUOTA when someone has done a lot in a short time.
+  if (!/bandwidth/i.test(said) && (code === 'OVERQUOTA' || /quota|mailbox (is )?full|storage limit/i.test(said))) return new MailError('rejected', 'The mailbox on the server is full. Delete some mail or ask for more space.');
   if (/^(NOPERM|ACL)$/.test(code) || /permission denied|not permitted|access denied/i.test(said)) return new MailError('rejected', 'The server doesn\'t allow that change in this folder.');
   if (passing) return new MailError('retry', `${host} is busy${said ? `: "${said}"` : ''}.`);
   return new MailError('rejected', `The server refused${said ? `: "${said}"` : ' the change'}.`);

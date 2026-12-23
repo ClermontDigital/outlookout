@@ -15,14 +15,15 @@ export async function chaos(flavour: Flavour, seeds: number[]) {
     const roll = dice(seed), u = newUser(), alive = new Set<string>(), log: string[] = [];
     const letters = (from: string, n: number) => Array.from({ length: n }, (_, i) => { alive.add(`${from}${i}`); return { subject: `${from}${i}`, id: `${from}${i}`, body: `text of ${from}${i}.` }; });
     await server.seed(u, 'INBOX', letters('i', 300)); await server.seed(u, 'A', letters('a', 40)); await server.seed(u, 'B', letters('b', 5));
+    await server.seed(u, 'A', letters('copy', 30).map((x, i) => ({ ...x, id: `i${i}` })), 40); // a stranger's, with Message-IDs copied from mail in the Inbox
     const a = app(t, server, u), c = await server.other(u), folders = ['Inbox', 'A', 'B', 'trash']; let news = 0, offline = 0;
     t.after(() => { server.wire.budget = Infinity; });
     const pick = () => { const all = a.store.db.all<{ id: number; subject: string }>("SELECT id, subject FROM messages WHERE account_id=? AND folder_id IN (SELECT id FROM folders WHERE role IN ('inbox','trash') OR name IN ('A','B')) ORDER BY id", a.id); return Array.from({ length: Math.min(all.length, 1 + roll(4)) }, () => all[roll(all.length)]!); };
     // Contents are downloaded all the while, as in the app.
     let bodies: Promise<unknown> = Promise.resolve();
     const fetchSome = async () => {
-      const { store, provider } = a, got = await Promise.allSettled(store.wanted(a.id, 60).map(async m => ({ id: m.id, raw: await provider.fetchBody(m) })));
-      if (store === a.store) store.saveBodies(got.flatMap(g => g.status === 'fulfilled' && store.message(g.value.id) ? [g.value] : []));
+      const { store, provider, stop } = a, got = await Promise.allSettled(store.wanted(a.id, 60).map(async m => ({ id: m.id, raw: await provider.fetchBody(m) })));
+      if (!stop.signal.aborted) store.saveBodies(got.flatMap(g => g.status === 'fulfilled' && store.message(g.value.id) ? [g.value] : []));
     };
     for (let step = 0; step < 60; step++) {
       const ms = pick(), ids = [...new Set(ms.map(m => m.id))], did = roll(12), to = folders[roll(4)]!;

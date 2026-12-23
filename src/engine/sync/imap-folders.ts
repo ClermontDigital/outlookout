@@ -14,6 +14,8 @@ export interface FolderPlan extends RemoteFolder {
 const ROLES: Record<string, FolderRole> = { '\\inbox': 'inbox', '\\sent': 'sent', '\\drafts': 'drafts', '\\trash': 'trash', '\\junk': 'junk', '\\archive': 'archive' };
 /** Names to use when the account has no such folder yet and one has to be made. */
 export const NEW_NAMES: Partial<Record<FolderRole, string>> = { sent: 'Sent', drafts: 'Drafts', trash: 'Trash', junk: 'Junk', archive: 'Archive' };
+/** Nobody files mail this deep. A server that lists such folders would only make Lookout spend its time on them. */
+const DEEPEST = 50, LONGEST = 1000;
 const GMAIL = /^\[(gmail|google ?mail)\]$/i;
 /** Archived Gmail with no label is in none of the other folders. This leaves out everything that is, so nothing is stored twice. */
 const GMAIL_ARCHIVED: SearchObject = { gmailraw: 'has:nouserlabels -in:inbox -in:sent -in:drafts -in:chats -in:spam -in:trash' };
@@ -24,7 +26,7 @@ export function planFolders(list: Listed[], opts: { prefix?: string; gmail?: boo
   // Folders kept under INBOX. or [Gmail]/ by the server's layout belong at the top, as people expect.
   const parentOf = (path: string, delimiter: string) => { const i = delimiter ? path.lastIndexOf(delimiter) : -1, p = i > 0 ? path.slice(0, i) : ''; return !p || p === home || GMAIL.test(p) ? null : p; };
   for (const l of list) {
-    if (!l.path || seen.has(l.path) || GMAIL.test(l.path)) continue;
+    if (!l.path || l.path.length > LONGEST || l.delimiter && l.path.split(l.delimiter, DEEPEST + 1).length > DEEPEST || seen.has(l.path) || GMAIL.test(l.path)) continue;
     const parent = parentOf(l.path, l.delimiter), selectable = !has(l, '\\noselect') && !has(l, '\\nonexistent');
     let role = selectable ? ROLES[(l.specialUse ?? '').toLowerCase()] ?? null : null;
     // A name alone isn't enough deep inside someone's own folders: "Clients/Archive" is just a folder.
