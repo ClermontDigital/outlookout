@@ -166,7 +166,7 @@ export class Composer {
   }
   discard(id: number) {
     const { store } = this, m = store.message(id);
-    if (!m) return;
+    if (!m || store.db.get("SELECT 1 FROM outbox WHERE message_id=? AND state='sending'", id)) return;
     const files = store.db.all<Row>('SELECT content_hash h, content_shard s FROM draft_files WHERE message_id=?', id);
     store.db.tx(() => { if (m.remoteId) store.queue(m.accountId, 'draft-delete', null, m.remoteId, { from: m.folderId, fromRemote: store.folder(m.folderId).remoteId, uid: m.uid }); store.db.run('DELETE FROM messages WHERE id=?', id); });
     store.dropContent([...files.map(f => ({ hash: f.h as string, shard: f.s as number })), ...(m.content ? [m.content] : [])]);

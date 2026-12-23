@@ -867,13 +867,16 @@ export class MailStore {
   }
 
   /** To Deleted Items; for good if asked, or if already there. */
-  remove(ids: number[], permanent = false) {
+  remove(ids: number[], permanent = false): number | null {
+    if (ids.some(i => this.leaving(i))) throw new Error(ids.length === 1 ? 'This message is being sent right now, so it\'s too late to delete it. It will be in Sent Items in a moment.' : 'One of these messages is being sent right now, so nothing was deleted. Try again in a moment.');
     const ms = this.messages(ids), role = new Map(ms.map(m => [m.folderId, this.folder(m.folderId).role]));
     const forever = ms.filter(m => permanent || role.get(m.folderId) === 'trash' || this.db.get('SELECT 1 FROM outbox WHERE message_id=?', m.id));
     const undo = this.moveAll(ms.filter(m => !forever.includes(m)), this.own('trash'), n => `Delete ${messages(n)}`);
     this.destroy(forever);
     return undo;
   }
+  /** With the server at this moment. It can't be called back, so it stays until it's known what became of it. */
+  private leaving(id: number) { return !!this.db.get("SELECT 1 FROM outbox WHERE message_id=? AND state='sending'", id); }
   private destroy(ms: MessageRec[]) {
     if (!ms.length) return;
     this.db.tx(() => { for (const m of ms) {
@@ -887,7 +890,8 @@ export class MailStore {
   }
   /** In steps, so that nothing freezes however much is in there. */
   async emptyFolder(id: number) {
-    for (const ids of chunk(this.db.all<{ id: number }>('SELECT id FROM messages WHERE folder_id=?', id).map(m => m.id), 200)) { this.destroy(this.messages(ids).filter(m => m.folderId === id)); await tick(); }
+    for (const ids of chunk(this.db.all<{ id: number }>('SELECT id FROM messages WHERE folder_id=?', id).map(m => m.id), 200)) { this.destroy(this.messages(ids).filter(m => m.folderId === id && !this.leaving(m.id))); await tick(); }
+    if (this.db.get("SELECT 1 FROM outbox o JOIN messages m ON m.id=o.message_id WHERE m.folder_id=? AND o.state='sending'", id)) throw new Error('One message is being sent right now, so it\'s still here. Everything else has been deleted.');
   }
   /** The folder with this job in a message's own account. */
   private own(role: T.FolderRole) { const of = new Map<string, number>(); return (m: MessageRec) => { if (!of.has(m.accountId)) of.set(m.accountId, this.role(m.accountId, role).id); return of.get(m.accountId)!; }; }
