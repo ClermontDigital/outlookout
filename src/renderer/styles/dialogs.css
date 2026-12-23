@@ -69,6 +69,15 @@
 
   .tiles { display: grid; gap: 10px; } .tile { display: flex; align-items: center; gap: 16px; padding: 14px 18px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--ribbon-bg); text-align: left; } .tile:hover { background: var(--hover); border-color: var(--accent); } .tile svg { flex: none; color: var(--accent); } .tile b, .tile small { display: block; } .tile b { font-size: 14px; } .tile small { color: var(--text2); } .print-what { display: grid; gap: 2px; margin-bottom: 16px; padding: 14px 18px; border: 1px solid var(--border); border-radius: var(--radius-lg); } .print-what b { font-size: 15px; }
 
+  .tile.lit { border-color: var(--info-border); background: var(--info-bg); } .tile.still:hover { border-color: var(--border); background: var(--ribbon-bg); } .tile.still svg { color: var(--text2); } .tile .for { margin-left: 4px; font-weight: 400; font-size: 13px; }
+
+  /* Automatic replies */
+  &.replies .range { padding-left: 24px; } &.replies .range fieldset { display: grid; gap: 6px; margin: 2px 0 6px; padding: 0 0 0 24px; border: 0; } &.replies .range fieldset:disabled, &.replies .off > :is(.check, span), &.replies p.off { color: var(--text3); } &.replies .range :disabled { opacity: .6; } &.replies .range > .field-error { padding-left: 24px; }
+  .when { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; } .when > span:first-child { min-width: 76px; } .once { margin: 10px 0 8px; } .loading { display: flex; align-items: center; gap: 14px; padding: 18px 0; }
+  .reply-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); } .reply-tabs button { margin-bottom: -1px; padding: 6px 14px; border: 1px solid transparent; border-radius: var(--radius) var(--radius) 0 0; background: none; } .reply-tabs button:hover { background: var(--hover); } .reply-tabs button[aria-selected=true] { border-color: var(--border) var(--border) transparent; background: var(--ribbon-bg); }
+  /* Both tabs are always there, one over the other, so the window keeps its size when changing between them. */
+  .reply-panels { display: grid; } &.replies [data-text] { display: flex; flex-direction: column; grid-area: 1 / 1; min-width: 0; padding-top: 8px; } &.replies .sig-edit { display: flex; flex: 1; flex-direction: column; margin-bottom: 4px; } &.replies .cw-page { flex: 1 1 190px; min-height: 190px; max-height: none; height: 0; } .to-outside { margin-bottom: 8px; } .who-gets { display: flex; flex-wrap: wrap; gap: 0 20px; } .to-outside .who-gets { padding-left: 24px; } .empty-text { min-height: 20px; color: var(--text2); font-size: 12px; } .empty-text .link { font-size: inherit; }
+
   @media (max-width: 720px) {
   &.options .dialog-body { grid-template-columns: 52px 1fr; } &.options nav span { display: none; } &.options nav button { justify-content: center; padding: 4px; }
   .maker-top { grid-template-columns: 1fr; } .maker-top .theme-preview { max-width: 240px; } .rule-list li { flex-wrap: wrap; } .log li { grid-template-columns: 16px 1fr; } .log li > span:last-child { grid-column: 2; }

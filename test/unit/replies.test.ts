@@ -9,7 +9,8 @@ import { createEngine } from '../../src/engine/engine.ts';
 import { Replies } from '../../src/engine/replies.ts';
 import { MailStore } from '../../src/engine/store/mailstore.ts';
 import { GraphHttp } from '../../src/engine/sync/graph-http.ts';
-import { answering, switchedOn } from '../../src/shared/replies.ts';
+import { away } from '../../src/renderer/compose/later.ts';
+import { answering, switchedOn, written } from '../../src/shared/replies.ts';
 import type { AutomaticReplies, OutlookoutEvent } from '../../src/shared/types.ts';
 import { GraphServer } from '../support/graph-server.ts';
 
@@ -74,6 +75,23 @@ test('switching off changes nothing else, and both texts and who gets them are k
   const off = await x.replies.set(x.id, { ...(await x.replies.get(x.id)), status: 'off' });
   assert.deepEqual(x.sent().at(-1), { status: 'disabled' }); assert.deepEqual([off.status, off.inside, off.outside, off.outsiders], ['off', '<p>Away</p>', '<p>Out</p>', 'all']); assert.deepEqual(x.replies.on(), []);
   assert.deepEqual(x.events, ['on', 'off']);
+  // What somebody wrote before they decided against it isn't thrown away.
+  await x.replies.set(x.id, { ...off, inside: '<p>For next time</p>' }); assert.deepEqual([x.server.replies.status, x.server.replies.internalReplyMessage, x.server.replies.externalReplyMessage], ['disabled', '<p>For next time</p>', '<p>Out</p>']);
+});
+
+test('somebody who switches them on for the first time gets a time range that makes sense', () => {
+  const at = (day: number, h: number, m = 0, month = 11) => new Date(2026, month, day, h, m).getTime(), from = (now: number, a = 8, b = 17) => { const r = away(now, a, b); return [r.start, r.end]; };
+  assert.deepEqual(from(at(23, 14, 20)), [at(23, 15), at(24, 8)]); assert.deepEqual(from(at(23, 14)), [at(23, 15), at(24, 8)]);
+  assert.deepEqual(from(at(23, 16, 30)), [at(24, 8), at(25, 8)], 'the working day is over by then'); assert.deepEqual(from(at(24, 5, 10)), [at(24, 8), at(25, 8)]); assert.deepEqual(from(at(24, 7, 10)), [at(24, 8), at(25, 8)]);
+  assert.deepEqual(from(at(25, 10, 5)), [at(25, 11), at(28, 8)], 'over the weekend'); assert.deepEqual(from(at(25, 18)), [at(28, 8), at(29, 8)]); assert.deepEqual(from(at(26, 11)), [at(28, 8), at(29, 8)]);
+  assert.deepEqual(from(at(23, 23, 30), 0, 24), [at(24, 0), at(25, 0)]);
+  // Clocks go forward in Sydney on Sunday 4 October 2026.
+  assert.deepEqual(from(at(2, 16, 10, 9)), [at(5, 8, 0, 9), at(6, 8, 0, 9)]);
+});
+
+test('whether anything is written', () => {
+  for (const s of ['', ' ', '<html><head><style>p { color: red }</style></head><body>\n<div><br></div>&nbsp;</body></html>', '<!-- hello --><p> </p>']) assert.equal(written(s), false, s);
+  for (const s of ['x', '<p>.</p>', '<div><img src="https://contoso.com/a.png"></div>']) assert.equal(written(s), true, s);
 });
 
 test('replies start and stop by the clock, without the server being asked', async t => {

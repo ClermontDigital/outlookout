@@ -7,6 +7,7 @@ import { isMailbox } from './folders.ts';
 import { count } from './format.ts';
 import { useMailList } from './list.ts';
 import { CalendarSearch } from '../calendar/SearchBox.tsx';
+import { RepliesBar } from './RepliesBar.tsx';
 import { SearchBox } from './SearchBox.tsx';
 
 /** Drag area with room for the system's own window buttons: left on a Mac, right on Windows. */
@@ -48,9 +49,10 @@ export function StatusBar() {
   </footer>;
 }
 
+/** What concerns the whole window, one bar below the other. */
 export function Banner() {
   const e = useStore(s => s.engine);
-  return e.state === 'ready' ? null : <div className="mw-engine-banner" role="status"><Icon name={e.state === 'repairing' ? 'shield_checkmark' : 'arrow_sync'} size={16} />{e.message ?? (e.state === 'repairing' ? 'Checking your mailbox. Your mail is safe.' : 'Reconnecting to your mail…')}</div>;
+  return <div className="mw-banners">{e.state !== 'ready' && <div className="mw-engine-banner" role="status"><Icon name={e.state === 'repairing' ? 'shield_checkmark' : 'arrow_sync'} size={16} />{e.message ?? (e.state === 'repairing' ? 'Checking your mailbox. Your mail is safe.' : 'Reconnecting to your mail…')}</div>}<RepliesBar /></div>;
 }
 
 type Sized = 'folderPaneWidth' | 'listWidth' | 'listHeight';

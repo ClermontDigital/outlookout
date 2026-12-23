@@ -8,6 +8,7 @@ import * as act from './actions.ts';
 import { badge, below, folderIcon, inTrash, isMailbox, tree, type Node } from './folders.ts';
 import { count } from './format.ts';
 import { openFolder } from './list.ts';
+import { openReplies } from './replies.ts';
 import { canEmpty, deleteFolder, emptyFolder, markAllRead, moveFolder, newFolder, putFolder, renameFolder } from './tabs.ts';
 import { getUi, recall, remember, setUi, useUi } from './ui-state.ts';
 
@@ -89,7 +90,7 @@ export function FolderPane() {
 
   const menu = (l: Line): MenuItem[] => {
     const f = l.folder, a = l.account;
-    if (a) return [{ label: 'New folder…', icon: 'folder_add', run: () => newFolder(a.id, null) }, ...(a.kind === 'local' ? [] : ['separator' as const, { label: 'Send/receive this account', icon: 'arrow_sync', run: () => void attempt(call('sync.now', a.id)) }, { label: 'Account settings…', icon: 'settings', run: () => openDialog('options', { page: 'accounts', accountId: a.id }) }])];
+    if (a) return [{ label: 'New folder…', icon: 'folder_add', run: () => newFolder(a.id, null) }, ...(isMailbox(a) ? [{ label: 'Automatic replies…', icon: 'mail_arrow_double_back', run: () => openReplies(a) }] : []), ...(a.kind === 'local' ? [] : ['separator' as const, { label: 'Send/receive this account', icon: 'arrow_sync', run: () => void attempt(call('sync.now', a.id)) }, { label: 'Account settings…', icon: 'settings', run: () => openDialog('options', { page: 'accounts', accountId: a.id }) }])];
     if (!f) return [];
     return [
       { label: 'New folder…', icon: 'folder_add', run: () => { toggle(`f:${f.id}`, true); newFolder(f.accountId, f.id); } },

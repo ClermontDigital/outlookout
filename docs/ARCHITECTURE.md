@@ -75,6 +75,16 @@ Every change is applied to the local store at once and queued in the `ops` table
 
 **Follow-up dates** (`flag_start`, `flag_due`) are days without a time, so they stay on the same day when the computer changes time zone. Microsoft 365 keeps them with the message. IMAP only knows whether a message is flagged, so there the dates live in the index and, for a rebuild, in the label of the message's content.
 
+## Automatic replies
+
+Microsoft's servers send them, so they go out whether or not Outlookout is open. `replies.ts` keeps what was last heard for each account in `kv` (`graph:<account>:replies`) and works out from the clock when they start and stop, so the bar at the top is right at once after a restart and without a connection.
+
+- **A change is never queued.** It counts once the server has confirmed it, and otherwise the person is told that it couldn't be saved. After a failure the server is asked again soon, because the change may have arrived all the same.
+- **Changes made elsewhere** are noticed by asking at the start, every 15 minutes, and when the computer wakes or someone presses Send/Receive. An answer that was under way during a change is thrown away.
+- **Times** are always sent as UTC, and read in whatever zone the answer names.
+- **The text** is cleaned like quoted mail before it reaches the editor. If nobody changes it, it goes back exactly as it came.
+- **Shared mailboxes and other providers** can't be set from here. `dialogs/RepliesTiles.tsx` says where they can.
+
 ## Showing mail safely
 
 Messages are shown in a frame with its own address (`outlookout://mail/<id>`), no scripts, no forms, no access to the app and a content policy that blocks remote content until you allow it. The interface pages run sandboxed with context isolation, and the main process accepts requests only from them. HTML that goes into the editor when you reply is cleaned with DOMPurify first.

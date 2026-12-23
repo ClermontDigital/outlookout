@@ -1,4 +1,4 @@
-import { answering } from '../shared/replies.ts';
+import { answering, written } from '../shared/replies.ts';
 import type { Account, AutomaticReplies, OutlookoutEvent } from '../shared/types.ts';
 import { ago } from './clock.ts';
 import { MailError } from './provider.ts';
@@ -15,7 +15,6 @@ const NONE: AutomaticReplies = { status: 'off', start: null, end: null, outsider
 const STATUS = { off: 'disabled', on: 'alwaysEnabled', scheduled: 'scheduled' } as const, WHO = { none: 'none', contacts: 'contactsOnly', all: 'all' } as const;
 /** Microsoft's own examples write the same value as "scheduled" and as "Scheduled". */
 const named = <K extends string>(names: Record<K, string>, value: unknown) => (Object.keys(names) as K[]).find(k => names[k].toLowerCase() === String(value).toLowerCase());
-const written = (html: string) => /<img\b/i.test(html) || html.replace(/<(style|script|head)\b[\s\S]*?<\/\1>|<[^>]*>|&nbsp;|&#160;/gi, '').trim() !== '';
 
 /**
  * A moment as Microsoft gives it: what a clock shows, and whose clock. When clocks go back an hour comes twice, so if the clock
@@ -140,8 +139,9 @@ export class Replies {
     if (!this.asks(a)) throw new Error('Automatic replies can\'t be set here for this account.');
     // Outside a personal account there is only outside, so that text goes in both places.
     const r = personal ? { ...asked, outside: asked.inside, outsiders: asked.outsiders === 'none' ? 'all' as const : asked.outsiders } : asked, turn = () => this.turns.set(id, (this.turns.get(id) ?? 0) + 1);
+    const was = this.known(id), rewritten = !was || r.inside !== was.inside || r.outside !== was.outside || r.outsiders !== was.outsiders;
     const send = async (r: AutomaticReplies) => {
-      const full = toGraph(r), body = await this.o.graph(id).call('PATCH', '/me/mailboxSettings', { body: { automaticRepliesSetting: r.status === 'off' ? { status: full.status } : full }, timeout: 20_000 });
+      const full = toGraph(r), body = await this.o.graph(id).call('PATCH', '/me/mailboxSettings', { body: { automaticRepliesSetting: r.status === 'off' && !rewritten ? { status: full.status } : full }, timeout: 20_000 });
       const next = fromGraph({ ...full, ...(body.body?.automaticRepliesSetting ?? {}) }, personal, r); turn(); this.keep(id, next);
       this.asked.set(id, { at: Date.now(), wait: EVERY, failed: 0 });
       return next;

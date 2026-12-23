@@ -11,6 +11,7 @@ import { bytes, count, fullTime, senderOf, subjectOf } from '../mail/format.ts';
 import { AccountList } from './Accounts.tsx';
 import { HealthBanner, useHealth } from './Health.tsx';
 import { AboutText } from './Help.tsx';
+import { RepliesTiles } from './RepliesTiles.tsx';
 import '../styles/dialogs.css';
 
 const Tile = ({ icon, title, text, run }: { icon: string; title: string; text: string; run: () => void }) => <button type="button" className="tile" onClick={run}><Icon name={icon} size={32} /><span><b>{title}</b><small>{text}</small></span></button>;
@@ -18,6 +19,7 @@ const Tile = ({ icon, title, text, run }: { icon: string; title: string; text: s
 function Info() {
   const { h } = useHealth();
   return <><h1>Account information</h1><AccountList />
+    <h2>Automatic replies</h2><RepliesTiles />
     <h2>Mailbox health</h2>
     {h && <><HealthBanner h={h} /><p className="muted">{count(h.messages)} messages, {bytes(h.indexBytes + h.contentBytes + h.searchBytes)} on this computer{h.backups[0] ? `. Last backup ${fullTime(h.backups[0].at)}` : ''}.</p></>}
     <div className="bar"><Button icon="heart_pulse" onClick={() => openDialog('health')}>Open mailbox health</Button></div>

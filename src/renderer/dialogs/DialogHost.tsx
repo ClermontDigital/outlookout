@@ -19,6 +19,7 @@ const DIALOGS: Record<string, Body> = {
   'import': load(() => import('./Transfer.tsx'), 'Import'), 'export': load(() => import('./Transfer.tsx'), 'Export'),
   'shortcuts': load(() => import('./Help.tsx'), 'Shortcuts'), 'about': load(() => import('./Help.tsx'), 'About'),
   'send-later': load(() => import('./SendLater.tsx'), 'SendLater'),
+  'replies': load(() => import('./Replies.tsx'), 'Replies'),
   'recipients': load(() => import('./AddressBook.tsx'), 'AddressBook'),
 };
 const isMain = (new URLSearchParams(location.search).get('view') ?? 'main') === 'main';
