@@ -9,6 +9,7 @@ import { Icon } from '../lib/icons.tsx';
 import { get as app, saveSettings, useStore } from '../lib/store.ts';
 import { Avatar, Button, openMenu } from '../lib/ui.tsx';
 import { EventDialog } from '../calendar/EventDialog.tsx';
+import { accountLabel } from '../calendar/store.ts';
 import { ContactCard } from './ContactCard.tsx';
 import { ContactForm } from './ContactForm.tsx';
 import { LETTERS, byName, contacts, editContact, email, letterOf, matches, meet, nameOf, newContact, people, removeContact, select } from './store.ts';
@@ -31,14 +32,14 @@ export default function PeopleModule() {
   const current = items.find(c => c.id === selected);
   const list = useRef<{ jump: (letter: string) => void }>(null);
   const letters = useMemo(() => new Set(shown.map(letterOf)), [shown]);
-  const name = (id: string) => { const a = accounts.find(x => x.id === id); return a ? a.name || a.email : ''; };
+  const name = (id: string) => { const a = accounts.find(x => x.id === id); return a ? accountLabel(a) : ''; };
 
   return <div className="mod people">
     {paneOpen && <aside className="mod-pane people-pane" data-pane aria-label="Contact folders">
       <h2 className="mod-title">My contacts</h2>
       <nav aria-label="Contact folders">
         <button className="mod-nav" aria-current={account === null ? 'page' : undefined} onClick={() => people.set({ account: null })}><Icon name="people" /><span>All contacts</span><span className="mod-count">{items.length.toLocaleString()}</span></button>
-        {accounts.map(a => <button key={a.id} className="mod-nav" title={a.email} aria-current={account === a.id ? 'page' : undefined} onClick={() => people.set({ account: a.id })}><Icon name="book_contacts" /><span>{a.name || a.email}</span><span className="mod-count">{items.filter(c => c.accountId === a.id).length.toLocaleString()}</span></button>)}
+        {accounts.map(a => <button key={a.id} className="mod-nav" title={accountLabel(a)} aria-current={account === a.id ? 'page' : undefined} onClick={() => people.set({ account: a.id })}><Icon name="book_contacts" /><span>{accountLabel(a)}</span><span className="mod-count">{items.filter(c => c.accountId === a.id).length.toLocaleString()}</span></button>)}
       </nav>
       <h2 className="mod-title">Jump to</h2>
       <div className="letters" role="group" aria-label="Jump to a letter">{LETTERS.map(l => <button key={l} disabled={!letters.has(l)} aria-label={l === '#' ? 'Numbers and symbols' : l} onClick={() => list.current?.jump(l)}>{l}</button>)}</div>

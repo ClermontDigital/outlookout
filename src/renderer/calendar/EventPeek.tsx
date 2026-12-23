@@ -4,7 +4,7 @@ import { Icon } from '../lib/icons.tsx';
 import { attempt, useStore } from '../lib/store.ts';
 import { Avatar, Button } from '../lib/ui.tsx';
 import { Popup, responseText } from './pickers.tsx';
-import { SHOW_AS, cal, edit, events, organizerName, reminderText, remove, useEventColor, whenText } from './store.ts';
+import { SHOW_AS, accountLabel, cal, edit, events, organizerName, reminderText, remove, useEventColor, whenText } from './store.ts';
 
 const MEETING = /https:\/\/(?:[\w-]+\.)*(?:teams\.microsoft\.com|teams\.live\.com|zoom\.us|meet\.google\.com|webex\.com)\/[^\s<>"')]+/i;
 const MARK = { accepted: 'checkmark', tentative: 'question_circle', declined: 'dismiss', organizer: 'star', none: '' };
@@ -36,7 +36,7 @@ function Card({ event: e, anchor, focus }: { event: CalendarEvent; anchor: Eleme
       </ul></div>}
       {e.reminderMinutes !== null && <p className="peek-row"><Icon name="alert" size={16} /><span>{reminderText(e.reminderMinutes)}</span></p>}
       {e.notes.trim() && <p className="peek-row"><Icon name="note" size={16} /><span className="selectable peek-notes">{e.notes.trim()}</span></p>}
-      <p className="peek-tags"><span>{SHOW_AS[e.showAs]}</span>{e.category && <span><i className="swatch" style={{ background: 'var(--c)', ...color(e) }} />{e.category}</span>}{accounts.length > 1 && account && <span>{account.name || account.email}</span>}</p>
+      <p className="peek-tags"><span>{SHOW_AS[e.showAs]}</span>{e.category && <span><i className="swatch" style={{ background: 'var(--c)', ...color(e) }} />{e.category}</span>}{accounts.length > 1 && account && <span>{accountLabel(account)}</span>}</p>
     </div>
     <div className="peek-foot">
       {link && <Button primary icon="open" onClick={() => void attempt(call('host.openLink', link))}>Join</Button>}

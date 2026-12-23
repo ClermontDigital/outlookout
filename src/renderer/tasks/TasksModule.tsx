@@ -59,7 +59,7 @@ export default function TasksModule() {
     else if (e.key === 'Home') focusRow(rows[0]?.id);
     else if (e.key === 'End') focusRow(rows.at(-1)?.id);
     else if (e.key === ' ') void complete(t);
-    else if (e.key === 'Enter') { if (t.messageId !== null) openMessage(t); else { todo.set({ selected: t.id }); requestAnimationFrame(() => document.querySelector<HTMLElement>('.task-detail input:not([type=checkbox])')?.focus()); } }
+    else if (e.key === 'Enter') { if (t.messageId !== null) openMessage(t); else { todo.set({ selected: t.id }); requestAnimationFrame(() => document.querySelector<HTMLElement>('.detail-name')?.focus()); } }
     else if (e.key === 'Delete' || e.key === 'Backspace') { focusRow(rows[i + 1]?.id ?? rows[i - 1]?.id); void remove(t); }
     else if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) { const r = e.currentTarget.getBoundingClientRect(); openMenu({ x: r.left + 40, y: r.bottom }, taskMenu(t, e.currentTarget)); }
     else return;

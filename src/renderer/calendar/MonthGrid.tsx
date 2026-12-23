@@ -6,7 +6,7 @@ import * as L from './layout.ts';
 import { Popup } from './pickers.tsx';
 import { cal, change, fmt, goTo, longDay, newEvent, quickAdd, setView, useEventColor } from './store.ts';
 
-const BAR = 24, TOP = 30;
+const BAR = 24, TOP = 28;
 const wholeDay = (d: number, to = d): L.Span => ({ start: Math.min(d, to), end: L.addDays(Math.max(d, to), 1), allDay: true });
 
 /** Everything on one day, for days with more than fits. */

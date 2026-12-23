@@ -5,6 +5,7 @@ import { Icon } from '../lib/icons.tsx';
 import { useStore } from '../lib/store.ts';
 import { Avatar, Button, Field } from '../lib/ui.tsx';
 import { isEmail } from '../calendar/pickers.tsx';
+import { accountLabel } from '../calendar/store.ts';
 import { contacts, form, leaveForm, people } from './store.ts';
 
 const PHONES = ['Mobile', 'Work', 'Home', 'Fax', 'Other'];
@@ -51,7 +52,7 @@ export function ContactForm({ initial }: { initial: ContactInput }) {
         <Button icon="add" onClick={() => put({ phones: [...c.phones, { label: c.phones.some(p => p.label === 'Work') ? 'Home' : 'Work', number: '' }] })}>Add phone</Button></fieldset>
       <Field label="Address"><textarea rows={3} value={c.address} onChange={e => put({ address: e.target.value })} /></Field>
       <Field label="Notes"><textarea rows={3} value={c.notes} onChange={e => put({ notes: e.target.value })} /></Field>
-      {accounts.length > 1 && <Field label="Keep in"><select value={c.accountId} onChange={e => put({ accountId: e.target.value })}>{accounts.map(a => <option key={a.id} value={a.id}>{a.name && a.name !== a.email ? `${a.name} (${a.email})` : a.email}</option>)}</select></Field>}
+      {accounts.length > 1 && <Field label="Keep in"><select value={c.accountId} onChange={e => put({ accountId: e.target.value })}>{accounts.map(a => <option key={a.id} value={a.id}>{accountLabel(a)}</option>)}</select></Field>}
     </div>
     <footer className="person-foot">{failed && <span className="field-error" role="alert">{failed}</span>}<Button primary type="submit" icon="save" disabled={saving}>{saving ? 'Saving…' : 'Save'}</Button><Button onClick={() => void leaveForm()}>Cancel</Button></footer>
   </form>;

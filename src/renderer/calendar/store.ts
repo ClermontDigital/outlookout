@@ -126,6 +126,9 @@ export const isMine = (e: CalendarEvent, account?: Account) => Boolean(account?.
 /** The organizer as a person would say it. */
 export const organizerName = (e: CalendarEvent, account?: Account) => isMine(e, account) ? 'You' : e.attendees.find(a => a.address.toLowerCase() === e.organizer.toLowerCase())?.name || e.organizer;
 
+/** An account's calendar, contacts and tasks go by its address, as in the folder pane; two accounts can share a person's name. */
+export const accountLabel = (a: Account) => a.kind === 'local' ? a.name : a.email || a.name;
+
 export const SHOW_AS: Record<CalendarEvent['showAs'], string> = { free: 'Free', tentative: 'Tentative', busy: 'Busy', oof: 'Out of office', elsewhere: 'Working elsewhere' };
 export const REMINDERS: [number | null, string][] = [[null, 'None'], [0, 'At start time'], [5, '5 minutes before'], [10, '10 minutes before'], [15, '15 minutes before'], [30, '30 minutes before'], [60, '1 hour before'], [120, '2 hours before'], [1080, '18 hours before'], [1440, '1 day before'], [2880, '2 days before'], [10080, '1 week before']];
 export function reminderText(m: number | null) {
