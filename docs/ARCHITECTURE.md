@@ -43,6 +43,13 @@ Rules the code keeps to:
 
 What this can't protect: mail that exists *only* on this computer and sits in the exact part of a disk that failed. Synced mail is downloaded again; imported archives should be backed up like any other files.
 
+## Folders, copies and search
+
+- **A deleted folder moves under Deleted Items** with everything in it, and Undo or moving it brings it back. Some servers can't keep folders in there. For those only the mail goes to Deleted Items and the folder is removed, and Undo makes it again under its old number, so rules still find it.
+- **A rule whose folder is deleted does nothing at all**, and Mailbox Health says so. Half a rule could mark mail as read that nobody would see.
+- **Copies share one stored item.** Its label lists each copy that no server could bring back under `also`, so a rebuild makes them again. A copy deleted after the last backup returns if that backup has to be used: that's better than the chance of losing real mail.
+- **Search** (`store/query.ts`) turns what was typed into a query, plus the words to mark and a note for anything it didn't understand. Dates are read in the order this computer uses. Searching a whole mailbox leaves out Junk Email and Deleted Items, and says how many more are in there.
+
 ## Sync
 
 Every change is applied to the local store at once and queued in the `ops` table in the same transaction. Each account's loop sends queued changes in order, then fetches what's new, then waits. A message with changes still queued ignores what the server says about it, so nothing you did is undone by a slow connection.
