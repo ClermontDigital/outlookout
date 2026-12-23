@@ -11,7 +11,7 @@ interface Options {
   once?: boolean;
 }
 
-const PARALLEL = 4, TRIES = 6, LONGEST_WAIT = 60_000; // Outlook allows four requests at a time per mailbox
+const PARALLEL = 4, TRIES = 6, FAULT_TRIES = 3, LONGEST_WAIT = 60_000; // Outlook allows four requests at a time per mailbox
 export const IMMUTABLE = 'IdType="ImmutableId"';
 
 export class GraphError extends MailError {
@@ -35,7 +35,7 @@ export function toError(r: { status: number; headers: Headers; body: any }): Gra
   if (has(/MailboxNotEnabledForRESTAPI|MailboxNotSupportedForRESTAPI/i)) return make('rejected', 'This account doesn\'t have a Microsoft 365 mailbox that Lookout can use.');
   if (r.status === 403) return make('rejected', 'Microsoft 365 didn\'t allow that. Your organisation may have limited what Lookout can do.');
   if (r.status === 404 || r.status === 410) return make('gone', 'That is no longer on the server.');
-  if (r.status === 409 || r.status === 412 || r.status === 423 || r.status === 429 || r.status >= 500) return make('retry', 'Microsoft 365 is busy. Trying again shortly.');
+  if (r.status === 409 || r.status === 412 || r.status === 423 || r.status === 429 || (r.status >= 500 && r.status !== 501)) return make('retry', 'Microsoft 365 is busy. Trying again shortly.');
   return make('rejected', `Microsoft 365 refused that change. (${code || r.status})`);
 }
 function wait(h: Headers): number | undefined {
@@ -44,7 +44,7 @@ function wait(h: Headers): number | undefined {
   return Number.isFinite(ms) ? Math.max(0, ms) : undefined;
 }
 const backoff = (n: number) => Math.min(1000 * 2 ** n, 30_000) * (0.5 + Math.random() / 2);
-const busy = (status: number) => status === 429 || status === 503 || status === 504;
+export const busy = (status: number) => status === 429 || status === 503 || status === 504;
 export const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((yes, no) => {
   if (signal.aborted) return no(signal.reason);
   const stop = () => { clearTimeout(t); no(signal.reason); }, t = setTimeout(() => { signal.removeEventListener('abort', stop); yes(); }, ms);
@@ -82,7 +82,7 @@ export class GraphHttp {
   /** One request, repeated through throttling, expired sign-ins and brief outages. Resolves for 2xx only. */
   async call(method: string, url: string, o: Options = {}): Promise<Reply> {
     const full = /^https?:/.test(url) ? url : this.base + url;
-    if (new URL(full).origin !== new URL(this.base).origin) throw new GraphError('rejected', 'Microsoft 365 sent an unexpected address.', { code: 'badLink' });
+    if (URL.parse(full)?.origin !== new URL(this.base).origin) throw new GraphError('rejected', 'Microsoft 365 sent an unexpected address.', { code: 'badLink' });
     const prefer = [IMMUTABLE, o.prefer].filter(Boolean).join(', ');
     let rejected: string | undefined;
     for (let n = 0; ; n++) {
@@ -99,7 +99,7 @@ export class GraphHttp {
   /** Wait and return true if it's worth another go. */
   private async again(status: number, err: GraphError, n: number, safe: boolean): Promise<boolean> {
     if (!safe && status >= 500 && status !== 503) { err.uncertain = true; return false; }
-    if (!busy(status) && !(safe && (status === 500 || status === 502)) || n >= TRIES - 1) return false;
+    if (!busy(status) && !(safe && (status === 500 || status === 502)) || n >= (busy(status) ? TRIES : FAULT_TRIES) - 1) return false;
     const ms = err.retryAfter ?? backoff(n);
     if (busy(status)) this.quietUntil = Math.max(this.quietUntil, Date.now() + ms); // it counts requests made meanwhile against us
     if (ms > LONGEST_WAIT) { err.retryAfter = ms; return false; }
@@ -120,7 +120,7 @@ export class GraphHttp {
         if (o.raw && res.ok) return { status: res.status, headers: res.headers, body: Buffer.from(await res.arrayBuffer()) };
         const text = await res.text();
         let json: any = null;
-        if (text) try { json = JSON.parse(text); } catch { if (res.ok) throw new GraphError('offline', 'The internet connection needs signing in to first, or something is blocking Microsoft 365.'); }
+        if (text) try { json = JSON.parse(text); } catch { if (res.ok) throw new GraphError('offline', 'The internet connection needs signing in to first, or something is blocking Microsoft 365.', { uncertain: o.once }); }
         return { status: res.status, headers: res.headers, body: json };
       } catch (e) {
         if (this.signal.aborted) throw new GraphError('offline', 'Stopping', { uncertain: o.once });

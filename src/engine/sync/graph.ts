@@ -3,7 +3,7 @@ import { MailError, type Context, type Envelope, type Provider } from '../provid
 import { sha256 } from '../store/content.ts';
 import type { Row } from '../store/db.ts';
 import type { FolderRec, MessageRec, Op, OpKind, RemoteFolder, RemoteMessage, RemoteState } from '../store/mailstore.ts';
-import { GraphError, GraphHttp, sleep, type Call, type GraphOptions, type Reply } from './graph-http.ts';
+import { busy, GraphError, GraphHttp, sleep, type Call, type GraphOptions, type Reply } from './graph-http.ts';
 import { asJson, fileJson, flagStatus, header, isSealed, split } from './graph-mime.ts';
 import { GraphPim } from './graph-pim.ts';
 
@@ -12,6 +12,7 @@ export type { GraphOptions } from './graph-http.ts';
 
 const MINUTE = 60_000, PAGE = 100, POLL = 20_000;
 const SIMPLE_LIMIT = 3_000_000; // a request may be 4 MB, and base64 adds a third
+const HOPELESS = 10; // times in a row, each with its own pauses and repeats
 const FILE_LIMIT = 150 * 2 ** 20, CHUNK = 12 * 320 * 1024;
 const FIELDS = 'internetMessageId,conversationId,subject,from,toRecipients,ccRecipients,bccRecipients,replyTo,receivedDateTime,bodyPreview,isRead,isDraft,flag,importance,hasAttachments,categories';
 /** Two things Outlook knows but Graph has no field for: how big a message is, and whether it was replied to or forwarded. */
@@ -54,6 +55,7 @@ export class GraphProvider implements Provider {
   private sentDue = 0;
   private shown = 0;
   private trouble: GraphError | null = null;
+  private failing = { op: 0, times: 0 };
   private spare = 1000;
   private spareAt = Date.now();
 
@@ -322,6 +324,16 @@ export class GraphProvider implements Provider {
 
   // ---- sending changes made here -----------------------------------------------------------------------
   async execute(op: Op) {
+    try { await this.perform(op); }
+    catch (e) {
+      // "Try later" has to be true. If the server keeps failing on this one change while answering others, it won't ever take it, and everything behind it is stuck.
+      const fault = e instanceof GraphError && e.kind === 'retry' && !busy(e.status) && !e.retryAfter;
+      this.failing = fault ? { op: op.id, times: this.failing.op === op.id ? this.failing.times + 1 : 1 } : { op: 0, times: 0 };
+      if (this.failing.times < HOPELESS || !await this.http.get('/me/mailFolders/inbox?$select=id').then(() => true, () => false)) throw e;
+      throw new GraphError('rejected', 'Microsoft 365 could not make that change.', { status: (e as GraphError).status, code: (e as GraphError).code, detail: e });
+    }
+  }
+  private async perform(op: Op) {
     if (this.early.delete(op.id)) return;
     const first = await this.callFor(op);
     if (first === undefined) return this.special(op);
@@ -419,7 +431,8 @@ export class GraphProvider implements Provider {
       }
       case 'folder-rename': {
         const rid = op.remoteKey ?? this.rec(p.folderId)?.remoteId;
-        if (rid) await this.http.call('PATCH', `/me/mailFolders/${enc(rid)}`, { body: { displayName: p.name } });
+        if (rid) try { await this.http.call('PATCH', `/me/mailFolders/${enc(rid)}`, { body: { displayName: p.name } }); }
+        catch (e) { throw e instanceof GraphError && e.status === 409 ? new GraphError('rejected', 'There is already a folder with that name on the server.', { status: 409, code: e.code }) : e; }
         return;
       }
       case 'folder-delete': {
@@ -524,32 +537,36 @@ export class GraphProvider implements Provider {
    * closed, the next try starts by asking the server whether it went, so nobody receives it twice.
    */
   async send(raw: Buffer, _envelope: Envelope): Promise<{ savedToSent: boolean }> {
-    const key = this.kv(`sending:${sha256(raw).slice(0, 32)}`), sent = () => { this.store.setKv(key, null); this.sentDue = Date.now() + 2 * MINUTE; return { savedToSent: true }; };
-    const before = this.store.kv(key);
-    if (before?.startsWith('part ')) await this.discard(before.slice(5));
-    else if (before) { const went = await this.went(raw, before); if (went) return sent(); if (went === null) throw this.unsure(); if (before !== 'direct') { await this.discard(before); } }
+    const key = this.kv(`sending:${sha256(raw).slice(0, 32)}`), before = this.store.kv(key);
+    // Once it has gone, nothing that happens here may make it look as if it hadn't.
+    const sent = () => { this.sentDue = Date.now() + 2 * MINUTE; try { this.store.setKv(key, null); } catch (e) { console.error('sent, but the note about it could not be cleared', e); } return { savedToSent: true }; };
+    if (before?.startsWith('part ')) { const id = before === 'part ?' ? await this.byMessageId(raw, '/me/mailFolders/drafts/messages') : before.slice(5); if (id) await this.discard(id); }
+    else if (before) {
+      const went = await this.went(raw, before).catch(e => { throw Object.assign(e, { uncertain: true }); });
+      if (went) return sent();
+      if (went === null) throw this.unsure();
+      if (before !== 'direct') await this.discard(before);
+    }
+    let state = '';
+    const mark = (s: string) => { state = s; this.store.setKv(key, s); };
     try {
       if (raw.length <= SIMPLE_LIMIT) {
-        this.store.setKv(key, 'direct');
+        mark('direct');
         await this.http.post('/me/sendMail', undefined, { mime: raw.toString('base64'), once: true, timeout: 3 * MINUTE });
       } else {
-        const id = await this.upload(raw, undefined, id => this.store.setKv(key, `part ${id}`));
-        this.store.setKv(key, id);
+        mark('part ?');
+        const id = await this.upload(raw, undefined, id => mark(`part ${id}`));
+        mark(id);
         await this.http.post(`/me/messages/${enc(id)}/send`, undefined, { once: true, timeout: 3 * MINUTE });
       }
-      return sent();
     } catch (e) {
-      const state = this.store.kv(key);
-      if (!state || state.startsWith('part ')) throw e;
-      if (!(e instanceof GraphError) || !e.uncertain) { if (state !== 'direct') await this.discard(state).catch(() => {}); this.store.setKv(key, null); throw e; }
-      for (const ms of [1000, 3000]) {
-        const went = await sleep(ms, this.http.signal).then(() => this.went(raw, state)).catch(() => null);
-        if (went) return sent();
-        if (went === null) throw this.unsure();
-      }
-      e.uncertain = false; // the server has no sign of it, so it's safe to try again
-      throw e;
+      if (state.startsWith('part ')) { if (e instanceof GraphError) e.uncertain = false; throw e; } // nothing has been sent yet
+      if (!(e instanceof GraphError) || !e.uncertain) { if (state !== 'direct') await this.discard(state); this.store.setKv(key, null); throw e; }
+      // The answer was lost. Finding the message proves it went. Not finding it proves nothing, as it can take a while to appear.
+      for (const ms of [1000, 3000]) if (await sleep(ms, this.http.signal).then(() => this.went(raw, state)).catch(() => null)) return sent();
+      throw this.unsure();
     }
+    return sent();
   }
   private unsure() { return new GraphError('offline', 'The connection dropped while this was being sent.', { uncertain: true }); }
   /** true: it went. false: it didn't. null: can't tell. */

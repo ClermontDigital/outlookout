@@ -58,11 +58,11 @@ for (const [name, size] of [['small', 1000], ['large', 5 * MB]] as const) {
     server.fail(last, 'lose'); // it went, but we never hear so
     assert.deepEqual(await c.provider.send(raw, envelope), { savedToSent: true }); assert.equal(server.delivered.length, 1);
   });
-  test(`a ${name} message that never got there can be sent again`, async t => {
+  test(`a ${name} message that never got there: says it isn't sure, and goes once if asked again`, async t => {
     const c = await connect(t), { server } = c; await c.sync();
     const raw = await mail([{ name: 'f.bin', mime: 'application/octet-stream', data: randomBytes(size) }]);
     server.fail(last, 'drop');
-    await assert.rejects(c.provider.send(raw, envelope), (e: any) => e.kind === 'offline' && !e.uncertain); assert.equal(server.delivered.length, 0);
+    await assert.rejects(c.provider.send(raw, envelope), uncertain); assert.equal(server.delivered.length, 0);
     await c.provider.send(raw, envelope); assert.equal(server.delivered.length, 1); assert.equal(server.in('drafts').length, 0);
   });
   test(`a ${name} message, lost answer and then no connection: says it isn't sure, and checks before trying again`, async t => {
@@ -74,6 +74,24 @@ for (const [name, size] of [['small', 1000], ['large', 5 * MB]] as const) {
     assert.deepEqual(await c.provider.send(raw, envelope), { savedToSent: true }); assert.equal(server.delivered.length, 1);
   });
 }
+
+test('trouble here after the server has taken a message never looks like a failed send', async t => {
+  const c = await connect(t), { server } = c; await c.sync();
+  const raw = await mail(), setKv = c.store.setKv.bind(c.store), log = console.error; console.error = () => {}; t.after(() => { console.error = log; });
+  c.store.setKv = (k, v) => { if (v === null && k.includes(':sending:')) throw new Error('database or disk is full'); setKv(k, v); };
+  assert.deepEqual(await c.provider.send(raw, envelope), { savedToSent: true }); assert.equal(server.delivered.length, 1);
+  // The answer to a second try can't be read, and nor can Sent Items: still not a failure.
+  c.store.setKv = setKv; const two = await mail(); server.fail(/sendMail/, 'lose'); server.fail(/^GET /, 'drop', Infinity);
+  await assert.rejects(c.provider.send(two, envelope), uncertain); await assert.rejects(c.provider.send(two, envelope), uncertain); assert.equal(server.delivered.length, 2);
+});
+
+test('an upload that breaks off is not a doubtful send, and leaves no draft behind', async t => {
+  const c = await connect(t), { server } = c; await c.sync();
+  const raw = await mail([{ name: 'f.bin', mime: 'application/octet-stream', data: randomBytes(5 * MB) }]);
+  server.fail(/POST \/me\/messages$/, 'lose'); await assert.rejects(c.provider.send(raw, envelope), (e: any) => e.kind === 'offline' && !e.uncertain);
+  assert.equal(server.in('drafts').length, 1); await c.provider.send(raw, envelope);
+  assert.deepEqual([server.delivered.length, server.in('drafts').length, server.in('sentitems').length], [1, 0, 1]);
+});
 
 test('drafts go up once, are replaced when edited, and leave nothing in Deleted Items', async t => {
   const c = await connect(t), { server } = c; await c.sync();

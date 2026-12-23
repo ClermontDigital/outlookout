@@ -172,6 +172,14 @@ export class GraphPim {
     return this.zone ??= await this.http.get('/me/mailboxSettings/timeZone').then(r => r.value as string || 'UTC', e => { if (e instanceof MailError && ['rejected', 'gone'].includes(e.kind)) return 'UTC'; throw e; });
   }
   async execute(op: Op) {
+    try { await this.perform(op); }
+    catch (e) {
+      // It won't be sent, so read everything again and show what the server has.
+      if (e instanceof MailError && e.kind === 'rejected') this.write(op.kind.startsWith('event') ? 'calendar' : op.kind.startsWith('contact') ? 'contacts' : 'tasks', null);
+      throw e;
+    }
+  }
+  private async perform(op: Op) {
     const kind = op.kind.split('-')[0] as 'event' | 'contact' | 'task', p = op.payload;
     if (op.kind === 'event-respond') return this.respond(p);
     if (op.kind.endsWith('-delete')) {

@@ -68,6 +68,12 @@ test('calendar: what you add, change and delete reaches the server, once', async
   pim.deleteEvent(e.id); await c.sync(); assert.equal(server.events.size, 0); assert.equal(pim.events(day(0), day(9)).length, 0); assert.deepEqual(c.refused, []);
 });
 
+test('calendar: a change the server refuses is put back as it was', async t => {
+  const c = await connect(t), { server } = c, pim = new Pim(c.store); server.addEvent({ subject: 'Theirs', ...span(day(1)) }); await c.sync();
+  pim.saveEvent({ ...pim.events(day(0), day(9))[0]!, subject: 'Mine' }); server.fail(/PATCH/, { status: 403, body: { error: { code: 'ErrorAccessDenied' } } });
+  await c.sync(); assert.equal(c.refused.length, 1); assert.deepEqual(pim.events(day(0), day(9)).map(e => e.subject), ['Theirs']);
+});
+
 test('calendar: a repeated request the server calls a duplicate is matched up, not dropped', async t => {
   const c = await connect(t), { server } = c, pim = new Pim(c.store); server.sameTransaction = 'refuse'; await c.sync();
   const e = pim.saveEvent(input(c.account)); server.fail(/POST \/me\/events$/, 'lose'); await c.sync();

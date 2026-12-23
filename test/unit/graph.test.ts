@@ -223,6 +223,19 @@ test('one wrong answer from the server never empties a folder or removes one', a
   server.dropFolder('Deep'); await c.sync(); assert.throws(() => c.folder('Deep')); assert.equal(c.store.stats().messages, 1500); // really gone
 });
 
+test('a change the server can never take is refused in the end; one it is only too busy for never is', async t => {
+  const c = await connect(t), { server } = c, k = server.add('inbox'), f = server.addFolder('Plans'); server.addFolder('Taken'); await c.sync();
+  const fault = (status: number) => ({ status, headers: { 'Retry-After': '0' }, body: { error: { code: 'ErrorInternalServerError' } } });
+  const tries = async (n: number) => { const op = c.store.nextOp(c.account)!, out: string[] = []; for (let i = 0; i < n; i++) out.push(await c.provider.execute(op).then(() => 'done', (e: MailError) => e.kind)); server.faults = []; return out; };
+  c.store.setRead([c.msg(k)!.id], true);
+  server.fail(/./, fault(500), Infinity); assert.ok((await tries(12)).every(x => x === 'retry'), 'the whole server is in trouble');
+  server.fail(/PATCH/, fault(503), Infinity); assert.ok((await tries(12)).every(x => x === 'retry'), 'busy');
+  server.fail(/PATCH/, fault(500), Infinity); assert.deepEqual(await tries(10), [...Array(9).fill('retry'), 'rejected']);
+  assert.deepEqual(await tries(1), ['done'], 'and it still goes if the server changes its mind'); c.store.opDone(c.store.nextOp(c.account)!.id);
+  server.fail(/PATCH/, fault(501)); c.store.setRead([c.msg(k)!.id], false); assert.deepEqual(await tries(1), ['rejected']); c.store.opDone(c.store.nextOp(c.account)!.id);
+  c.store.renameFolder(c.folder('Plans').id, 'Different'); server.fail(new RegExp(`PATCH /me/mailFolders/${f.id}`), { status: 409, body: { error: { code: 'ErrorFolderExists' } } }); assert.deepEqual(await tries(1), ['rejected']);
+});
+
 test('background downloads leave part of Microsoft\'s allowance for the person', async t => {
   const c = await connect(t), { server } = c, keys = Array.from({ length: 12 }, () => server.add('inbox')); await c.sync();
   Object.assign(c.provider, { spare: 2, spareAt: Date.now() });
