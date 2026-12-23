@@ -57,9 +57,9 @@ export function createEngine(o: EngineOptions) {
   };
   store.vault.onEvent = () => o.emit({ type: 'health' });
 
+  const appId = (provider: 'microsoft' | 'google') => { const s = store.settings(); return provider === 'microsoft' ? s.microsoftClientId || process.env.LOOKOUT_MS_CLIENT_ID : s.googleClientId || process.env.LOOKOUT_GOOGLE_CLIENT_ID; };
   const oauth = (provider: 'microsoft' | 'google') => {
-    const s = store.settings();
-    const clientId = provider === 'microsoft' ? s.microsoftClientId || process.env.LOOKOUT_MS_CLIENT_ID : s.googleClientId || process.env.LOOKOUT_GOOGLE_CLIENT_ID;
+    const s = store.settings(), clientId = appId(provider);
     if (!clientId) throw new Error(`Signing in with ${provider === 'microsoft' ? 'Microsoft' : 'Google'} needs to be set up once for this copy of Lookout. Add the application ID under Options, Advanced.`);
     return { provider, clientId, clientSecret: provider === 'google' ? s.googleClientSecret || undefined : undefined };
   };
@@ -188,7 +188,12 @@ export function createEngine(o: EngineOptions) {
 
   const api: Handlers<EngineApi> = {
     'accounts.list': () => store.accounts().map(a => ({ ...a, status: manager.status(a.id) })),
-    'accounts.detect': email => detect(email),
+    'accounts.detect': async email => {
+      const d = await detect(email);
+      if ((d.kind !== 'microsoft' && d.kind !== 'google') || appId(d.kind)) return d;
+      // Google also takes a password made for one app. Microsoft takes no passwords at all.
+      return d.kind === 'google' ? { ...d, kind: 'imap', config: { ...d.config, auth: 'password' } } : { ...d, needsId: true };
+    },
     'accounts.addImap': async input => {
       const email = input.email.trim();
       if (store.accounts().some(a => a.email.toLowerCase() === email.toLowerCase())) throw new Error('That account is already set up.');

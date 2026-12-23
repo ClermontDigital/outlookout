@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { APP_NAME } from '../../shared/brand.ts';
+import { APP_NAME, DOCS_URL } from '../../shared/brand.ts';
 import type { AccountConfig, Detected, ServerConfig } from '../../shared/types.ts';
 import { isValid } from '../compose/addresses.ts';
 import { call } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
-import { openDialog, toast, useStore } from '../lib/store.ts';
+import { attempt, openDialog, toast, useStore } from '../lib/store.ts';
 import { Button, Field } from '../lib/ui.tsx';
 import { onlyHere } from './Accounts.tsx';
 import { Dialog } from './Frame.tsx';
@@ -31,6 +31,23 @@ function BrowserSignIn({ who, run, onDone }: { who: 'microsoft' | 'google'; run:
   return <><button type="button" className="sign-in" onClick={start} autoFocus><Mark who={who} />Sign in with {NAMES[who]}</button>
     <p className="muted">You sign in on {NAMES[who]}’s own page. {APP_NAME} never sees your password.</p>
     {error && <p className="field-error" role="alert">{error}</p>}</>;
+}
+
+const HOW = `${DOCS_URL}MICROSOFT-365.md`;
+/** Until Lookout comes with its own ID: what to ask for and whom, and a place to put it. */
+function MicrosoftId({ onSaved }: { onSaved: () => void }) {
+  const [id, setId] = useState(''), [error, setError] = useState('');
+  const save = async () => {
+    const value = id.trim().toLowerCase();
+    if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value)) { setError('That isn’t a complete ID. It has 36 characters: groups of letters and numbers with dashes in between.'); return; }
+    if (await attempt(call('settings.set', { microsoftClientId: value }).then(() => true))) onSaved();
+  };
+  return <><div className="note warn"><Icon name="info" /><div><b>Signing in with Microsoft needs an ID first</b>
+      <p>Microsoft only lets people sign in to apps that are registered with it, and this copy of {APP_NAME} isn’t yet.</p>
+      <p>Ask whoever looks after your computers for “the application ID for {APP_NAME}”, and send them the instructions. It’s free and takes about ten minutes.</p>
+      <div className="bar"><Button icon="open" onClick={() => void attempt(call('host.openLink', HOW))}>Open the instructions</Button><Button icon="copy" onClick={() => void attempt(call('host.copyText', HOW).then(() => toast('Link copied. Paste it into a message.')))}>Copy the link</Button></div></div></div>
+    <form id="ms-id" noValidate onSubmit={e => { e.preventDefault(); void save(); }}><Field label="Application ID" hint="For administrators, or once you have been given it. It’s needed once on this computer." error={error}><input autoFocus value={id} onChange={e => { setId(e.target.value); setError(''); }} placeholder="00000000-0000-0000-0000-000000000000" spellCheck={false} aria-invalid={!!error} /></Field></form>
+    <p className="muted">Addresses that aren’t with Microsoft work without it.</p></>;
 }
 
 type Security = ServerConfig['security'];
@@ -83,10 +100,13 @@ export function AddAccount({ onClose }: { onClose: () => void }) {
       <button type="button" className="row-link" onClick={() => openDialog('import', { kind: 'pst' })}><Icon name="arrow_import" /><span><b>Import an Outlook data file</b><small>Bring in mail from a .pst or .ost file, even one Outlook can’t open any more</small></span><Icon name="chevron_right" size={16} /></button>
     </form>;
     footer = <><Button onClick={onClose}>{first ? 'Not now' : 'Cancel'}</Button><Button primary type="submit" form="add" disabled={busy}>{busy ? 'Looking up settings…' : 'Continue'}</Button></>;
+  } else if (step === 'signin' && found?.needsId) {
+    body = <><p className="who"><Icon name="mail" />{email}</p><MicrosoftId onSaved={() => setFound({ ...found, needsId: false })} /></>;
+    footer = <><Button onClick={back}>Back</Button><Button primary type="submit" form="ms-id">Save and continue</Button></>;
   } else if (step === 'signin' && oauth) {
     body = <><p className="who"><Icon name="mail" />{email}</p>{found!.note && <p className="note">{found!.note}</p>}
       <BrowserSignIn who={oauth} run={() => call('accounts.addOAuth', { provider: oauth, email: email.trim(), name: name.trim() || undefined })} onDone={() => setStep('done')} />
-      <p className="muted"><button type="button" className="link" onClick={() => { setFound({ ...found!, kind: 'imap', note: undefined }); setManual(true); }}>Use a password and server settings instead</button></p></>;
+      {oauth === 'google' && <p className="muted"><button type="button" className="link" onClick={() => { setFound({ ...found!, kind: 'imap', note: undefined }); setManual(true); }}>Use a password and server settings instead</button></p>}</>;
     footer = <Button onClick={back}>Back</Button>;
   } else if (step === 'signin') {
     body = <form id="add" noValidate onSubmit={e => { e.preventDefault(); void signIn(); }}>

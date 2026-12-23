@@ -184,6 +184,7 @@ export interface JobProgress {
 export interface Detected {
   kind: 'microsoft' | 'google' | 'imap' | 'unknown'; provider: string;
   config: AccountConfig; note?: string;
+  /** Microsoft only lets registered apps sign in, and this copy of Lookout doesn't have its registration's ID. */ needsId?: boolean;
 }
 
 export type LookoutEvent =
