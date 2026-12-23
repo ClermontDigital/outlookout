@@ -112,7 +112,7 @@ test('export and import again: the same bytes, flags and folders', async () => {
   const t = open(); await t.finish(t.jobs.startImport('mbox', [out])); assert.deepEqual(t.tree(), { out: 1, 'out/Sub / 100%': 1 }); assert.deepEqual(raws(t), raws(s));
   const [m] = t.all('out'); assert.deepEqual([m!.isRead, m!.flag, m!.isAnswered], [true, 1, true]);
   const to = path.join(dir, 'files'); mkdirSync(to); for (let i = 0; i < 2; i++) { end = await s.finish(s.jobs.startExport(box.id, 'eml', to)); assert.equal(end.state, 'done', end.message); }
-  assert.deepEqual(readdirSync(to).sort(), ['Box', 'Box (2)']); assert.deepEqual(readdirSync(path.join(to, 'Box')).sort(), ['2020-03-03 CON a b.eml', 'Sub 100%']);
+  assert.deepEqual(readdirSync(to).sort(), ['Box', 'Box (2)']); assert.deepEqual(readdirSync(path.join(to, 'Box')).sort(), [`2020-03-${String(new Date(Date.UTC(2020, 2, 3, 10, 20, 30)).getDate()).padStart(2, '0')} CON a b.eml`, 'Sub 100%'], 'named by the day it was here');
   const u = open(); await u.finish(u.jobs.startImport('eml', [path.join(to, 'Box')])); assert.deepEqual(raws(u), raws(s));
 });
 
