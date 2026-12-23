@@ -161,6 +161,17 @@ test('slows down when told to, for exactly as long as told', async t => {
   await assert.rejects(c.sync(true), (e: MailError) => e.kind === 'retry' && e.retryAfter === 600_000);
 });
 
+test('many downloads at once: four at a time, and all of them pause when one is told to', async t => {
+  const c = await connect(t), { server } = c, keys = Array.from({ length: 24 }, () => server.add('inbox'));
+  await c.sync(); server.latency = 15; server.requests = [];
+  const all = () => Promise.all(keys.map(k => c.provider.fetchBody(c.msg(k)!)));
+  assert.equal((await all()).filter(b => /full text of/.test(b.toString())).length, 24);
+  assert.equal(server.peak, 4); assert.equal(server.requests.length, 24, 'none had to be repeated');
+  server.throttle(new RegExp(`${keys[5]}=.*value`), 0.4); await all();
+  assert.equal(server.early, 0, 'asked again too soon');
+  server.expireAccess(); await all(); assert.equal(server.refreshes, 1, 'renewed the sign-in once, not once each');
+});
+
 test('an expired sign-in is renewed once; a withdrawn one asks the person', async t => {
   const c = await connect(t), { server } = c; server.add('inbox');
   await c.sync(); assert.equal(server.refreshes, 0);

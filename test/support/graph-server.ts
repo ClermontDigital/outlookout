@@ -58,7 +58,7 @@ export class GraphServer {
   access = 'access-0'; refresh = 'refresh-0'; revoked = false; noPermanentDelete = false; noExtended = false; noAnswered = false; namedContacts = false; sameTransaction: 'return' | 'refuse' = 'return';
   /** Repeat items between pages and slip in empty pages, as the documentation warns can happen. */
   untidy = false; latency = 0; zone = 'AUS Eastern Standard Time'; me = 'me@contoso.com';
-  private seq = 0; private n = 0; private active = 0; private quiet = 0;
+  private seq = 0; private n = 0; private active = 0; private quiet = [0, 0];
   private tokens = new Map<string, Token>();
   private uploads = new Map<string, { msg: string; file: Omit<File, 'data'>; size: number; got: Buffer[]; at: number }>();
   private server = createServer((q, r) => void this.serve(q, r));
@@ -111,7 +111,7 @@ export class GraphServer {
   // ---- the wire -----------------------------------------------------------------------------------------
   private async serve(q: IncomingMessage, r: ServerResponse) {
     const send = (x: Reply) => { if (r.destroyed) return; const raw = Buffer.isBuffer(x.body) ? x.body : x.body === undefined ? '' : JSON.stringify(x.body); r.writeHead(x.status, { 'content-type': Buffer.isBuffer(x.body) ? 'text/plain' : 'application/json', ...x.headers }).end(raw); };
-    const chunks: Buffer[] = [];
+    const chunks: Buffer[] = [], came = Date.now();
     this.active++; this.peak = Math.max(this.peak, this.active);
     try {
       for await (const c of q) chunks.push(c);
@@ -122,7 +122,7 @@ export class GraphServer {
       if (this.active > 4) return send(new Refusal(429, 'ApplicationThrottled', 'Application is over its MailboxConcurrency limit.', { 'Retry-After': '1' }).reply);
       if (headers.authorization !== `Bearer ${this.access}`) return send({ status: 401, body: { error: { code: 'InvalidAuthenticationToken', message: 'Access token has expired or is not yet valid.' } } });
       if (data.length > 4 * 2 ** 20) return send(new Refusal(413, 'RequestEntityTooLarge').reply);
-      if (Date.now() < this.quiet) this.early++;
+      if (came > this.quiet[0]! && came < this.quiet[1]!) this.early++;
       const path = q.url!.slice('/v1.0'.length), type = headers['content-type'] ?? '';
       const body = !data.length ? undefined : type.startsWith('application/json') ? JSON.parse(data.toString()) : type.startsWith('text/plain') ? mime(data.toString()) : no(415, 'UnsupportedMediaType');
       if (path === '/$batch') { this.requests.push({ method: 'POST', path, headers, body, batched: false }); send(this.act('POST', path, () => null, r) ?? await this.batch(body)); return; }
@@ -138,7 +138,7 @@ export class GraphServer {
     if (f.act === 'drop') { r?.destroy(); return { status: 0 }; }
     if (f.act === 'lose') { const done = run(); if (done instanceof Promise) return done.then(() => { r?.destroy(); return { status: 0 }; }); r?.destroy(); return { status: 0 }; }
     if (typeof f.act === 'function') { const change = f.act, done = run(); return done instanceof Promise ? done.then(x => change(x as Reply)) : change(done as Reply); }
-    if (f.act.status === 429) this.quiet = Date.now() + Number(f.act.headers?.['Retry-After'] ?? 0) * 1000 - 5;
+    if (f.act.status === 429) this.quiet = [Date.now() + 50, Date.now() + Number(f.act.headers?.['Retry-After'] ?? 0) * 1000 - 5]; // what was already on its way doesn't count
     return f.act;
   }
   private async one(method: string, path: string, headers: Record<string, string>, body: any, batched: boolean, r?: ServerResponse): Promise<Reply> {
