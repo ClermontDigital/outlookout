@@ -2,7 +2,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { connect, type AddressInfo } from 'node:net';
 import { MailError } from '../../src/engine/provider.ts';
 import type { Secret } from '../../src/engine/store/mailstore.ts';
 import { adminConsentUrl, freshToken, GOOGLE_SCOPES, GRAPH_SCOPES, signIn, type OAuthApp } from '../../src/engine/sync/oauth.ts';
@@ -66,6 +66,30 @@ test('ignores forged, misdirected and repeated answers', async () => {
   assert.deepEqual(seen, [400, 400, 404, 405, 200, 400]);
   assert.equal(calls.at(-1)!.get('code'), 'good');
   assert.match(redirect, /localhost/);
+});
+
+test('nothing another program sends to the sign-in page can stop Lookout or the sign-in', async () => {
+  let nonce = '';
+  answer = () => ({ body: { access_token: 'a', refresh_token: 'r', id_token: idToken({ aud: 'app-1', nonce, email: 'a@b.co' }) } });
+  /** Bytes exactly as given, which fetch would tidy up. */
+  const raw = (port: number, text: string, hangUp = false) => new Promise<number>(done => {
+    let got = ''; const s = connect(port, '127.0.0.1', () => { s.write(text); if (hangUp) s.destroy(); });
+    s.setTimeout(3000, () => s.destroy()); s.on('data', d => { got += d; }); s.on('error', () => {}); s.on('close', () => done(Number(/^HTTP\/1\.1 (\d+)/.exec(got)?.[1] ?? 0)));
+  });
+  const line = (first: string, more = '') => `${first} HTTP/1.1\r\nHost: localhost\r\n${more}\r\n`, got: Record<string, number> = {};
+  const r = await signIn({ ...app(), openUrl: async url => {
+    const q = new URL(url).searchParams, port = Number(new URL(q.get('redirect_uri')!).port), state = q.get('state')!; nonce = q.get('nonce')!;
+    for (const [name, text] of Object.entries({
+      slashes: line('GET //'), three: line('GET ///'), backslash: line('GET /\\'), bracket: line('GET //[::1'), address: line('GET http://[/'), 'slashes with a code': line(`GET //?code=c&state=x`),
+      encoding: line('GET /?code=%E0%A4%A&state=%zz'), 'no state': line('GET /?code=c'), 'two states': line('GET /?state=a&state=b'), 'odd bytes': line('GET /?state=\u0001'), star: line('OPTIONS *'), method: line('DELETE //'), post: line('POST /', 'Content-Length: 5\r\n') + 'hello',
+      upgrade: line('GET //', 'Connection: Upgrade\r\nUpgrade: websocket\r\n'), tunnel: line('CONNECT //'), unknown: line('BREW /'), nonsense: 'hello\r\n\r\n', huge: line(`GET /?state=${'x'.repeat(200_000)}`),
+    })) got[name] = await raw(port, text);
+    await raw(port, line('GET //'), true); await raw(port, 'GET / HT', true);
+    void fetch(`http://127.0.0.1:${port}/?${new URLSearchParams({ code: 'good', state })}`);
+  } });
+  assert.equal(r.email, 'a@b.co'); assert.equal(calls.at(-1)!.get('code'), 'good');
+  const { star, method, post, tunnel, huge, ...rest } = got;
+  assert.deepEqual([star, method, post, tunnel, huge], [404, 400, 405, 0, 431]); assert.deepEqual([...new Set(Object.values(rest))], [400], JSON.stringify(rest));
 });
 
 test('rejects a reply meant for another app or another attempt', async () => {

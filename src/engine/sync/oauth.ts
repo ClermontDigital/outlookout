@@ -106,7 +106,12 @@ const random = () => randomBytes(32).toString('base64url');
 
 /** localhost may mean 127.0.0.1 or ::1 depending on the computer, so answer on both. Neither is reachable from outside. */
 async function listen(handler: (q: IncomingMessage, r: ServerResponse) => void): Promise<{ servers: Server[]; port: number }> {
-  const open = (host: string, port: number) => new Promise<Server>((yes, no) => { const s = createServer(handler); s.once('error', no); s.listen({ host, port, exclusive: true }, () => { s.removeListener('error', no); yes(s); }); });
+  // Any program on this computer can send anything here. Nothing it sends may stop Lookout.
+  const guarded = (q: IncomingMessage, r: ServerResponse) => {
+    r.on('error', () => {});
+    try { handler(q, r); } catch { if (r.headersSent) r.destroy(); else r.writeHead(400, { connection: 'close' }).end(); }
+  };
+  const open = (host: string, port: number) => new Promise<Server>((yes, no) => { const s = createServer(guarded); s.on('error', no); s.listen({ host, port, exclusive: true }, () => yes(s)); });
   for (let tries = 0; ; tries++) {
     const v4 = await open('127.0.0.1', 0), port = (v4.address() as AddressInfo).port;
     try { return { servers: [v4, await open('::1', port)], port }; }
@@ -124,7 +129,9 @@ export async function signIn(o: OAuthApp & { loginHint?: string; openUrl: (url: 
   let used = false;
   const { servers, port } = await listen((req, res) => {
     const reply = (status: number, title: string, text: string) => res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'", connection: 'close' }).end(page(title, text));
-    const url = new URL(req.url ?? '/', 'http://localhost'), q = url.searchParams;
+    const url = URL.parse(req.url ?? '/', 'http://localhost');
+    if (!url) return reply(400, 'Nothing here', 'You can close this tab.');
+    const q = url.searchParams;
     if (url.pathname !== '/') return reply(404, 'Nothing here', 'You can close this tab.');
     if (req.method !== 'GET') return reply(405, 'Nothing here', 'You can close this tab.');
     // Anything without the secret we sent out isn't an answer to our question. Ignore it and keep waiting.
