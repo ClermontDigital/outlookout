@@ -24,7 +24,7 @@ export class Composer {
     const src = input.sourceId !== undefined && input.mode !== 'new' ? await this.source(input.sourceId) : null;
     const accounts = store.accounts();
     const accountId = input.accountId ?? src?.m.accountId ?? (accounts.find(a => a.kind !== 'local') ?? accounts[0]!).id;
-    const d: Data = { mode: input.mode, sourceId: input.sourceId ?? null, to: input.to ?? [], cc: [], bcc: [], subject: '', html: '', importance: 1, readReceipt: false, savedAt: Date.now() };
+    const d: Data = { mode: input.mode, sourceId: input.sourceId ?? null, to: input.to ?? [], cc: [], bcc: [], subject: '', html: '', importance: 1, readReceipt: false, savedAt: 0 };
     if (input.mailto) Object.assign(d, readMailto(input.mailto));
     const sigId = src ? s.signatureReply : s.signatureNew, sig = s.signatures.find(x => x.id === sigId)?.html;
     d.html = `${d.html || '<p><br></p>'}${sig ? `<div id="lookout-signature">${sig}</div>` : ''}`;
@@ -97,6 +97,7 @@ export class Composer {
   attach(id: number, files: { name: string; mime: string; data: Uint8Array; cid?: string }[]): Draft {
     const { store } = this, d = this.data(id), m = store.message(id);
     if (!d || !m) throw new Error('This draft no longer exists.');
+    d.savedAt ||= Date.now(); store.db.run('UPDATE drafts SET data=? WHERE message_id=?', JSON.stringify(d), id);
     const total = this.files(id).reduce((n, f) => n + f.size, 0) + files.reduce((n, f) => n + f.data.length, 0);
     if (total > 150 * 2 ** 20) throw new Error('Attachments can\'t add up to more than 150 MB. Share large files with a link instead.');
     const refs = store.content.put(files.map(f => ({ raw: f.data, origin: { account: m.accountId, folder: '', role: null, remoteId: null, received: Date.now(), isRead: true, flag: 0, kind: 'file' as const } })));
@@ -130,7 +131,8 @@ export class Composer {
   async close(id: number): Promise<void> {
     const { store } = this, d = this.data(id), m = store.message(id);
     if (!d || !m || store.db.get('SELECT 1 FROM outbox WHERE message_id=?', id)) return;
-    const untouched = !d.to.length && !d.cc.length && !d.bcc.length && !d.subject && !this.files(id).length && !previewOf({ html: d.html.replace(/<div id="lookout-signature">[\s\S]*?<\/div>/, '') } as Parsed);
+    // Opened and closed without typing anything: there is nothing to keep.
+    const untouched = !d.savedAt || (!d.to.length && !d.cc.length && !d.bcc.length && !d.subject && !this.files(id).length && !previewOf({ html: d.html.replace(/<div id="lookout-signature">[\s\S]*?<\/div>/, '') } as Parsed));
     if (untouched) { this.discard(id); return; }
     const raw = await this.build(id, d, false), p = await parseMail(raw);
     if (!this.data(id)) return; // sent or discarded while this was being built

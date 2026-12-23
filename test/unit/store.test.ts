@@ -1,0 +1,151 @@
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { closeSync, copyFileSync, existsSync, mkdtempSync, openSync, readdirSync, rmSync, statSync, writeSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { summarize } from '../../src/engine/mime.ts';
+import { DatabaseSync } from 'node:sqlite';
+import { imapKey, MailStore, type RemoteMessage } from '../../src/engine/store/mailstore.ts';
+import type { MessageQuery } from '../../src/shared/types.ts';
+
+const temp = (t: { after(fn: () => void): void }) => { const d = mkdtempSync(path.join(tmpdir(), 'lookout-store-')); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
+const verify = async (f: string) => { const d = new DatabaseSync(f); try { return d.prepare('PRAGMA integrity_check').all().map(r => r.integrity_check as string).filter(x => x !== 'ok'); } catch (e) { return [(e as Error).message]; } finally { d.close(); } };
+const mail = (n: number, extra: Partial<RemoteMessage> = {}): RemoteMessage => ({ remoteId: `r${n}`, messageId: `<m${n}@example.com>`, subject: `Subject ${n}`, from: { name: `Sender ${n % 7}`, address: `s${n % 7}@example.com` }, to: [{ name: 'Me', address: 'me@example.com' }], received: Date.now() - n * 60_000, size: 1000, isRead: n % 3 !== 0, flag: 0, hasAttachments: n % 5 === 0, ...extra });
+const raw = (n: number) => Buffer.from(`From: Sender ${n} <s${n}@example.com>\r\nTo: me@example.com\r\nSubject: Subject ${n}\r\nMessage-ID: <m${n}@example.com>\r\nDate: Tue, 22 Dec 2026 10:00:00 +1000\r\n\r\nBody number ${n} ${'text '.repeat(200)}`);
+const q = (folder: number | 'inboxes', extra: Partial<MessageQuery> = {}): MessageQuery => ({ folder, filter: 'all', sort: 'date', desc: true, ...extra });
+const scribble = (file: string, from = 0.1, to = 0.9) => { const size = statSync(file).size, fd = openSync(file, 'r+'); for (let at = Math.floor(size * from); at < size * to; at += 8192) writeSync(fd, Buffer.alloc(3000, 0xa5), 0, 3000, at); closeSync(fd); };
+const graph = (s: MailStore) => { const id = s.addAccount({ kind: 'graph', email: 'me@example.com', name: 'Me', config: {} }); return { id, inbox: s.role(id, 'inbox').id, sent: s.role(id, 'sent').id, trash: s.role(id, 'trash').id }; };
+
+test('counts always match the messages, through adds, moves, reads and deletes', t => {
+  const s = new MailStore(temp(t)), a = graph(s);
+  s.upsert(a.inbox, Array.from({ length: 300 }, (_, i) => mail(i)));
+  s.upsert(a.inbox, Array.from({ length: 300 }, (_, i) => mail(i))); // the same again changes nothing
+  const ids = s.ids(q(a.inbox), 0, 300);
+  s.setRead(ids.slice(0, 50), true); s.setRead(ids.slice(100, 120), false); s.move(ids.slice(0, 30), a.trash); s.remove(ids.slice(30, 40)); s.remove(ids.slice(40, 45), true); s.undo(); s.undo();
+  for (const f of s.folders()) {
+    const real = s.db.get<{ n: number; u: number }>('SELECT COUNT(*) n, COALESCE(SUM(is_read=0),0) u FROM messages WHERE folder_id=?', f.id)!;
+    assert.deepEqual([f.total, f.unread], [real.n, real.u], f.name);
+  }
+  s.close();
+});
+
+test('changes made here survive a sync that has not heard about them', t => {
+  const s = new MailStore(temp(t)), a = graph(s);
+  s.upsert(a.inbox, [mail(3), mail(4), mail(5)]);
+  const [x, y, z] = s.ids(q(a.inbox), 0, 3) as [number, number, number];
+  s.setRead([x], true); s.move([y], a.trash); s.remove([z], true);
+  s.upsert(a.inbox, [mail(3), mail(4), mail(5)]);
+  s.updateStates(a.id, [{ remoteId: 'r3', isRead: false }]);
+  assert.equal(s.message(x)!.isRead, true);
+  assert.equal(s.message(y)!.folderId, a.trash);
+  assert.equal(s.message(z), null);
+  assert.equal(s.folder(a.inbox).total, 1);
+  assert.deepEqual([s.nextOp(a.id)!.kind, s.pendingOps(a.id)], ['read', 3]);
+  s.close();
+});
+
+test('a message moved on another device keeps its downloaded content', t => {
+  const s = new MailStore(temp(t)), a = graph(s);
+  const [id] = s.upsert(a.inbox, [mail(1)]); s.saveBodies([{ id: id!, raw: raw(1) }]);
+  s.removeRemote(a.inbox, ['r1']); const [again] = s.upsert(a.trash, [mail(1)]);
+  assert.equal(s.raw(again!)!.toString(), raw(1).toString());
+  s.close();
+});
+
+test('an IMAP folder renumbered by the server is matched up again without duplicates', t => {
+  const s = new MailStore(temp(t)), a = graph(s), at = (n: number, uid: number) => mail(n, { uid, remoteId: imapKey(a.inbox, uid) });
+  s.upsert(a.inbox, [at(1, 10), at(2, 11), at(3, 12)]);
+  const before = s.ids(q(a.inbox), 0, 9); s.saveBodies([{ id: before[0]!, raw: raw(1) }]);
+  s.forgetRemoteIds(a.inbox); s.upsert(a.inbox, [at(1, 501), at(2, 502)]); s.dropUnmatched(a.inbox);
+  assert.deepEqual(s.ids(q(a.inbox), 0, 9), before.slice(0, 2));
+  assert.equal(s.message(before[0]!)!.uid, 501); assert.ok(s.raw(before[0]!));
+  s.close();
+});
+
+test('search understands Outlook syntax and never fails on odd input', async t => {
+  const s = new MailStore(temp(t)), a = graph(s);
+  s.upsert(a.inbox, [mail(1, { subject: 'Quarterly budget' }), mail(2, { subject: 'Lunch', hasAttachments: true, isRead: false }), mail(5, { subject: 'Café bookings', isRead: true })]);
+  s.search.add(s.messages(s.ids(q(a.inbox), 0, 9)).map(m => ({ id: m.id, subject: m.subject, sender: `${m.fromName} ${m.fromAddr}`, recipients: 'me@example.com', body: m.subject === 'Lunch' ? 'the budget is attached' : '', files: '' })));
+  const find = (search: string) => s.page(q(a.inbox, { search }), 0, 9).map(m => m.subject);
+  assert.deepEqual(find('budget'), ['Quarterly budget', 'Lunch']);
+  assert.deepEqual(find('subject:budget'), ['Quarterly budget']);
+  assert.deepEqual(find('hasattachment:yes is:unread'), ['Lunch']);
+  assert.deepEqual(find('cafe'), ['Café bookings']);
+  assert.deepEqual(find('budget -lunch'), ['Quarterly budget']);
+  assert.deepEqual(find('lunch OR quarterly'), ['Quarterly budget', 'Lunch']);
+  assert.deepEqual(find('from:"Sender 5"'), ['Café bookings']);
+  assert.equal(find('received:today').length, 3);
+  for (const odd of ['"', '(((', 'from:', 'AND OR NOT', '*', '\\', "'; DROP TABLE messages;--", 'a:b:c', '-', '日本語', '-"', 'OR', 'subject:(', 'x*y^2', 'NEAR(a b)', '{subject}:x']) assert.doesNotThrow(() => find(odd), odd);
+  s.close();
+});
+
+test('a damaged search file is thrown away and rebuilt, losing nothing', t => {
+  const dir = temp(t); let s = new MailStore(dir); const a = graph(s);
+  s.upsert(a.inbox, Array.from({ length: 200 }, (_, i) => mail(i)));
+  s.search.add(s.messages(s.ids(q(a.inbox), 0, 200)).map(m => ({ id: m.id, subject: m.subject, sender: '', recipients: '', body: 'words '.repeat(50), files: '' })));
+  s.close(); scribble(path.join(dir, 'search.db'), 0, 1);
+  s = new MailStore(dir);
+  assert.equal(s.folder(a.inbox).total, 200);
+  assert.equal(s.db.get<{ n: number }>('SELECT COUNT(*) n FROM messages WHERE index_state=0')!.n, 200);
+  s.close();
+});
+
+test('a damaged index is replaced by the last good backup, then topped up from stored content', async t => {
+  const dir = temp(t); let s = new MailStore(dir); const a = graph(s);
+  const save = (from: number, to: number) => { for (let n = from; n < to; n++) { const [id] = s.upsert(a.inbox, [mail(n)]); s.saveBodies([{ id: id!, raw: raw(n) }]); } };
+  save(0, 60); assert.equal(await s.backup(verify), 'ok');
+  save(60, 100); // arrived after the backup
+  s.db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); s.content.close(); s.db.close(); // no clean-shutdown mark, as after a crash
+  scribble(path.join(dir, 'mail.db'));
+  s = new MailStore(dir);
+  assert.equal(s.vault.restored, true);
+  assert.equal(await s.reconcile(summarize), 40);
+  assert.equal(s.folder(a.inbox).total, 100);
+  for (const id of s.ids(q(a.inbox), 0, 100)) assert.ok(s.raw(id));
+  assert.ok(readdirSync(path.join(dir, 'quarantine')).length, 'the damaged file is kept');
+  s.close();
+});
+
+test('with the index and every backup gone, mail and accounts come back from the content files', async t => {
+  const dir = temp(t); let s = new MailStore(dir); const a = graph(s), local = s.localId(), folder = s.createFolder(local, null, 'Old projects');
+  for (let n = 0; n < 40; n++) { const id = s.insert(local, folder.id, { ...mail(n), remoteId: null }); s.saveBodies([{ id, raw: raw(n) }]); }
+  s.setSettings({ theme: 'clermont-digital' }); s.close();
+  for (const f of ['mail.db', 'search.db']) rmSync(path.join(dir, f)); rmSync(path.join(dir, 'backup'), { recursive: true });
+  s = new MailStore(dir); await s.reconcile(summarize);
+  assert.deepEqual(s.accounts().map(x => x.email).sort(), ['', 'me@example.com']);
+  assert.equal(s.settings().theme, 'clermont-digital');
+  const back = s.folders(local).find(f => f.name === 'Old projects')!;
+  assert.equal(back.total, 40); assert.ok(a);
+  s.close();
+});
+
+test('damage to one content file loses only what was hit; the rest is recovered and the gaps are fetched again', async t => {
+  const dir = temp(t), s = new MailStore(dir, { shardLimit: 200_000 }), a = graph(s);
+  const big = (n: number) => Buffer.concat([raw(n), randomBytes(6000)]);
+  for (let n = 0; n < 120; n++) { const [id] = s.upsert(a.inbox, [mail(n)]); s.saveBodies([{ id: id!, raw: big(n) }]); }
+  const files = s.content.list(); assert.ok(files.length >= 3, `${files.length} files`);
+  s.content.close(); scribble(path.join(dir, 'content', '0002.db'), 0.45, 0.5);
+  assert.equal(await s.content.verify(2), false);
+  await s.repairContent(2);
+  const all = s.messages(s.ids(q(a.inbox), 0, 200)), whole = all.filter(m => m.bodyState === 1), again = s.wanted(a.id, 500);
+  assert.equal(whole.length + again.length, 120);
+  assert.ok(again.length > 0 && again.length < 30, `${again.length} to fetch again`);
+  for (const m of whole) assert.ok(s.raw(m.id));
+  s.close();
+});
+
+test('a second copy of the app cannot open the same mailbox', t => {
+  const dir = temp(t), s = new MailStore(dir);
+  assert.throws(() => new MailStore(dir), /already using this mailbox/);
+  assert.equal(existsSync(path.join(dir, 'quarantine', 'mail.db')), false);
+  s.close();
+});
+
+test('backups are pruned and each one opens on its own', async t => {
+  const dir = temp(t), s = new MailStore(dir), a = graph(s); s.upsert(a.inbox, [mail(1)]);
+  for (let i = 0; i < 5; i++) { assert.equal(await s.backup(verify), 'ok'); await new Promise(r => setTimeout(r, 5)); }
+  const b = s.vault.backups(); assert.ok(b.length <= 3);
+  const copy = path.join(dir, 'copy.db'); copyFileSync(b[0]!.file, copy); assert.deepEqual(await verify(copy), []);
+  s.close();
+});
