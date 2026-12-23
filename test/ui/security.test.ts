@@ -14,6 +14,8 @@ import { launch } from './app.ts';
 // Messages written by someone who means harm, shown in the real app. Everything they try to reach is on this computer.
 const win = process.platform === 'win32', mac = process.platform === 'darwin';
 let app: ElectronApplication, page: Page, data: string, web = '', leftover = '', inUse = '';
+/** Lookout's own. On Windows app.process() is the command prompt that started it. */
+const pid = () => app.evaluate(() => process.pid);
 const files = mkdtempSync(path.join(tmpdir(), 'lookout-sec-')), log = path.join(files, 'net.json'), asked: { url: string; cookie: string }[] = []; let tag = 0;
 const server = http.createServer((q, r) => {
   asked.push({ url: q.url!, cookie: [q.headers.cookie, q.headers['if-none-match']].filter(Boolean).join() });
@@ -112,7 +114,7 @@ test('only ordinary files open from a message, marked as coming from the interne
   await show(id, async w => { assert.equal(await w.getByText('Save to open', { exact: true }).count(), 3); });
   for (const i of [0, 1, 2]) await assert.rejects(call(page, 'host.openAttachment', id, i), /could be unsafe/); assert.deepEqual(await opened(), []);
   await call(page, 'host.openAttachment', id, 3); const [file] = await opened(); assert.equal(path.basename(file!), 'plan.pdf'); assert.equal(readFileSync(file!, 'utf8').trim(), 'hello');
-  assert.match(path.basename(path.dirname(file!)), new RegExp(`^lookout-open-${app.process().pid}-.{6}$`)); assert.ok(mark(file!), 'marked'); if (!win) assert.equal(statSync(path.dirname(file!)).mode & 0o777, 0o700);
+  assert.match(path.basename(path.dirname(file!)), new RegExp(`^lookout-open-${await pid()}-.{6}$`)); assert.ok(mark(file!), 'marked'); if (!win) assert.equal(statSync(path.dirname(file!)).mode & 0o777, 0o700);
   rmSync(path.dirname(file!), { recursive: true }); await call(page, 'host.openAttachment', id, 3); assert.equal(existsSync((await opened())[0]!), true, 'also after the system cleared the folder');
   const saved = path.join(files, 'saved.eml'); await choose([saved]); await call(page, 'host.saveText', 'A message.eml', 'Subject: x\r\n\r\nx'); assert.ok(mark(saved), 'a saved message is marked too');
 });
@@ -129,7 +131,7 @@ test('importing and exporting through the real dialogs works again and again, al
   const eml = path.join(files, 'again.eml'), late = path.join(files, 'late.eml'), out = path.join(files, 'out.mbox'), nowhere = path.join(files, 'no such folder', 'out.mbox'), text = (n: string) => `From: a@example.com\r\nSubject: ${n}\r\nMessage-ID: <${n}@again.example>\r\n\r\nHi`; writeFileSync(eml, text('Again'));
   const dialog = page.getByRole('dialog'), press = (name: string) => dialog.getByRole('button', { name, exact: true }).click(), says = (t: string) => dialog.getByText(t, { exact: true }).waitFor(), file = (tile: string) => page.getByRole('button', { name: tile }).click();
   await page.getByRole('button', { name: 'File', exact: true }).click(); await page.getByText('Open & Export', { exact: true }).click();
-  await file('Import other mail'); await dialog.getByText('Single messages').click();
+  await file('Import other mail'); await dialog.getByText('Single messages', { exact: true }).click();
   for (const _ of [1, 2]) { await choose([eml]); await press('Choose files…'); await says('Import finished'); await press('Import more'); }
   await choose([late]); await press('Choose files…'); await says('That didn’t finish'); await press('Import more');
   writeFileSync(late, text('Late')); await press('Choose files…'); await says('Import finished'); await press('Done');
@@ -152,7 +154,7 @@ test('opening a message looks up no addresses, and closing Lookout leaves no att
   // Pages of our own that ask for it outright: one with the hint alone, and one that really does load something, to show the record works.
   await app.evaluate(async ({ BrowserWindow }, [hint, seen]) => { for (const h of [hint!, seen!]) { const w = new BrowserWindow({ show: false }); await w.loadURL(`data:text/html,${encodeURIComponent(h)}`); await new Promise(r => setTimeout(r, 700)); w.destroy(); } }, [`<link ${link('switch')}>`, '<img src="http://seen.leak.test/x.gif">']);
   await call(page, 'host.openAttachment', await mail(`${part('a.pdf')}--b--\r\n`, [], 'multipart/mixed; boundary=b'), 0);
-  const ours = await app.evaluate(({ app }) => app.getPath('temp')), mine = readdirSync(ours).filter(n => n.startsWith(`lookout-open-${app.process().pid}-`)); assert.equal(mine.length, 1);
+  const own = `lookout-open-${await pid()}-`, ours = await app.evaluate(({ app }) => app.getPath('temp')), mine = readdirSync(ours).filter(n => n.startsWith(own)); assert.equal(mine.length, 1);
   assert.equal(existsSync(leftover), false, 'what an earlier copy left is cleared'); assert.equal(existsSync(inUse), true, 'what a running copy has open is not');
   const running = app.process(); await app.evaluate(({ app }) => { app.quit(); }).catch(() => {}); await until('Lookout to close', async () => running.exitCode !== null || running.signalCode !== null);
   assert.equal(existsSync(path.join(ours, mine[0]!)), false);

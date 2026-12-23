@@ -137,7 +137,7 @@ test('nothing is cut off or overlapping in the smallest window, in every style',
     for (const { id: skin } of SKINS) for (const ribbon of ['classic', 'simplified']) {
       await set({ skin, ribbon }); await pause(350);
       for (const tab of ['Home', 'Send / Receive', 'Folder', 'View', 'Help']) {
-        await page.getByRole('tab', { name: tab, exact: true }).click(); await pause(60);
+        await page.getByRole('tab', { name: tab, exact: true }).click(); await pause(60); await page.evaluate(() => Promise.allSettled(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished)));
         const wrong = await page.evaluate(() => {
           const seen = [...document.querySelectorAll('.ribbon button')].filter(e => !e.closest('.rb-measure, .ghost') && e.checkVisibility()).map(e => ({ e, r: e.getBoundingClientRect() })), out: string[] = [];
           for (const { e, r } of seen) if (r.left < 0 || r.right > innerWidth + 1) out.push(`outside: ${e.textContent}`);
