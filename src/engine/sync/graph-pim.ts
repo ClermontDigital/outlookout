@@ -18,13 +18,16 @@ const lostPlace = (e: unknown) => e instanceof GraphError && (e.status === 410 |
 
 const moment = (d: any) => Date.parse(`${String(d?.dateTime ?? '').slice(0, 23).replace(/Z$/, '')}Z`) || 0;
 const midnight = (y: number, m: number, d: number) => new Date(y, m, d).getTime();
-/** All-day events and due dates are days. Servers give them as midnight somewhere; find the day meant and return its start here. */
+/**
+ * All-day events and due dates are days. Servers give them as midnight somewhere; find the day meant and return its start here.
+ * Midnight comes up to 14 hours early in the east and 10 hours late in Hawaii, so what is later than ten in the morning, UTC, is the next day.
+ */
 export function dayOf(d: any): number {
   const t = moment(d), l = new Date(t), u = new Date(t);
   if (!t || (l.getHours() === 0 && l.getMinutes() === 0)) return t;
   if (t % DAY === 0) return midnight(u.getUTCFullYear(), u.getUTCMonth(), u.getUTCDate());
-  const n = new Date(t + DAY / 2);
-  return midnight(n.getFullYear(), n.getMonth(), n.getDate());
+  const n = new Date(t + 14 * 3_600_000 - 1);
+  return midnight(n.getUTCFullYear(), n.getUTCMonth(), n.getUTCDate());
 }
 const two = (n: number) => String(n).padStart(2, '0');
 const dateOf = (t: number) => { const d = new Date(t); return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}T00:00:00`; };

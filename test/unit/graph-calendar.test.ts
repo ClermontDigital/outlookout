@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { MailError } from '../../src/engine/provider.ts';
 import { Pim } from '../../src/engine/store/pim.ts';
 import { dayOf } from '../../src/engine/sync/graph-pim.ts';
@@ -123,6 +124,15 @@ for (const named of [true, false]) test(`contacts, ${named ? 'main folder found 
   pim.deleteContact(made.id); await c.sync(); assert.equal(main.size, 0); assert.deepEqual(c.refused, []);
 });
 
+test('a day set in another part of the world is the same day here', () => {
+  const zones = ['America/Los_Angeles', 'America/New_York', 'Europe/London', 'Asia/Kolkata', 'Asia/Singapore', 'Australia/Sydney', 'Pacific/Auckland', 'Pacific/Chatham', 'Pacific/Honolulu'];
+  // Midnight on 25 December and on 25 June, in each of these places.
+  const script = `const { dayOf } = await import('${new URL('../../src/engine/sync/graph-pim.ts', import.meta.url).href}');
+    const midnight = (zone, day) => { for (let t = Date.parse(day + 'T00:00Z') - 14 * 3600000; ; t += 900000) if (new Intl.DateTimeFormat('sv', { timeZone: zone, dateStyle: 'short', timeStyle: 'short' }).format(t) === day + ' 00:00') return t; };
+    const out = []; for (const day of ['2026-12-25', '2027-06-25']) for (const zone of ${JSON.stringify(zones)}) { const d = new Date(dayOf({ dateTime: new Date(midnight(zone, day)).toISOString().slice(0, 19) + '.0000000', timeZone: 'UTC' })), got = new Intl.DateTimeFormat('sv').format(d); if (got !== day || d.getHours()) out.push([zone, day, got]); }
+    console.log(JSON.stringify(out));`;
+  for (const here of zones) assert.deepEqual(JSON.parse(execFileSync(process.execPath, ['--no-warnings', '--input-type=module', '-e', script], { env: { ...process.env, TZ: here } }).toString()), [], here);
+});
 test('tasks: lists, due dates, notes and completion in both directions', async t => {
   const c = await connect(t), { server } = c, pim = new Pim(c.store), list = server.lists.get('list-main')!; server.lists.set('home', { log: [], items: new Map(), name: 'Home', known: 'none' });
   const d = new Date(day(2)), k = server.putItem('lists', 'home', { title: 'Paint', status: 'notStarted', importance: 'high', body: { contentType: 'text', content: 'Blue' }, dueDateTime: { dateTime: new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())).toISOString().slice(0, 19), timeZone: 'UTC' } });
