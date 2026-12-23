@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import type { EventInput } from '../../shared/types.ts';
 import { call } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
@@ -19,6 +19,8 @@ function Form({ event, draft }: Editor) {
   const [e, setE] = useState<EventInput>(draft);
   const [tried, setTried] = useState(false), [saving, setSaving] = useState(false), [failed, setFailed] = useState('');
   const form = useRef<HTMLFormElement>(null), id = useId();
+  // After the dialog has opened, or it would put the focus on its Close button.
+  useEffect(() => { form.current!.querySelector<HTMLElement>('.ed-title')!.focus(); }, []);
   const put = (patch: Partial<EventInput>) => { setE(v => ({ ...v, ...patch })); setFailed(''); };
   const dirty = JSON.stringify(e) !== JSON.stringify(draft);
 
@@ -45,12 +47,11 @@ function Form({ event, draft }: Editor) {
     cal.set({ editor: null });
   }
   const kind = e.attendees.length ? 'Meeting' : e.allDay ? 'Event' : 'Appointment';
-  return <Dialog title={`${e.subject.trim() || 'Untitled'} – ${kind}`} onClose={() => void close()} width={720} className="event-dialog">
+  return <Dialog title={`${e.subject.trim() || 'Untitled'} – ${kind}`} onClose={() => void close()} width={800} className="event-dialog">
     <form ref={form} onSubmit={ev => void save(ev)} onKeyDown={ev => { if ((ev.ctrlKey || ev.metaKey) && (ev.key === 's' || ev.key === 'Enter')) { ev.preventDefault(); void save(); } }}>
       <div className="ed-tools" role="toolbar" aria-label="Event">
         <Button primary icon="save" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save & Close'}</Button>
         {event && <Button icon="delete" onClick={() => { cal.set({ editor: null }); void remove(event); }}>Delete</Button>}
-        <span className="ed-gap" />
         <label className="ed-tool"><span>Show as</span><select value={e.showAs} onChange={ev => put({ showAs: ev.target.value as EventInput['showAs'] })}>{Object.entries(SHOW_AS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
         <label className="ed-tool"><span>Reminder</span><select value={String(e.reminderMinutes)} onChange={ev => put({ reminderMinutes: ev.target.value === 'null' ? null : Number(ev.target.value) })}>{reminders.map(([m, text]) => <option key={String(m)} value={String(m)}>{text}</option>)}</select></label>
         <label className="ed-tool"><span>Category</span><span className="ed-category" style={eventColor(e, accounts, categories)}><i className="swatch" /><select value={e.category} onChange={ev => put({ category: ev.target.value })}><option value="">None</option>{categories.map(c => <option key={c.name}>{c.name}</option>)}{e.category && !categories.some(c => c.name === e.category) && <option>{e.category}</option>}</select></span></label>
@@ -59,7 +60,7 @@ function Form({ event, draft }: Editor) {
       {failed && <p className="ed-note bad" role="alert"><Icon name="error_circle" size={16} />{failed}</p>}
       <div className="ed-grid">
         <label htmlFor={`${id}title`}>Title</label>
-        <input id={`${id}title`} className="ed-title" autoFocus value={e.subject} maxLength={255} placeholder="Add a title" onChange={ev => put({ subject: ev.target.value })} />
+        <input id={`${id}title`} className="ed-title" value={e.subject} maxLength={255} placeholder="Add a title" onChange={ev => put({ subject: ev.target.value })} />
         <label htmlFor={`${id}people`}>Invite</label>
         <div><AttendeeField id={`${id}people`} value={e.attendees} onChange={attendees => put({ attendees })} describedBy={`${id}people-error`} />
           <span id={`${id}people-error`} role="alert" className="field-error">{tried && wrongPeople && `${bad.map(b => b.address).join(', ')} ${bad.length > 1 ? 'aren’t email addresses' : 'isn’t an email address'}.`}</span></div>

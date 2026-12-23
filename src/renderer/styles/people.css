@@ -5,7 +5,7 @@
 .people-search { position: relative; display: flex; flex: none; align-items: center; gap: 4px; padding: 8px; border-bottom: 1px solid var(--border); } .people-search > svg { position: absolute; left: 18px; color: var(--text3); pointer-events: none; } .people-search input { flex: 1; min-width: 0; padding-left: 32px; }
 .contacts { flex: 1; min-height: 0; overflow: auto; contain: strict; } .contacts:focus-visible { outline-offset: -2px; border-radius: 0; }
 .contact-letter { position: absolute; left: 0; right: 0; padding: 4px 16px; font-weight: 600; line-height: 24px; color: var(--accent); border-bottom: 1px solid var(--border); }
-.contact-row { position: absolute; left: 0; right: 0; display: flex; align-items: center; gap: 12px; padding: 0 16px; } .contact-row:hover { background: var(--hover); } .contact-row[aria-selected=true] { background: var(--selected-inactive); } .contacts:focus .contact-row[aria-selected=true] { background: var(--selected); }
+.contact-row { position: absolute; left: 0; right: 0; display: flex; align-items: center; gap: 12px; padding: 0 16px; } .contact-row:hover { background: var(--hover); } .contact-row[aria-selected=true] { background: var(--selected-inactive); } .contact-row[aria-selected=true] .contact-text span { color: var(--text); } .contacts:focus .contact-row[aria-selected=true] { background: var(--selected); }
 .contact-text { display: grid; min-width: 0; } .contact-text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .contact-text b { font-weight: 600; } .contact-text span { color: var(--text2); font-size: 12px; }
 
 .people-card { container: person / inline-size; background: var(--reading-bg); } .people-card .person { flex: 1; min-height: 0; overflow: auto; padding: 32px; }

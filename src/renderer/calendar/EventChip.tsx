@@ -69,7 +69,7 @@ export function EventChip({ event, kind, color, style, before, after, short, sli
 function focusNear(from: HTMLElement, dir: number) {
   const all = [...from.closest('.cal-view')!.querySelectorAll<HTMLElement>('[data-event]:not(.ghost)')];
   const order = all.map(el => ({ el, r: el.getBoundingClientRect() })).sort((a, b) => a.r.left - b.r.left || a.r.top - b.r.top).map(o => o.el);
-  if (from.closest('.month, .agenda')) order.sort((a, b) => all.indexOf(a) - all.indexOf(b));
+  if (from.closest('.month, .agenda-view')) order.sort((a, b) => all.indexOf(a) - all.indexOf(b));
   order[order.indexOf(from) + dir]?.focus();
 }
 
