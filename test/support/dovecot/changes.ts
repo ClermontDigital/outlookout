@@ -36,6 +36,11 @@ export async function changes(flavour: Flavour) {
     assert.equal((await real('Work')).length, some.length + 3); assert.deepEqual(a.arrived, [], 'mail moved here is not new'); assert.ok(a.store.message(some[0]!), 'and keeps its place');
   });
 
+  test('marks added elsewhere to mail moved into a folder that has never been read', { skip }, async t => {
+    const { a, c, settle } = await begin(t, 5, { Work: 3 }), work = a.folder('Work').id; a.store.setFolderState(work, { complete: false, modseq: null, cursor: null, uidvalidity: null }); a.store.db.run('UPDATE folders SET synced_at=NULL WHERE id=?', work); a.store.db.run('DELETE FROM messages WHERE folder_id=?', work);
+    a.store.move(ids(a, 'Inbox', 'm2'), work); await a.flush(); await c.mailboxOpen(`${top}Work`); assert.ok(await c.messageFlagsAdd('4', ['\\Seen', '\\Flagged', 'Red_20category'], { uid: true })); await settle(); assert.deepEqual(JSON.parse(a.find('Work', 'm2').categories), ['Red category']);
+  });
+
   test('deleting goes to the bin, emptying the bin is for good, and marks left by another program are not acted on', { skip }, async t => {
     const { a, c, real, settle } = await begin(t); await c.mailboxOpen('INBOX'); await c.messageFlagsAdd('9', ['\\Deleted'], { uid: true });
     a.store.remove(ids(a, 'Inbox', 'm1', 'm2', 'm3')); await a.sync(); assert.deepEqual((await real('Trash')).sort(), ['m1 unread', 'm2 unread', 'm3 unread']);
@@ -91,6 +96,13 @@ export async function changes(flavour: Flavour) {
     await c.mailboxDelete(`${top}Work`); await c.mailboxCreate(`${top}Work`); await server.seed(u, 'Work', many(10, i => ({ subject: `Work${10 - i}`, id: `Work${10 - i}` })));
     await settle();
     assert.deepEqual((await real('Work')).sort(), ['Work10 unread', 'Work3 unread flagged', 'Work4 read', ...[5, 6, 7, 8, 9].map(n => `Work${n} unread`)]); assert.deepEqual(await real('Other'), ['Work2 unread']);
+  });
+  test('renumbering is safe whatever the computer\'s clock says, and for mail that was on its way somewhere else', { skip }, async t => {
+    const { a, c, u, real, settle } = await begin(t, 3, { Work: 6, Other: 6 }), other = a.folder('Other').id;
+    a.store.move(ids(a, 'Work', 'Work1'), other); a.store.remove([a.find('Other', 'Work1').id], true); a.store.remove(ids(a, 'Other', 'Other6'), true); a.store.db.run('UPDATE ops SET created=created+86400000');
+    await a.provider.execute(a.store.nextOp(a.id)!); a.store.opDone(a.store.nextOp(a.id)!.id); // moved, not yet deleted
+    await c.mailboxDelete(`${top}Other`); await c.mailboxCreate(`${top}Other`); await server.seed(u, 'Other', ['Work1', 'x2', 'x3', 'x4', 'x5', 'x6', 'x7', 'Other6'].map(x => ({ subject: x, id: x })));
+    await settle(); assert.deepEqual((await real('Other')).sort(), ['x2', 'x3', 'x4', 'x5', 'x6', 'x7'].map(x => `${x} unread`)); assert.equal((await real('Work')).length, 5);
   });
   test('if the message to delete has gone after renumbering, nothing is deleted in its place', { skip }, async t => {
     const { a, c, u, real, settle } = await begin(t, 3, { Work: 6 }); a.store.remove(ids(a, 'Work', 'Work1', 'Work2'), true);

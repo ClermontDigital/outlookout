@@ -130,10 +130,10 @@ export class Dovecot {
   }
   config(user: string, wire = true) { return { host: '127.0.0.1', port: wire ? this.wire.port : this.wire.target, security: 'tls' as const, username: user }; }
   /** Put messages straight into a folder, in this order. Much faster than uploading them. flags are maildir letters: S seen, F flagged, R answered. */
-  async seed(user: string, folder: string, list: Seed[]) {
+  async seed(user: string, folder: string, list: Seed[], after = 0) {
     const dir = `${user}/${folder === 'INBOX' ? 'inbox' : `mail/${folder}`}`, now = Date.now();
     await put(this.name, '/srv/vmail', [...['cur', 'new', 'tmp'].map(d => ({ name: `${dir}/${d}/.keep`, data: '' })),
-      ...list.map((s, i) => ({ name: `${dir}/cur/${1_700_000_000 + i}.M${i}P1.test:2,${s.flags ?? ''}`, data: message(s), time: s.date ?? now }))]);
+      ...list.map((s, i) => ({ name: `${dir}/cur/${1_700_000_000 + after + i}.M${after + i}P1.test:2,${s.flags ?? ''}`, data: message(s), time: s.date ?? now }))]);
   }
   /** Another mail program using the same account. */
   async other(user: string): Promise<ImapFlow> {

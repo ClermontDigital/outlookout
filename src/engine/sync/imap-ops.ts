@@ -14,17 +14,16 @@ export interface Host {
 /** Where the server has a message right now. */
 interface Place { path: string; folderId: number; uid: number | null; header: string | null }
 const BATCH = 500;
-export const renumberedKey = (folderId: number) => `imap:renumbered:${folderId}`;
 export const canKeep = (c: ImapFlow, flag: string) => { const p = c.mailbox && c.mailbox.permanentFlags; return !p || p.has('\\*') || [...p].some(f => f.toLowerCase() === flag.toLowerCase()); };
 
+/** A message's number in a folder. While moves are waiting, the number a row holds can belong to the folder it passed through. */
+export const numberIn = (m: MessageRec | null | undefined, folderId: number): number | null => m?.uid && m.remoteId === imapKey(folderId, m.uid) ? m.uid : null;
 function hasBareNewline(b: Buffer) { for (let i = b.indexOf(10); i >= 0; i = b.indexOf(10, i + 1)) if (b[i - 1] !== 13) return true; return false; }
 
 /** Tells the server about changes made on this computer. Every one can be repeated safely after a crash or a lost connection. */
 export class Changes {
   private h: Host;
   private started = Date.now();
-  /** Changes already sent together with an earlier one. */
-  private done = new Set<number>();
   /** Where messages went that were deleted here before their move had been sent. */
   private moved = new Map<number, { folderId: number; path: string; uid: number }>();
   /** Messages that turned out to be gone from the server while more changes to them were waiting. */
@@ -32,7 +31,6 @@ export class Changes {
   constructor(h: Host) { this.h = h; }
 
   async run(op: Op): Promise<void> {
-    if (this.done.delete(op.id)) return;
     switch (op.kind) {
       case 'read': case 'flag': case 'answered': return this.mark(op);
       case 'categories': return this.categorize(op);
@@ -50,22 +48,23 @@ export class Changes {
 
   // ---- finding things ------------------------------------------------------------------------------
   private folder(id: number): FolderRec | null { try { return this.h.store.folder(id); } catch { return null; } }
-  /** Numbers from before the server renumbered a folder now belong to other messages. */
-  private trusted(op: { created: number }, folderId: number, uid: unknown): number | null {
-    return typeof uid === 'number' && Number(this.h.store.kv(renumberedKey(folderId)) ?? 0) < op.created ? uid : null;
+  /** The server renumbered a folder, so every number held for it now belongs to some other message. Changes still waiting must find theirs by Message-ID. */
+  renumbered(folderId: number) {
+    this.h.store.db.run("UPDATE ops SET remote_key=NULL, payload=json_set(payload,'$.uid',NULL,'$.renumbered',json('true')) WHERE account_id=? AND json_extract(payload,'$.from')=? AND json_extract(payload,'$.uid') IS NOT NULL", this.h.accountId, folderId);
+    for (const [id, m] of this.moved) if (m.folderId === folderId) this.moved.delete(id);
   }
   private place(op: Op): Place | null {
     const { store } = this.h, id = op.messageId;
     if (id === null) return null;
     const m = store.message(id);
     // A later move or delete is already visible here but the server hasn't heard of it, so the message is still where that one starts from.
-    const next = store.db.get<Row>("SELECT payload, created FROM ops WHERE message_id=? AND id>? AND kind IN ('move','delete') ORDER BY id LIMIT 1", id, op.id);
+    const next = store.db.get<Row>("SELECT payload FROM ops WHERE message_id=? AND id>? AND kind IN ('move','delete') ORDER BY id LIMIT 1", id, op.id);
     if (next) {
       const p = JSON.parse(next.payload), at = this.moved.get(id), path = p.fromRemote ?? this.folder(p.from)?.remoteId;
-      return path ? { path, folderId: p.from, uid: this.trusted(next as { created: number }, p.from, p.uid) ?? (at?.folderId === p.from ? at!.uid : m?.uid ?? null), header: m?.messageId ?? p.messageIdHeader ?? null } : null;
+      return path ? { path, folderId: p.from, uid: p.uid ?? (at?.folderId === p.from ? at!.uid : numberIn(m, p.from)), header: m?.messageId ?? p.messageIdHeader ?? null } : null;
     }
     const path = m && this.folder(m.folderId)?.remoteId;
-    return m && path ? { path, folderId: m.folderId, uid: m.uid, header: m.messageId } : null;
+    return m && path ? { path, folderId: m.folderId, uid: numberIn(m, m.folderId), header: m.messageId } : null;
   }
   private async open(p: { path: string; folderId: number }): Promise<ImapFlow> {
     const { c, box } = await this.h.line.open(p.path), known = this.folder(p.folderId)?.uidvalidity;
@@ -91,6 +90,9 @@ export class Changes {
     return out;
   }
 
+  /** Tick off changes that went along with another one, all in one write. */
+  private finished(ops: Op[]) { this.h.store.db.tx(() => { for (const o of ops) this.h.store.opDone(o.id); }); }
+
   // ---- flags -----------------------------------------------------------------------------------------
   private async located(op: Op): Promise<{ at: Place; uid: number }> {
     await this.h.ready();
@@ -114,7 +116,7 @@ export class Changes {
       if (minus.length) await this.h.line.must(c, () => c.messageFlagsRemove(set, minus, { uid: true, silent: true }));
       if (plus.length) await this.h.line.must(c, () => c.messageFlagsAdd(set, plus, { uid: true, silent: true }));
     };
-    if (more.length) try { await store([uid, ...more.map(x => x.uid)]); for (const x of more) this.done.add(x.op.id); return; } catch (e) { if ((e as MailError).kind !== 'rejected') throw e; }
+    if (more.length) try { await store([uid, ...more.map(x => x.uid)]); this.finished(more.map(x => x.op)); return; } catch (e) { if ((e as MailError).kind !== 'rejected') throw e; }
     await store([uid]);
   }
   private async categorize(op: Op) {
@@ -142,7 +144,7 @@ export class Changes {
   /** The server no longer has a message that was being moved. Don't leave a copy behind that exists nowhere else, unless it never came from the server. */
   private lost(op: Op): MailError {
     const { store } = this.h, id = op.messageId;
-    if (id !== null && (typeof op.payload.uid === 'number' || this.vanished.has(id))) {
+    if (id !== null && (typeof op.payload.uid === 'number' || op.payload.renumbered || this.vanished.has(id))) {
       if (store.db.get('SELECT 1 FROM ops WHERE message_id=? AND id>?', id, op.id)) this.vanished.add(id);
       else {
         this.vanished.delete(id);
@@ -165,9 +167,9 @@ export class Changes {
     const m = op.messageId === null ? null : store.message(op.messageId), header = m?.messageId ?? null, to = await this.path(target);
     const path = p.fromRemote ?? this.folder(p.from)?.remoteId ?? await this.anywhere(header); // it never reached a folder that only existed here for a while
     if (!path) throw this.lost(op);
-    if (path === to) { const there = m && !m.uid ? await this.search(to, header) : null; if (there) this.settle(op.messageId, p.to, to, there); return; }
+    if (path === to) { const there = m && !numberIn(m, p.to) ? await this.search(to, header) : null; if (there) this.settle(op.messageId, p.to, to, there); return; }
     const from = { path, folderId: p.from as number }, before = this.moved.get(op.messageId ?? -1);
-    let uid = this.trusted(op, p.from, p.uid) ?? (before?.folderId === p.from ? before!.uid : m?.uid ?? null);
+    let uid: number | null = p.uid ?? (before?.folderId === p.from ? before!.uid : numberIn(m, p.from));
     uid ??= await this.search(path, header);
     let c = await this.open(from);
     const mapped = c.capabilities.has('MOVE') && c.capabilities.has('UIDPLUS'), again = op.attempts > 0 || op.created < this.started;
@@ -178,13 +180,12 @@ export class Changes {
       if (!there) throw this.lost(op);
       return this.settle(op.messageId, p.to, to, there);
     }
-    const more = !mapped ? [] : this.following(op, o => o.kind === 'move' && o.payload.from === p.from && o.payload.to === p.to && this.trusted(op, p.from, o.payload.uid) !== null);
+    const more = !mapped ? [] : this.following(op, o => o.kind === 'move' && o.payload.from === p.from && o.payload.to === p.to && typeof o.payload.uid === 'number');
     if (more.length) {
       const r = await line.must(c, () => c.messageMove(ranges([uid, ...more.map(o => o.payload.uid as number)]), to, { uid: true })).catch(e => { if ((e as MailError).kind !== 'rejected') throw e; return null; });
-      for (const o of [op, ...more]) {
-        const n = r?.uidMap?.get(o === op ? uid : o.payload.uid);
-        if (n) { this.settle(o.messageId, p.to, to, n, r!.uidValidity); if (o !== op) this.done.add(o.id); }
-      }
+      store.db.tx(() => {
+        for (const o of [op, ...more]) { const n = r?.uidMap?.get(o === op ? uid : o.payload.uid); if (n) { this.settle(o.messageId, p.to, to, n, r!.uidValidity); if (o !== op) store.opDone(o.id); } }
+      });
       if (r?.uidMap?.has(uid)) return;
     }
     const next = mapped ? 0 : (await line.must(c, () => c.status(to, { uidNext: true }))).uidNext ?? 1;
@@ -224,9 +225,9 @@ export class Changes {
     await this.h.ready();
     const known = op.messageId === null ? undefined : this.moved.get(op.messageId), folder = this.folder(p.from), path = p.fromRemote ?? folder?.remoteId ?? null;
     if (!path) return;
-    let uid = this.trusted(op, p.from, p.uid) ?? (known?.folderId === p.from ? known!.uid : null) ?? await this.search(path, p.messageIdHeader ?? null);
+    const uid: number | null = p.uid ?? (known?.folderId === p.from ? known!.uid : null) ?? await this.search(path, p.messageIdHeader ?? null);
     if (!uid) return;
-    const more = this.following(op, o => (o.kind === 'delete' || o.kind === 'draft-delete') && o.payload.from === p.from && this.trusted(op, p.from, o.payload.uid) !== null);
+    const more = this.following(op, o => (o.kind === 'delete' || o.kind === 'draft-delete') && o.payload.from === p.from && typeof o.payload.uid === 'number');
     let c: ImapFlow;
     try { c = await this.open({ path, folderId: p.from }); } catch (e) { if ((e as MailError).kind === 'gone') return; throw e; }
     let uids = [uid, ...more.map(o => o.payload.uid as number)];
@@ -237,7 +238,7 @@ export class Changes {
       if (uids.length) ({ c } = await line.open(trash));
     }
     if (uids.length) await this.erase(c, uids);
-    for (const o of more) this.done.add(o.id);
+    this.finished(more);
     if (op.messageId !== null) this.moved.delete(op.messageId);
   }
 
@@ -264,13 +265,13 @@ export class Changes {
   }
   private async draft(op: Op) {
     await this.h.ready();
-    const { store } = this.h, p = op.payload, id = op.messageId!, old = this.trusted(op, p.from, p.uid), m = store.message(id), current = m?.isDraft ? m : null;
-    const folder = current && this.folder(current.folderId), before = current?.uid;
+    const { store } = this.h, p = op.payload, id = op.messageId!, old = p.uid, m = store.message(id), current = m?.isDraft ? m : null;
+    const folder = current && this.folder(current.folderId), before = numberIn(current, p.from);
     // Saved again since, so only the latest version needs to go. It replaces the same old copy.
     if (op.attempts === 0 && store.db.get("SELECT 1 FROM ops WHERE message_id=? AND id>? AND kind='draft'", id, op.id)) return;
     if (current && folder) await this.upload(current, folder, ['\\Draft', '\\Seen'], op.attempts > 0 || op.created < this.started);
     const now = store.message(id), path = p.fromRemote ?? this.folder(p.from)?.remoteId, stale = new Set<number>([old, before].filter(u => typeof u === 'number'));
-    if (now?.uid) stale.delete(now.uid);
+    if (now) stale.delete(numberIn(now, p.from) ?? 0);
     const orphan = this.moved.get(id); // thrown away while it was being uploaded
     if (!now && orphan) { stale.add(orphan.uid); this.moved.delete(id); }
     if (path && stale.size) await this.erase(await this.open({ path, folderId: p.from }), [...stale]);

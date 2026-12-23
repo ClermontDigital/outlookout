@@ -212,7 +212,7 @@ export async function checkLogin(config: AccountConfig, password: string, tlsOpt
     c.on('error', () => {});
     try { await c.connect(); await Promise.race([c.logout().catch(() => {}), new Promise(r => { setTimeout(r, 1000).unref(); })]); } catch (e) { throw imapProblem(e, imap.host, imap.port); } finally { c.close(); }
   };
-  const [inn, out] = (await Promise.allSettled([receive(), verify(smtp, { password }, { tlsOptions })])).map(r => r.status === 'rejected' ? r.reason as MailError : null) as [MailError | null, MailError | null];
+  const [inn, out] = (await Promise.allSettled([receive(), verify(smtp, { password }, { tlsOptions })])).map(r => r.status === 'fulfilled' ? null : r.reason instanceof MailError ? r.reason : new MailError('retry', 'Something unexpected went wrong. Try again.')) as [MailError | null, MailError | null];
   if (!inn && !out) return;
   if (inn && out) throw inn.kind === 'auth' && out.kind === 'auth' ? inn : new MailError(inn.kind, `Neither server could be used. Incoming mail: ${inn.message} Outgoing mail: ${out.message}`);
   throw new MailError((inn ?? out)!.kind, inn ? `Sending mail works, but receiving doesn't: ${inn.message}` : `Receiving mail works, but sending doesn't: ${out!.message}`);

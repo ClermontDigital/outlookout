@@ -42,7 +42,7 @@ export function networkProblem(error: unknown, host: string, port: number): Mail
 }
 
 const quote = (s: string) => s.replace(/\s+/g, ' ').trim().slice(0, 300);
-/** Turn whatever an IMAP command threw into something the sync manager can act on and a person can read. */
+/** Turn whatever an IMAP command threw into something the sync manager can act on and a person can read. Anything that isn't about the server, such as a damaged database, is thrown on as it is: others need to see it. */
 export function imapProblem(error: unknown, host: string, port: number): MailError {
   if (error instanceof MailError) return error;
   const e = error as Raw, code = (e.serverResponseCode ?? '').toUpperCase();
@@ -56,7 +56,7 @@ export function imapProblem(error: unknown, host: string, port: number): MailErr
   }
   if (e.code === 'ETHROTTLE') return new MailError('retry', `${host} asked for a pause because of heavy use.`, e.throttleReset || 30_000);
   if (e.mailboxMissing || e.code === 'NotFound' || /^(NONEXISTENT|TRYCREATE)$/.test(code)) return new MailError('gone', 'That folder no longer exists on the server.');
-  if (!e.responseStatus) return networkProblem(e, host, port) ?? new MailError('retry', `Something went wrong while talking to ${host}. Trying again shortly.`);
+  if (!e.responseStatus) { const network = networkProblem(e, host, port); if (network) return network; throw error; }
   if (code === 'OVERQUOTA' || /quota|mailbox (is )?full|storage limit/i.test(said)) return new MailError('rejected', 'The mailbox on the server is full. Delete some mail or ask for more space.');
   if (/^(NOPERM|ACL)$/.test(code) || /permission denied|not permitted|access denied/i.test(said)) return new MailError('rejected', 'The server doesn\'t allow that change in this folder.');
   if (passing) return new MailError('retry', `${host} is busy${said ? `: "${said}"` : ''}.`);

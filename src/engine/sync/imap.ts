@@ -7,7 +7,7 @@ import { imapKey, type FolderRec, type MessageRec, type Op, type RemoteMessage, 
 import { importance, planFolders, type FolderPlan } from './imap-folders.ts';
 import { Line, pause } from './imap-line.ts';
 import { HEADERS, isDeleted, ranges, toMessage, toState } from './imap-messages.ts';
-import { canKeep, Changes, renumberedKey } from './imap-ops.ts';
+import { canKeep, Changes, numberIn } from './imap-ops.ts';
 import { sendMail, type Login } from './smtp.ts';
 
 export interface ImapOptions {
@@ -174,22 +174,23 @@ export class ImapProvider implements Provider {
     if (f.uidvalidity !== validity) {
       const before = f.uidvalidity !== null;
       store.db.tx(() => {
-        if (before) { store.forgetRemoteIds(id); store.setKv(renumberedKey(id), String(Date.now())); }
+        if (before) { store.forgetRemoteIds(id); this.changes.renumbered(id); }
         store.setFolderState(id, { uidvalidity: validity, modseq: null, cursor: before ? JSON.stringify({ rematch: true }) : null, complete: false });
       });
       f = store.folder(id);
     }
-    const old = this.mark(f), first = f.syncedAt === null || Boolean(old.rematch), only = this.plans.get(f.remoteId!)?.only;
+    const old = this.mark(f), first = f.syncedAt === null || Boolean(old.rematch), only = this.plans.get(f.remoteId!)?.only, empty = !this.count(id);
     if (!f.complete) {
       // Flags can change on messages already fetched while a long first download is still going, so remember where it began.
-      if (first && f.modseq === null && at.modseq) { store.setFolderState(id, { modseq: at.modseq }); f = store.folder(id); }
+      // Messages moved here before that have marks of unknown age. With no starting point, every mark is compared below.
+      if (first && empty && f.modseq === null && at.modseq) { store.setFolderState(id, { modseq: at.modseq }); f = store.folder(id); }
       if (!await this.compare(f, first)) return;
     } else if (!only && !(at.next && at.next <= old.next)) {
       const near = at.next && at.next - old.next <= PAGE;
       const uids = near ? Array.from({ length: at.next - old.next }, (_, i) => old.next + i) : (await this.search(c, { uid: `${old.next}:*`, deleted: false })).filter(u => u >= old.next);
       if (!await this.download(f, this.unknown(id, uids), false)) return;
     }
-    const { swept, strays } = await this.flags(f, at.modseq, old, quick);
+    const { swept, strays } = await this.flags(f, at.modseq, old, quick, empty);
     const extra = () => { const l = this.main.live; return (l?.mailbox && l.mailbox.path === f.remoteId ? l.mailbox.exists : box.exists) - this.count(id); };
     if (f.complete && (strays || extra() !== old.extra) && !await this.compare(f, false)) return;
     if (old.rematch) store.dropUnmatched(id);
@@ -316,8 +317,8 @@ export class ImapProvider implements Provider {
   }
 
   /** Bring read, flagged and similar marks up to date. */
-  private async flags(f: FolderRec, now: string | null, old: Mark, quick: boolean): Promise<{ swept?: { at: number; unseen: number; read?: number }; strays?: boolean }> {
-    const { store, accountId } = this.ctx, { c, box } = await this.open(f), keywords = canKeep(c, '\\*'), first = f.syncedAt === null;
+  private async flags(f: FolderRec, now: string | null, old: Mark, quick: boolean, fresh: boolean): Promise<{ swept?: { at: number; unseen: number; read?: number }; strays?: boolean }> {
+    const { store, accountId } = this.ctx, { c, box } = await this.open(f), keywords = canKeep(c, '\\*');
     let strays = false; // news about messages that aren't here: no longer marked as deleted, perhaps
     const apply = (list: FetchMessageObject[]) => {
       const there = list.filter(m => !isDeleted(m.flags)).map(m => m.uid);
@@ -348,7 +349,7 @@ export class ImapProvider implements Provider {
       return { strays };
     }
     // Without a change log: ask which messages are unread and which are flagged, and compare. Everything is right already after a first download.
-    if (quick && !first && f.complete && Date.now() - old.swept < this.sweep && old.unseen >= 0 && this.unseenHere(f.id) === old.unseen) return {};
+    if (quick && f.complete && Date.now() - old.swept < this.sweep && old.unseen >= 0 && this.unseenHere(f.id) === old.unseen) return {};
     const unseen = new Set(await this.search(c, { seen: false })), flagged = new Set(await this.search(c, { flagged: true, deleted: false }));
     for (const page of this.known(f.id)) {
       const off = page.filter(m => Boolean(m.is_read) === unseen.has(m.uid) || (m.flag === 1) !== flagged.has(m.uid));
@@ -357,9 +358,9 @@ export class ImapProvider implements Provider {
     }
     // Replied, forwarded and categories can only be read message by message: all of them in ordinary folders, and in huge ones the latest, with the rest once a day.
     const all = box.exists <= 5000 || Date.now() - (old.read ?? 0) > DAY;
-    const recent = first || all ? [] : store.db.all<{ uid: number }>('SELECT uid FROM messages WHERE folder_id=? AND uid IS NOT NULL ORDER BY uid DESC LIMIT 1000', f.id).map(r => r.uid);
-    if (!first && box.exists && (all || recent.length)) await read(all ? '1:*' : ranges(recent));
-    return { swept: { at: Date.now(), unseen: unseen.size, read: first || all ? Date.now() : old.read }, strays: strays || !first && old.extra !== 0 };
+    const recent = fresh || all ? [] : store.db.all<{ uid: number }>('SELECT uid FROM messages WHERE folder_id=? AND uid IS NOT NULL ORDER BY uid DESC LIMIT 1000', f.id).map(r => r.uid);
+    if (!fresh && box.exists && (all || recent.length)) await read(all ? '1:*' : ranges(recent));
+    return { swept: { at: Date.now(), unseen: unseen.size, read: fresh || all ? Date.now() : old.read }, strays: strays || !fresh && old.extra !== 0 };
   }
   private unseenHere(id: number) { return this.ctx.store.db.get<{ n: number }>('SELECT COUNT(*) n FROM messages WHERE folder_id=? AND is_read=0 AND uid IS NOT NULL', id)!.n; }
 
@@ -419,10 +420,10 @@ export class ImapProvider implements Provider {
       try {
         const f = this.ctx.store.folder(folder);
         for (const w of group) {
-          const now = this.ctx.store.message(w.m.id);
+          const now = this.ctx.store.message(w.m.id), uid = numberIn(now, folder);
           if (!now) w.no(new MailError('gone', 'That message was deleted.'));
-          else if (!now.uid || now.folderId !== folder || !f.remoteId) w.no(new MailError('retry', 'This message is being moved. Trying again in a moment.', 2000));
-          else open.set(now.uid, [...open.get(now.uid) ?? [], w]);
+          else if (!uid || now.folderId !== folder || !f.remoteId) w.no(new MailError('retry', 'This message is being moved. Trying again in a moment.', 2000));
+          else open.set(uid, [...open.get(uid) ?? [], w]);
         }
         if (open.size) await this.steady(this.content, 1, async () => {
           const { c, box } = await this.content.open(f.remoteId!, { readOnly: true });
@@ -434,7 +435,7 @@ export class ImapProvider implements Provider {
           }
         });
         for (const w of [...open.values()].flat()) w.no(new MailError('gone', 'That message is no longer on the server.'));
-      } catch (e) { const err = this.content.problem(e); for (const w of group) w.no(err); }
+      } catch (e) { let err = e; try { err = this.content.problem(e); } catch { /* not about the server */ } for (const w of group) w.no(err); }
     }
     this.pumping = false;
   }
