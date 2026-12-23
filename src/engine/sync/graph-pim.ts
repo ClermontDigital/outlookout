@@ -4,7 +4,7 @@ import { MailError, type Context } from '../provider.ts';
 import type { Row } from '../store/db.ts';
 import type { Op } from '../store/mailstore.ts';
 import { Pim, type RemoteContact, type RemoteEvent, type RemoteTask } from '../store/pim.ts';
-import { GraphError, type GraphHttp } from './graph-http.ts';
+import { GraphError, toError, type GraphHttp } from './graph-http.ts';
 import { importanceName } from './graph-mime.ts';
 
 const DAY = 86_400_000, PAGE = 'odata.maxpagesize=100';
@@ -75,12 +75,13 @@ export class GraphPim {
   }
   /** One round of changes. Returns where to start next time. seen: this is a full read, so collect every id. */
   private async round(url: string, prefer: string, page: (items: any[], gone: string[]) => unknown, seen?: Set<string>): Promise<string> {
+    const here = new Set<string>(); // what one list no longer has may be in another
     for (let next = url; ;) {
       await this.ctx.breathe();
       const r = await this.http.get(next, { prefer }), gone: string[] = [], items: any[] = [];
-      for (const x of r.value) { if (x['@removed']) { gone.push(x.id); seen?.delete(x.id); } else { items.push(x); seen?.add(x.id); } }
+      for (const x of r.value) { if (x['@removed']) { gone.push(x.id); here.delete(x.id); } else { items.push(x); here.add(x.id); } }
       await page(items, gone);
-      if (r['@odata.deltaLink']) return r['@odata.deltaLink'];
+      if (r['@odata.deltaLink']) { for (const i of here) seen?.add(i); return r['@odata.deltaLink']; }
       if (!r['@odata.nextLink']) throw new GraphError('retry', 'Microsoft 365 is busy. Trying again shortly.', { code: 'noDeltaLink' });
       next = r['@odata.nextLink'];
     }
@@ -141,6 +142,10 @@ export class GraphPim {
     for (const i of ids) try { fresh[i] = await round(i, undefined, seen); } catch (e) { if (!missing(e)) throw e; }
     done(seen); this.write(key, fresh);
   }
+  /** Each of these as it is now. null: it isn't there any more. undefined: it can't be had. */
+  private async whole(urls: string[]): Promise<any[]> {
+    return (await this.http.batch(urls.map(url => ({ method: 'GET', url })))).map(r => { if (r.status === 200) return r.body; if (r.status === 404) return null; const e = toError(r); if (e.kind !== 'rejected') throw e; return undefined; });
+  }
   private async contacts() {
     // The main folder isn't in the list of folders, so ask for it by name, or failing that by what's in it.
     let main = this.read<string | null>('contact-folder', null);
@@ -153,8 +158,9 @@ export class GraphPim {
     await this.lists('contacts', ids, (id, link, seen) => this.round(link ?? `/me/contactFolders/${enc(id)}/contacts/delta?${CONTACT_FIELDS}`, PAGE, async (items, gone) => {
       // A change may mention only the fields that changed.
       const whole = items.filter(c => 'displayName' in c && 'emailAddresses' in c), part = items.filter(c => !whole.includes(c));
-      for (const r of await this.http.batch(part.map(c => ({ method: 'GET', url: `/me/contacts/${enc(c.id)}?${CONTACT_FIELDS}` })))) if (r.status === 200) whole.push(r.body);
-      this.pim.putContacts(this.id, whole.map(toContact)); this.pim.drop('contact', this.id, gone);
+      // Removed from this folder can also mean moved to another one, which may have told us so before.
+      const now = await this.whole([...part.map(c => c.id), ...gone].map(i => `/me/contacts/${enc(i)}?${CONTACT_FIELDS}`));
+      this.pim.putContacts(this.id, [...whole, ...now.filter(Boolean)].map(toContact)); this.pim.drop('contact', this.id, gone.filter((_, i) => now[part.length + i] === null));
     }, seen), seen => this.pim.keepOnly('contact', this.id, seen));
   }
   private async tasks() {
@@ -164,8 +170,9 @@ export class GraphPim {
     if (main) this.write('task-list', main.id);
     await this.lists('tasks', lists.map(l => l.id), (id, link, seen) => this.round(link ?? `/me/todo/lists/${enc(id)}/tasks/delta`, `${UTC}, ${PAGE}`, async (items, gone) => {
       const whole = items.filter(t => 'title' in t && 'status' in t), part = items.filter(t => !whole.includes(t));
-      for (const r of await this.http.batch(part.map(t => ({ method: 'GET', url: `/me/todo/lists/${enc(id)}/tasks/${enc(t.id)}` })))) if (r.status === 200) whole.push(r.body);
-      this.pim.putTasks(this.id, whole.map(t => toTask(t, id))); this.pim.drop('task', this.id, gone);
+      const now = await this.whole(part.map(t => `/me/todo/lists/${enc(id)}/tasks/${enc(t.id)}`)), { db } = this.ctx.store;
+      this.pim.putTasks(this.id, [...whole, ...now.filter(Boolean)].map(t => toTask(t, id)));
+      this.pim.drop('task', this.id, gone.filter(g => db.get('SELECT 1 FROM tasks WHERE account_id=? AND remote_id=? AND list_id=?', this.id, g, id))); // not if it is in another list by now
     }, seen), seen => this.pim.keepOnly('task', this.id, seen));
   }
 
