@@ -159,13 +159,13 @@ test('a draft whose upload was interrupted half way gets the rest of its attachm
 
 test('drafts go up once, are replaced when edited, and leave nothing in Deleted Items', async t => {
   const c = await connect(t), { server } = c; await c.sync();
-  const one = await mail([], { subject: 'v1' }), id = draftIn(c, one), queue = () => { const m = c.store.message(id)!; c.store.queue(c.account, 'draft', id, m.remoteId, { from: m.folderId, uid: null }); };
+  const one = await mail([], { subject: 'v1' }), id = draftIn(c, one), queue = (base: string[] = []) => { const m = c.store.message(id)!; c.store.queue(c.account, 'draft', id, m.remoteId, { from: m.folderId, uid: null, base }); }, hash = () => c.store.message(id)!.content!.hash;
   queue(); server.fail(/POST \/me\/messages$/, 'lose'); await assert.rejects(c.flush()); await c.flush();
   assert.equal(server.in('drafts').length, 1, 'found the one it had made'); assert.equal(c.store.message(id)!.remoteId, server.id(server.in('drafts')[0]!.key));
-  const two = await mail([{ name: 'big.bin', mime: 'application/octet-stream', data: randomBytes(4 * MB) }], { subject: 'v2' }); c.store.saveBodies([{ id, raw: two }]); queue(); await c.sync();
+  const was = hash(), two = await mail([{ name: 'big.bin', mime: 'application/octet-stream', data: randomBytes(4 * MB) }], { subject: 'v2' }); c.store.saveBodies([{ id, raw: two }]); queue([was]); await c.sync();
   assert.deepEqual(server.in('drafts').map(m => [m.props.subject, m.files.length, m.props.isDraft]), [['v2', 1, true]]); assert.equal(server.in('deleteditems').length, 0);
   assert.deepEqual([c.in('drafts').length, c.in('drafts')[0]!.id], [1, id]);
-  c.store.queue(c.account, 'draft-delete', null, c.store.message(id)!.remoteId, {}); c.store.db.run('DELETE FROM messages WHERE id=?', id); await c.sync();
+  c.store.queue(c.account, 'draft-delete', null, c.store.message(id)!.remoteId, { base: [hash()] }); c.store.db.run('DELETE FROM messages WHERE id=?', id); await c.sync();
   assert.equal(server.messages.size, 0); assert.equal(c.store.stats().messages, 0);
 });
 

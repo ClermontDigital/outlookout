@@ -1,6 +1,6 @@
 import type { FlagState, FolderRole, Importance } from '../../shared/types.ts';
 import { MailError, type Context, type Envelope, type Provider } from '../provider.ts';
-import type { Part } from '../mime.ts';
+import { parseMail, textOf, type Parsed, type Part } from '../mime.ts';
 import { sha256 } from '../store/content.ts';
 import type { Row } from '../store/db.ts';
 import type { FolderRec, MessageRec, Op, OpKind, RemoteFolder, RemoteMessage, RemoteState } from '../store/mailstore.ts';
@@ -30,12 +30,16 @@ const WELL_KNOWN: [FolderRole, string][] = [['inbox', 'inbox'], ['drafts', 'draf
 const SKIPPED = ['outbox', 'syncissues', 'searchfolders'];
 const FOLDER_FIELDS = '$top=100&$select=displayName,parentFolderId,childFolderCount,totalItemCount,unreadItemCount';
 const MESSAGE_KEYS = new Set(['id', 'isRead', 'flag', 'importance', 'categories', 'singleValueExtendedProperties', 'singleValueExtendedProperties@odata.context']);
+/** A category, so that it is seen in the list of messages, here and in Outlook. */
+const OURS = 'From this computer';
 const DRAFTS = '/me/mailFolders/drafts/messages';
 const enc = encodeURIComponent;
 const quote = (s: string) => enc(`'${s.replace(/'/g, "''")}'`);
 const verb = (item: any, tag: number): number | undefined => { const p = item.singleValueExtendedProperties?.find((x: any) => parseInt(String(x.id).split(' ')[1] ?? '', 16) === tag); return p ? Number(p.value) : undefined; };
 const person = (r: any) => ({ name: r?.emailAddress?.name ?? '', address: r?.emailAddress?.address ?? '' });
 const writeBegun = (b: Begun) => `${b.id}${b.had === undefined ? '' : `,${b.had}`}`, readBegun = (s: string): Begun => { const [id, had] = s.split(','); return { id: id!, had: had === undefined ? undefined : Number(had) }; };
+/** How a draft is mentioned to the person. */
+const named = (subject?: string) => subject ? `The draft “${subject}”` : 'A draft without a subject';
 const people = (r: any) => (Array.isArray(r) ? r : []).map(person).filter(a => a.address || a.name);
 const flagOf = (f: any): FlagState => f?.flagStatus === 'flagged' ? 1 : f?.flagStatus === 'complete' ? 2 : 0;
 const importanceOf = (i: any): Importance => i === 'high' ? 2 : i === 'low' ? 0 : 1;
@@ -296,6 +300,7 @@ export class GraphProvider implements Provider {
   private lookAgain(ids: string[]) { const l = this.lookList(), n = l.size; for (const i of ids) l.add(i); if (l.size !== n) this.saveLook(); }
   private saveLook() { const l = this.lookList(); this.store.setKv(this.kv('look'), l.size ? JSON.stringify([...l]) : null); }
   private async catchUp() {
+    this.drafts();
     await this.abandoned();
     const list = this.lookList();
     if (!list.size) return;
@@ -475,18 +480,30 @@ export class GraphProvider implements Provider {
         if (!to) throw new GraphError('rejected', 'That folder is not on the server.');
         const at = `/me/mailFolders/${enc(to)}/messages`;
         const { id } = await this.make(op, (mark, begun) => this.append(raw, m, at, mark, begun), () => this.search(header(raw, 'message-id'), at, m, this.rec(p.to)?.role, m.id));
-        return this.adopt(m.id, id);
+        return this.adopt(op, m.id, id);
       }
       case 'draft': {
         const raw = m && this.store.raw(m.id), old = op.remoteKey ?? m?.remoteId ?? null;
         if (!m || !raw || !this.draftHere(m)) return; // sent, discarded or moved to another account since
+        // Saved again since, so only the latest version needs to go.
+        if (op.attempts === 0 && !this.begun(op) && this.store.db.get("SELECT 1 FROM ops WHERE message_id=? AND id>? AND kind='draft'", m.id, op.id)) return;
+        const hash = sha256(raw), from: string[] = op.payload.base ?? [];
+        if (old && old === m.remoteId && this.written(old)?.hash === hash) return; // went up along with an earlier change
         // MIME can't be edited in place: put the new draft up, then take the old one down.
-        const { id } = await this.make(op, (mark, begun) => this.upload(raw, undefined, mark, begun), () => this.search(header(raw, 'message-id'), DRAFTS, m, 'drafts', m.id, op.remoteKey));
-        if (this.draftHere(this.store.message(m.id))) await this.adopt(m.id, id); else await this.discard(id, true);
-        if (old && old !== id) await this.discard(old);
-        return;
+        const { id, fresh } = await this.make(op, (mark, begun) => this.upload(raw, undefined, mark, begun), () => this.search(header(raw, 'message-id'), DRAFTS, m, 'drafts', m.id, op.remoteKey));
+        if (!this.draftHere(this.store.message(m.id))) return this.discard(id, true); // the change that came meanwhile sees to the old one
+        await this.adopt(op, m.id, id);
+        if (fresh && (m.flag || m.categories.length)) await this.http.call('PATCH', `/me/messages/${enc(id)}`, { body: { flag: flagStatus(m.flag), categories: m.categories }, prefer: 'return=minimal' });
+        // One that has been there for a while may have been changed since. Without a note about its version it is read again.
+        const now = await this.version(id);
+        if (now && (fresh || await this.says(now, raw))) this.note(id, hash, now);
+        if (!old || old === id || await this.retire(old, from)) return;
+        this.store.setCategoriesOf([m.id], [...m.categories, OURS]);
+        return this.store.vault.note('problem', `${named(m.subject)} was changed here and on another device at the same time. Both versions are in Drafts. The one from this computer has the category “${OURS}”.`);
       }
-      case 'draft-delete': if (op.remoteKey) await this.discard(op.remoteKey, true); return;
+      case 'draft-delete':
+        if (op.remoteKey && !await this.retire(op.remoteKey, p.base ?? [])) this.store.vault.note('problem', `${named(p.subject)} was also changed on another device. That version is still in the Drafts folder of ${this.me().address}.${p.why === 'sent' ? ' The version from this computer is the one that was sent.' : ''}`);
+        return;
       case 'delete': {
         // Deleted here before we heard its id. If it did reach the server, take it down, in the way that can be undone: we only know it by its looks.
         const f = this.rec(p.from), at = f?.remoteId, about = p.about ?? {};
@@ -538,10 +555,49 @@ export class GraphProvider implements Provider {
     this.store.setKv(key, `${op.id} ${id}`);
     return { id, fresh: !found };
   }
-  private async adopt(messageId: number, id: string) {
+  private begun(op: Op) { return this.store.kv(this.kv('making'))?.split(' ')[0] === String(op.id); }
+  private async adopt(op: Op, messageId: number, id: string) {
     const { db } = this.store;
     if (!this.store.message(messageId)) return this.discard(id, true); // deleted here while it was going up
-    db.tx(() => { db.run('DELETE FROM messages WHERE account_id=? AND remote_id=? AND id<>?', this.id, id, messageId); this.store.setRemoteId(messageId, id); });
+    db.tx(() => {
+      db.run('DELETE FROM messages WHERE account_id=? AND remote_id=? AND id<>?', this.id, id, messageId);
+      this.store.setRemoteId(messageId, id);
+      // What was done to it meanwhile still names the version this one replaces.
+      db.run("UPDATE ops SET remote_key=? WHERE account_id=? AND message_id=? AND id>? AND remote_key<>? AND kind<>'draft-delete'", id, this.id, messageId, op.id, id);
+    });
+  }
+
+  // ---- which version of a draft we have ------------------------------------------------------------------
+  // A draft can be changed on another device at any moment, behind the same id. For each one we keep which version of it the content here is.
+  private written(id: string) { const [hash, key, print] = this.store.kv(this.kv(`draft:${id}`))?.split(' ') ?? []; return hash ? { hash, key, print } : null; }
+  private note(id: string, hash: string, v: { key: string; print: string } | null) { this.store.setKv(this.kv(`draft:${id}`), v && `${hash} ${v.key} ${v.print}`); }
+  /** The number of the version on the server, and what was written in it. The number also changes with a flag. Null if it's gone. */
+  private async version(id: string) {
+    const at = `/me/messages/${enc(id)}`, r = await this.http.batch([`${at}?$select=changeKey,isDraft,parentFolderId,subject,body,toRecipients,ccRecipients,bccRecipients,importance`, `${at}/attachments?$select=name,size`].map(url => ({ method: 'GET', url })));
+    if (r.some(x => x.status === 404)) return null;
+    for (const x of r) if (x.status !== 200) throw toError(x);
+    const m = r[0]!.body, files = r[1]!.body.value as { name: string; size: number }[], to = (l: any) => people(l).map(a => a.address.toLowerCase() || a.name).sort();
+    return { key: m.changeKey as string, open: m.isDraft === true && m.parentFolderId !== this.find('trash')?.remoteId, print: sha256(Buffer.from(JSON.stringify([m.subject, m.body?.content, to(m.toRecipients), to(m.ccRecipients), to(m.bccRecipients), m.importance, files.map(f => `${f.size} ${f.name}`).sort()]))).slice(0, 32),
+      subject: String(m.subject ?? ''), text: textOf({ html: m.body?.contentType === 'html' ? m.body.content : null, text: m.body?.content ?? '' } as Parsed), to: [...to(m.toRecipients), ...to(m.ccRecipients), ...to(m.bccRecipients)], files: files.length };
+  }
+  /** Whether a draft says what this computer wrote, so that nobody has been writing in it since. */
+  private async says(v: NonNullable<Awaited<ReturnType<GraphProvider['version']>>>, raw: Buffer) {
+    const p = await parseMail(raw), flat = (s: string) => s.replace(/\s+/g, ' ').trim(), to = [p.to, p.cc, p.bcc].flatMap(l => l.map(a => a.address.toLowerCase() || a.name).sort());
+    return flat(p.subject) === flat(v.subject) && flat(textOf(p)) === flat(v.text) && to.join() === v.to.join() && p.parts.length === v.files;
+  }
+  /** Take down a draft that was replaced, sent or thrown away here. False if it isn't the version that was opened here: then it is somebody's work, and stays. */
+  private async retire(id: string, from: string[]): Promise<boolean> {
+    const now = await this.version(id), had = this.written(id);
+    if (!now?.open) return true; // sent or deleted on another device
+    if (!had || !from.includes(had.hash) || (had.key !== now.key && had.print !== now.print)) { this.lookAgain([id]); return false; }
+    await this.discard(id, true);
+    return true;
+  }
+  /** Read drafts again whose version isn't known, and forget versions of drafts that are no more. */
+  private drafts() {
+    const { db } = this.store, box = this.find('drafts'), key = this.kv('draft:');
+    if (box) db.run("UPDATE messages SET body_state=0 WHERE folder_id=? AND is_draft=1 AND body_state=1 AND remote_id IS NOT NULL AND id NOT IN (SELECT message_id FROM drafts) AND id NOT IN (SELECT message_id FROM ops WHERE message_id IS NOT NULL) AND COALESCE((SELECT value FROM kv WHERE key=?||messages.remote_id),'') NOT LIKE content_hash||' %'", box.id, key);
+    db.run('DELETE FROM kv WHERE key>=? AND key<? AND substr(key,?) NOT IN (SELECT remote_id FROM messages WHERE account_id=? AND remote_id=substr(key,?)) AND substr(key,?) NOT IN (SELECT remote_key FROM ops WHERE account_id=? AND remote_key=substr(key,?))', key, `${key}\uffff`, key.length + 1, this.id, key.length + 1, key.length + 1, this.id, key.length + 1);
   }
   /**
    * The message on the server that is this one of ours. The Message-ID alone doesn't prove that: the sender chooses it, and a copy
@@ -635,14 +691,18 @@ export class GraphProvider implements Provider {
   // ---- messages in full ---------------------------------------------------------------------------------
   async fetchBody(m: MessageRec): Promise<Buffer> {
     if (!m.remoteId) throw new GraphError('gone', 'This message is no longer on the server.');
-    await this.pace();
-    return (await this.http.call('GET', `/me/messages/${enc(m.remoteId)}/$value`, { raw: true, timeout: 5 * MINUTE })).body;
+    await this.pace(m.isDraft ? 3 : 1);
+    // The version first. If somebody is writing in it right now, what we get is newer than we think, and nothing is lost by that.
+    const v = m.isDraft ? await this.version(m.remoteId).catch(e => { if ((e as MailError).kind !== 'rejected') throw e; return { key: '?', print: '?' }; }) : null;
+    const raw: Buffer = (await this.http.call('GET', `/me/messages/${enc(m.remoteId)}/$value`, { raw: true, timeout: 5 * MINUTE })).body;
+    if (v) this.note(m.remoteId, sha256(raw), v);
+    return raw;
   }
 
   /** Microsoft allows 10,000 requests in ten minutes. After a quick start, downloads keep to ten a second, which leaves room for everything else. */
-  private async pace() {
+  private async pace(n: number) {
     const now = Date.now();
-    this.spare = Math.min(1000, this.spare + (now - this.spareAt) / 100) - 1; this.spareAt = now;
+    this.spare = Math.min(1000, this.spare + (now - this.spareAt) / 100) - n; this.spareAt = now;
     if (this.spare < 0) await sleep(-this.spare * 100, this.http.signal).catch(() => { throw new GraphError('offline', 'Stopping'); });
   }
 
