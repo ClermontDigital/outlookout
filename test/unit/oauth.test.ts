@@ -69,7 +69,7 @@ test('ignores forged, misdirected and repeated answers', async () => {
   assert.match(redirect, /localhost/);
 });
 
-test('nothing another program sends to the sign-in page can stop Lookout or the sign-in', async () => {
+test('nothing another program sends to the sign-in page can stop Outlookout or the sign-in', async () => {
   let nonce = '';
   answer = () => ({ body: { access_token: 'a', refresh_token: 'r', id_token: idToken({ aud: 'app-1', nonce, email: 'a@b.co' }) } });
   /** Bytes exactly as given, which fetch would tidy up. */
@@ -99,7 +99,7 @@ test('rejects a reply meant for another app or another attempt', async () => {
   await assert.rejects(signIn({ ...app(), openUrl: browser((q, back) => back({ code: 'c', state: q.get('state')! })) }), /didn't match/);
 });
 
-test('says what to do when an admin has to approve Lookout first', async () => {
+test('says what to do when an admin has to approve Outlookout first', async () => {
   for (const [error, description] of [['consent_required', 'AADSTS65001: The user or administrator has not consented'], ['access_denied', 'AADSTS90094: The grant requires admin permission.']])
     await assert.rejects(signIn({ ...app(), openUrl: browser((q, back) => back({ error: error!, error_description: description!, state: q.get('state')! })) }), (e: MailError) => {
       assert.equal(e.kind, 'auth'); assert.match(e.message, /IT admin/); assert.ok(e.message.includes(adminConsentUrl('app-1'))); assert.doesNotMatch(e.message, /AADSTS|grant/); return true;

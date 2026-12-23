@@ -208,7 +208,7 @@ export class PstReader {
     const start = p.date(this.names.id(APPT, 0x820d)), end = p.date(this.names.id(APPT, 0x820e)); if (start === null) return;
     const stamp = (t: number) => new Date(t).toISOString().replace(/[-:]|\.\d+/g, ''), answer = /Resp\.(Pos|Tent|Neg)/i.exec(kind)?.[1]?.toLowerCase(), method = answer ? 'REPLY' : /Canceled/i.test(kind) ? 'CANCEL' : 'REQUEST';
     const organizer = answer ? to : from, attendee = answer ? from : to, where = p.text(this.names.id(APPT, 0x8208));
-    return { method, ics: ['BEGIN:VCALENDAR', 'PRODID:-//Lookout//Lookout//EN', 'VERSION:2.0', `METHOD:${method}`, 'BEGIN:VEVENT', `UID:${this.uid(p) ?? `pst-${start}`}`, `DTSTAMP:${stamp(p.date(0x39) ?? start)}`, `DTSTART:${stamp(start)}`, `DTEND:${stamp(end ?? start)}`, `SUMMARY:${escapeText(subject)}`,
+    return { method, ics: ['BEGIN:VCALENDAR', 'PRODID:-//Outlookout//Outlookout//EN', 'VERSION:2.0', `METHOD:${method}`, 'BEGIN:VEVENT', `UID:${this.uid(p) ?? `pst-${start}`}`, `DTSTAMP:${stamp(p.date(0x39) ?? start)}`, `DTSTART:${stamp(start)}`, `DTEND:${stamp(end ?? start)}`, `SUMMARY:${escapeText(subject)}`,
       ...where ? [`LOCATION:${escapeText(where)}`] : [], ...organizer?.address ? [`ORGANIZER:mailto:${organizer.address}`] : [], ...attendee?.address ? [`ATTENDEE;PARTSTAT=${answer ? { pos: 'ACCEPTED', tent: 'TENTATIVE', neg: 'DECLINED' }[answer] : 'NEEDS-ACTION'}:mailto:${attendee.address}`] : [], ...method === 'CANCEL' ? ['STATUS:CANCELLED'] : [], 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n') };
   }
 

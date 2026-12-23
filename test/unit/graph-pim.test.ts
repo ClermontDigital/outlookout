@@ -10,7 +10,7 @@ import type { EventInput } from '../../src/shared/types.ts';
 const open: (() => void)[] = [];
 after(() => { for (const f of open) f(); });
 function fresh(kind: 'graph' | 'imap' = 'graph') {
-  const dir = mkdtempSync(path.join(tmpdir(), 'lookout-pim-')), store = new MailStore(dir);
+  const dir = mkdtempSync(path.join(tmpdir(), 'outlookout-pim-')), store = new MailStore(dir);
   open.push(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
   const account = store.addAccount({ kind, email: 'me@contoso.com', name: 'Me', config: {} });
   return { store, account, pim: new Pim(store), ops: () => store.db.all<Record<string, any>>("SELECT kind, remote_key, payload FROM ops ORDER BY id").map(o => ({ kind: o.kind, key: o.remote_key, ...JSON.parse(o.payload) })) };

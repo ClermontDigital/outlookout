@@ -8,7 +8,7 @@ import { launch } from './app.ts';
 
 let app: ElectronApplication, page: Page, data: string;
 const problems: string[] = [], MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
-const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.lookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
+const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.outlookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
 const until = async (what: string, fn: () => Promise<unknown>, ms = 30_000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 40))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
 const pause = (ms: number) => page.waitForTimeout(ms);
 const inbox = (filter = 'all') => call<MessageRow[]>('messages.page', { folder: 'inboxes', filter, sort: 'date', desc: true }, 0, 200);
@@ -130,7 +130,7 @@ test('messages and drafts open in their own windows', async () => {
 test('a message body is shut off from the app, and shortcuts still work inside it', async () => {
   await row(1).click(); const body = page.locator('.mw-msg-body iframe'); await body.waitFor();
   assert.deepEqual((await body.getAttribute('sandbox'))!.split(' ').sort(), ['allow-popups', 'allow-popups-to-escape-sandbox']);
-  assert.match((await body.getAttribute('src'))!, /^lookout:\/\/mail\/\d+(\?|$)/);
+  assert.match((await body.getAttribute('src'))!, /^outlookout:\/\/mail\/\d+(\?|$)/);
   await until('the text', async () => (await page.frameLocator('.mw-msg-body iframe').locator('body').innerText()).length > 20);
   await body.click({ position: { x: 200, y: 120 } });
   // Test keys skip the main process, where shortcuts inside a message are caught, so this one is sent as the system would.

@@ -1,4 +1,4 @@
-# How Lookout is built
+# How Outlookout is built
 
 ```
  windows (sandboxed web pages)        src/renderer
@@ -30,10 +30,10 @@ The first three are SQLite databases in write-ahead-log mode. The first two use 
 Rules the code keeps to:
 
 1. **Content before reference.** A message's content is on disk before the index mentions it. A crash in between leaves an unused copy, never a message that points at nothing.
-2. **One owner.** Files are opened with an exclusive lock, so a second copy of Lookout can't write to them.
-3. **Local disk only.** Mail lives in `%LOCALAPPDATA%\Lookout` or `~/Library/Application Support/Lookout`, never the roaming profile, which may be a network share.
+2. **One owner.** Files are opened with an exclusive lock, so a second copy of Outlookout can't write to them.
+3. **Local disk only.** Mail lives in `%LOCALAPPDATA%\Outlookout` or `~/Library/Application Support/Outlookout`, never the roaming profile, which may be a network share.
 4. **Check after a crash.** A normal exit leaves a marker. If it's missing, the index is checked before use.
-5. **Only proven damage starts a repair.** That means SQLite reporting a corrupt file, or a checksum that doesn't match. A full disk, a locked file or a refused permission is *not* damage: everything stays where it is and is tried again. Nor is a missing content file, which an antivirus program may have taken: Lookout says so, fetches what a server also has, keeps every reference, and reads the file again when it's back. Its number is never reused.
+5. **Only proven damage starts a repair.** That means SQLite reporting a corrupt file, or a checksum that doesn't match. A full disk, a locked file or a refused permission is *not* damage: everything stays where it is and is tried again. Nor is a missing content file, which an antivirus program may have taken: Outlookout says so, fetches what a server also has, keeps every reference, and reads the file again when it's back. Its number is never reused.
 6. **Nothing is given up before its replacement is safe.** The old file is set aside only once the restored one is recorded on disk, so a crash during a repair just means repairing again. Repairs run while the app is in use.
 7. **Backups are proved.** Every backup gets a full integrity check before it's kept. Because it's a page-for-page copy, that checks the live index too.
 8. **Damaged files are kept.** They're moved to `quarantine/`. Damaged content files stay there; of damaged indexes, the newest few are kept.
@@ -55,9 +55,9 @@ What this can't protect: mail that exists *only* on this computer and sits in th
 Every change is applied to the local store at once and queued in the `ops` table in the same transaction. Each account's loop sends queued changes in order, then fetches what's new, then waits. A message with changes still queued ignores what the server says about it, so nothing you did is undone by a slow connection.
 
 - **Microsoft 365** uses Microsoft Graph delta queries with immutable ids. The position is saved after every page, so an interrupted download carries on where it stopped. A folder's counts show that something changed in it, but not when a draft was rewritten or one message came as another went. So the Inbox, Drafts and the folders in use are asked every time, and all others in turn, within Microsoft's limits.
-- **Drafts** can be changed on two devices at once. Lookout remembers which version of the server's copy it has, and only replaces or deletes that version. If there is a newer one, both are kept, and the one written here gets the category "From this computer". A draft that is opened and closed without a change sends nothing.
+- **Drafts** can be changed on two devices at once. Outlookout remembers which version of the server's copy it has, and only replaces or deletes that version. If there is a newer one, both are kept, and the one written here gets the category "From this computer". A draft that is opened and closed without a change sends nothing.
 - **IMAP** compares message numbers, uses IDLE for new mail and CONDSTORE where the server has it, and copes with renumbered folders by matching on Message-ID, size, time, subject and sender together.
-- **Sending** marks a message as sending on disk first. If Lookout stops before hearing back, it asks you to check rather than risk sending twice. A time chosen with Send later is kept as `sendAt` in the envelope: a due time far ahead without it means the clock was wrong, and the message goes at once.
+- **Sending** marks a message as sending on disk first. If Outlookout stops before hearing back, it asks you to check rather than risk sending twice. A time chosen with Send later is kept as `sendAt` in the envelope: a due time far ahead without it means the clock was wrong, and the message goes at once.
 - **A message the server won't hand over** is asked for again after 5 minutes, 30 minutes, 2 hours, 8 hours, and then daily, and at once when someone opens it. A folder or account that refuses everything rests for a while (`refusals.ts`), so it never holds up the others.
 - **Mail only this computer has** and mail whose number the server is changing both have no `remote_id`. `was_there` tells them apart: 1 means the server has had it, so if it's gone there it can go here too. With 0 it's never deleted by a sync.
 - **Undo** is a list of actions in `mailstore.ts`, each with the messages it was about, so a notice can take back its own action even when others came after it. What rules do never goes on it.
@@ -68,7 +68,7 @@ Every change is applied to the local store at once and queued in the `ops` table
 - **Microsoft 365 lists the dates itself**, and each has a row. `graph-repeat.ts` translates the rule both ways.
 - **Every date has an id that lasts**, made from its series and the day it was planned for. It stays the same when that date is changed or moved.
 - **Changing "this and following"** ends the series before that date and starts a new one.
-- **An imported series keeps its rule** if Lookout can also show and edit that rule. Otherwise its dates become separate events, up to two years ahead.
+- **An imported series keeps its rule** if Outlookout can also show and edit that rule. Otherwise its dates become separate events, up to two years ahead.
 - **Invitations** (`invites.ts`) are matched to one entry by the meeting's id. The `invites` table holds the newest version seen and your answer, also for meetings that aren't in the calendar, so an older message never undoes a newer one.
 - **Reminders** (`reminders.ts`) come from sources: the calendar, flagged mail, and anything else that can say what's due. Each source stores what was dismissed or put off, so a restart changes nothing.
 
@@ -76,7 +76,7 @@ Every change is applied to the local store at once and queued in the `ops` table
 
 ## Showing mail safely
 
-Messages are shown in a frame with its own address (`lookout://mail/<id>`), no scripts, no forms, no access to the app and a content policy that blocks remote content until you allow it. The interface pages run sandboxed with context isolation, and the main process accepts requests only from them. HTML that goes into the editor when you reply is cleaned with DOMPurify first.
+Messages are shown in a frame with its own address (`outlookout://mail/<id>`), no scripts, no forms, no access to the app and a content policy that blocks remote content until you allow it. The interface pages run sandboxed with context isolation, and the main process accepts requests only from them. HTML that goes into the editor when you reply is cleaned with DOMPurify first.
 
 Paging with the space bar and finding words need to look inside that frame, which our own page can't do. The main process does it through the browser's debugging interface (`src/main/message-frame.ts`): it attaches for one call, runs a few lines of ours in a separate world the message can't reach, and gets numbers back, never text. The message itself still can't run anything.
 
@@ -88,4 +88,6 @@ A **theme** is 28 colours (`src/shared/themes.ts`). A **skin** changes shape and
 
 ## Renaming
 
-The product name comes from `src/shared/brand.ts`, `electron-builder.yml`, `package.json` and the window title in `src/renderer/index.html`.
+The name, the app's identity and the address of the instructions are in `src/shared/brand.ts`; the installers get theirs from `electron-builder.yml` and `package.json`. It is also used in texts, in the `outlookout://` addresses inside the app and in settings for building, always spelled as `Outlookout`, `outlookout` or `OUTLOOKOUT`, so one search and replace over the repository changes all of it.
+
+The data folder is named after the app. Once people have mail in it, a new name also has to move that folder.

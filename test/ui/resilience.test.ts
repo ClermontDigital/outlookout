@@ -5,13 +5,13 @@ import { test } from 'node:test';
 import type { ElectronApplication, Page } from 'playwright-core';
 import { launch } from './app.ts';
 
-const call = <T>(page: Page, method: string, ...args: unknown[]) => page.evaluate(([m, a]) => (window as unknown as { lookout: { call(m: string, a: unknown[]): Promise<unknown> } }).lookout.call(m, a), [method, args] as const) as Promise<T>;
+const call = <T>(page: Page, method: string, ...args: unknown[]) => page.evaluate(([m, a]) => (window as unknown as { outlookout: { call(m: string, a: unknown[]): Promise<unknown> } }).outlookout.call(m, a), [method, args] as const) as Promise<T>;
 /** The engine's process. It can answer calls slightly before the system's list shows it. */
 async function enginePid(app: ElectronApplication, not?: number) {
   let seen: unknown;
   for (let i = 0; i < 100; i++) {
     const all = await app.evaluate(({ app }) => app.getAppMetrics().map(m => ({ pid: m.pid, type: m.type, name: m.name, serviceName: m.serviceName })));
-    const pid = all.find(m => m.name === 'Lookout Mail Engine')?.pid;
+    const pid = all.find(m => m.name === 'Outlookout Mail Engine')?.pid;
     if (pid && pid !== not) return pid;
     seen = all; await new Promise(r => setTimeout(r, 100));
   }
@@ -63,7 +63,7 @@ test('with the database and its backups gone, mail comes back while the app is i
 });
 
 test('an engine that stops answering is replaced', { skip: process.platform === 'win32' && 'a process can\'t be paused from here' }, async () => {
-  const { app, page } = await launch({ env: { LOOKOUT_PING_MS: '300' } });
+  const { app, page } = await launch({ env: { OUTLOOKOUT_PING_MS: '300' } });
   await page.waitForSelector('[role=option]'); const pid = await enginePid(app);
   process.kill(pid, 'SIGSTOP');
   assert.notEqual(await enginePid(app, pid), pid);

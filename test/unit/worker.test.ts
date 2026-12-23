@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { after, test } from 'node:test';
 import { runVerify } from '../../src/engine/importers/worker-client.ts';
 
-const dir = mkdtempSync(path.join(tmpdir(), 'lookout-worker-')); after(() => rmSync(dir, { recursive: true, force: true }));
+const dir = mkdtempSync(path.join(tmpdir(), 'outlookout-worker-')); after(() => rmSync(dir, { recursive: true, force: true }));
 const make = (name: string) => {
   const file = path.join(dir, name), db = new DatabaseSync(file); db.exec('CREATE TABLE t (id INTEGER PRIMARY KEY, word TEXT); CREATE INDEX words ON t (word); BEGIN');
   const add = db.prepare('INSERT INTO t (word) VALUES (?)'); for (let i = 0; i < 5000; i++) add.run(`word ${i} `.repeat(5)); db.exec('COMMIT'); db.close(); return file;

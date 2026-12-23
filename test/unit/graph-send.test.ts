@@ -5,7 +5,7 @@ import { Composer } from '../../src/engine/compose.ts';
 import { Manager } from '../../src/engine/manager.ts';
 import { buildMail, newMessageId, parseMail } from '../../src/engine/mime.ts';
 import { MailError } from '../../src/engine/provider.ts';
-import type { LookoutEvent } from '../../src/shared/types.ts';
+import type { OutlookoutEvent } from '../../src/shared/types.ts';
 import { GraphProvider } from '../../src/engine/sync/graph.ts';
 import { connect, type Connected } from '../support/graph-server.ts';
 
@@ -195,7 +195,7 @@ test('mail filed from elsewhere arrives as real mail, not as a draft', async t =
 });
 
 test('the whole account running by itself: download, notify, send, and pick up where it left off', async t => {
-  const c = await connect(t), { server } = c, events: LookoutEvent[] = [], fatal: unknown[] = [];
+  const c = await connect(t), { server } = c, events: OutlookoutEvent[] = [], fatal: unknown[] = [];
   for (let i = 0; i < 40; i++) server.add('inbox');
   await c.provider.close();
   c.store.updateAccount(c.account, { secret: JSON.stringify(c.secret) });

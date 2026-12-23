@@ -10,7 +10,7 @@ import { display, isValid, misleads, token } from '../../src/renderer/compose/ad
 const TURNS = /[\u202A-\u202E\u2066-\u2069]/;
 
 test('a reply goes where the message asks, with names that cannot turn an address around', async t => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'lookout-reply-')), store = new MailStore(dir), composer = new Composer(store);
+  const dir = mkdtempSync(path.join(tmpdir(), 'outlookout-reply-')), store = new MailStore(dir), composer = new Composer(store);
   t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
   const id = store.addAccount({ kind: 'imap', email: 'me@example.com', name: 'Me', config: {}, secret: '{}' }), inbox = store.role(id, 'inbox').id;
   let n = 0;
@@ -27,7 +27,7 @@ test('a reply goes where the message asks, with names that cannot turn an addres
 });
 
 test('a reply to someone whose account is also in this app goes to them, and reply all leaves nobody out', async t => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'lookout-reply-')), store = new MailStore(dir), composer = new Composer(store);
+  const dir = mkdtempSync(path.join(tmpdir(), 'outlookout-reply-')), store = new MailStore(dir), composer = new Composer(store);
   t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
   const [sam, kim] = ['sam', 'kim'].map(n => store.addAccount({ kind: 'imap', email: `${n}@example.com`, name: n, config: {}, secret: '{}' })) as [string, string];
   let n = 0;

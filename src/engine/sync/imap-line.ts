@@ -9,7 +9,7 @@ import type { Login } from './smtp.ts';
 
 export const pause = (ms: number, signal?: AbortSignal) => new Promise<void>(r => { if (signal?.aborted) return r(); const t = setTimeout(done, ms); function done() { clearTimeout(t); signal?.removeEventListener('abort', done); r(); } signal?.addEventListener('abort', done); });
 
-/** The largest message Lookout downloads. No mail provider takes more than 150 MB. */
+/** The largest message Outlookout downloads. No mail provider takes more than 150 MB. */
 export const LARGEST = 200 * 2 ** 20;
 export function clientOptions(c: ServerConfig, login: Login, tlsOptions?: ConnectionOptions): ImapFlowOptions {
   return {

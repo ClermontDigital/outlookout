@@ -4,7 +4,7 @@ import { attempt, dismissToast, get, openDialog, set, toast } from '../lib/store
 import { whenText } from '../mail/format.ts';
 
 interface Sent { outboxId: number; sendAfter: number; subject: string; /** The person chose the time. */ later?: boolean }
-const CHANNEL = 'lookout-outbox';
+const CHANNEL = 'outlookout-outbox';
 
 /** Ask for a moment to send something. at: the one it has now. Resolves to null when nothing was chosen. */
 export const askWhen = (at?: number) => new Promise<number | null>(onDone => openDialog('send-later', { at, onDone }));

@@ -8,7 +8,7 @@ import { parseMail, summarize } from '../../src/engine/mime.ts';
 import { MailStore } from '../../src/engine/store/mailstore.ts';
 
 type T = { after(fn: () => void): void };
-const temp = (t: T) => { const d = mkdtempSync(path.join(tmpdir(), 'lookout-compose-')); t.after(() => rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })); return d; };
+const temp = (t: T) => { const d = mkdtempSync(path.join(tmpdir(), 'outlookout-compose-')); t.after(() => rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })); return d; };
 const account = (s: MailStore, email: string) => s.addAccount({ kind: 'imap', email, name: email.split('@')[0]!, config: {}, secret: '{}' });
 let n = 0;
 /** A message in the Inbox, complete on this computer. */
@@ -21,7 +21,7 @@ function received(s: MailStore, accountId: string, heads: string[] = [], body = 
 test('each account signs with its own signature, one for new messages and one for replies', async t => {
   const s = new MailStore(temp(t)), c = new Composer(s), work = account(s, 'work@example.com'), home = account(s, 'home@example.com');
   s.setSettings({ signatures: [{ id: 'long', name: 'Work', html: '<div>Work, long</div>' }, { id: 'short', name: 'Short', html: '<div>W.</div>' }, { id: 'home', name: 'Home', html: '<div>Love, me</div>' }], signatureFor: { [work]: { new: 'long', reply: 'short' }, [home]: { new: 'home', reply: null } } });
-  const block = async (input: Parameters<Composer['create']>[0]) => /<div id="lookout-signature">(.*?)<\/div><\/div>/.exec((await c.create(input)).html)?.[1]?.replace(/<.*?>/g, '') ?? null;
+  const block = async (input: Parameters<Composer['create']>[0]) => /<div id="outlookout-signature">(.*?)<\/div><\/div>/.exec((await c.create(input)).html)?.[1]?.replace(/<.*?>/g, '') ?? null;
   assert.equal(await block({ mode: 'new', accountId: work }), 'Work, long'); assert.equal(await block({ mode: 'new', accountId: home }), 'Love, me');
   for (const mode of ['reply', 'forward'] as const) { assert.equal(await block({ mode, sourceId: received(s, work) }), 'W.'); assert.equal(await block({ mode, sourceId: received(s, home) }), null); }
   assert.equal(await block({ mode: 'new', accountId: account(s, 'later@example.com') }), null, 'an account added later doesn\'t send out another one\'s signature');
@@ -47,8 +47,8 @@ test('the signature people already chose stays in use for all their accounts, al
 });
 
 test('a message with nothing but a signature of several lines is not kept as a draft', async t => {
-  assert.equal(unsigned('<p>Hi</p><div id="lookout-signature"><div>A</div><div>B<div>C</div></div></div><div id="lookout-quote">Q</div>'), '<p>Hi</p><div id="lookout-quote">Q</div>');
-  assert.equal(unsigned('<p>Hi</p>'), '<p>Hi</p>'); assert.equal(unsigned('a<div id="lookout-signature"><div>never closed'), 'a');
+  assert.equal(unsigned('<p>Hi</p><div id="outlookout-signature"><div>A</div><div>B<div>C</div></div></div><div id="outlookout-quote">Q</div>'), '<p>Hi</p><div id="outlookout-quote">Q</div>');
+  assert.equal(unsigned('<p>Hi</p>'), '<p>Hi</p>'); assert.equal(unsigned('a<div id="outlookout-signature"><div>never closed'), 'a');
   const s = new MailStore(temp(t)), c = new Composer(s), a = account(s, 'a@example.com');
   s.setSettings({ signatures: [{ id: 'x', name: 'X', html: '<div>Ann Example</div><div>Harbour Street 1</div>' }], signatureFor: { [a]: { new: 'x', reply: null } } });
   const d = await c.create({ mode: 'new', accountId: a }); c.save(d); await c.close(d.id);

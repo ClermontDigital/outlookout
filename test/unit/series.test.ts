@@ -13,7 +13,7 @@ process.env.TZ = 'Australia/Sydney'; // clocks change on 4 October 2026 and 4 Ap
 const open: (() => void)[] = [];
 after(() => { for (const f of open) f(); });
 function fresh(kind: 'graph' | 'imap' = 'imap') {
-  const dir = mkdtempSync(path.join(tmpdir(), 'lookout-series-')), store = new MailStore(dir);
+  const dir = mkdtempSync(path.join(tmpdir(), 'outlookout-series-')), store = new MailStore(dir);
   open.push(() => { try { store.close(); } catch { /* closed by the test */ } rmSync(dir, { recursive: true, force: true }); });
   const account = store.addAccount({ kind, email: 'me@contoso.com', name: 'Me', config: {} });
   return { dir, store, account, pim: new Pim(store), rows: () => store.db.get('SELECT COUNT(*) n FROM events')!.n as number, ops: () => store.db.all('SELECT kind, remote_key k, payload p FROM ops ORDER BY id').map(o => [o.kind, o.k, JSON.parse(o.p)]) };

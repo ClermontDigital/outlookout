@@ -13,7 +13,7 @@ const DAY = 86_400_000, PAGE = 'odata.maxpagesize=100';
 const UTC = 'outlook.timezone="UTC"', TEXT = 'outlook.body-content-type="text"', EVENT = `${UTC}, ${TEXT}`;
 const CONTACT_FIELDS = '$select=displayName,companyName,jobTitle,emailAddresses,businessPhones,homePhones,mobilePhone,businessAddress,homeAddress,otherAddress,personalNotes';
 /** Marks what we create, so an interrupted try can be found again. */
-const TAG = 'String {5d2c6d0e-0c0b-4f55-9d0c-6c1f0b8f4a11} Name LookoutId';
+const TAG = 'String {5d2c6d0e-0c0b-4f55-9d0c-6c1f0b8f4a11} Name OutlookoutId';
 const enc = encodeURIComponent;
 const missing = (e: unknown) => e instanceof MailError && e.kind === 'gone';
 const lostPlace = (e: unknown) => e instanceof GraphError && (e.status === 410 || /syncState|resync/i.test(e.code));
@@ -244,7 +244,7 @@ export class GraphPim {
       ...(whole ? { start: when(r.start), end: when(r.all_day ? Math.max(r.end, new Date(r.start).setDate(new Date(r.start).getDate() + 1)) : r.end), isAllDay: !!r.all_day } : {}),
       ...(has('show_as') ? { showAs: Object.entries(SHOW).find(s => s[1] === r.show_as)?.[0] ?? 'busy' } : {}), ...(has('category') ? { categories: r.category ? [r.category] : [] } : {}),
       ...(has('reminder') ? { isReminderOn: r.reminder !== null, ...(r.reminder !== null ? { reminderMinutesBeforeStart: r.reminder } : {}) } : {}),
-      // Keep who is optional and which are rooms: Lookout doesn't show that, but Outlook does.
+      // Keep who is optional and which are rooms: Outlookout doesn't show that, but Outlook does.
       ...(has('attendees') && (remote || attendees.length) ? { attendees: attendees.map(a => ({ type: now?.attendees?.find((x: any) => x.emailAddress?.address?.toLowerCase() === a.address.toLowerCase())?.type ?? 'required', emailAddress: { address: a.address, name: a.name || a.address } })) } : {}),
     };
     /** The server works out the dates of a series, so ask it for them. */
@@ -255,7 +255,7 @@ export class GraphPim {
     };
     if (remote) return listed((await this.http.call('PATCH', url, { body, prefer: EVENT })).body);
     // The server recognises this id if the same request arrives twice.
-    const transactionId = `lookout-${this.id}-${op.id}`;
+    const transactionId = `outlookout-${this.id}-${op.id}`;
     const made = await this.http.post('/me/events', { ...body, transactionId }, { prefer: EVENT }).catch(async e => {
       if (!(e instanceof GraphError) || e.status !== 409) throw e;
       const day = (t: number) => enc(new Date(t).toISOString());

@@ -8,7 +8,7 @@ import { launch } from './app.ts';
 
 let app: ElectronApplication, page: Page, data: string;
 const problems: string[] = [];
-const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.lookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
+const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.outlookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
 const until = async (what: string, fn: () => Promise<unknown>, ms = 30_000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 40))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
 const folders = () => call<Folder[]>('folders.list'), folder = async (name: string, account?: string) => (await folders()).find(f => f.name === name && (!account || f.accountId === account))!;
 /** A folder's line in the tree; the first account's, if both have one. */
@@ -26,7 +26,7 @@ const shown = async (name: string, parent: string | null) => { const key = `f:${
 /** Answer the next question the computer asks, and return what it was. */
 const answer = (yes = true) => app.evaluate(({ dialog }, yes) => new Promise<string>(done => { const was = dialog.showMessageBox; dialog.showMessageBox = (async (...a: unknown[]) => { const o = a.at(-1) as Electron.MessageBoxOptions; dialog.showMessageBox = was; done(`${o.message}\n${o.detail ?? ''}`); const no = o.cancelId ?? o.buttons!.length - 1; return { response: yes ? [0, 1].find(i => i !== no)! : no, checkboxChecked: false }; }) as typeof was; }), yes);
 const toast = (text: string | RegExp) => page.locator('.toast', { hasText: text }).last();
-const shot = async (name: string) => { if (process.env.LOOKOUT_SHOTS) await page.screenshot({ path: `${process.env.LOOKOUT_SHOTS}/${name}.png` }); };
+const shot = async (name: string) => { if (process.env.OUTLOOKOUT_SHOTS) await page.screenshot({ path: `${process.env.OUTLOOKOUT_SHOTS}/${name}.png` }); };
 
 before(async () => {
   ({ app, page, data } = await launch()); page.setDefaultTimeout(30_000); page.on('pageerror', e => problems.push(e.message));

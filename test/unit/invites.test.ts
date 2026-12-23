@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createEngine } from '../../src/engine/engine.ts';
 import { meetingId } from '../../src/engine/invites.ts';
 import { buildMail, parseMail, summarize } from '../../src/engine/mime.ts';
-import type { CalendarEvent, LookoutEvent, MessageDetail, Reminder } from '../../src/shared/types.ts';
+import type { CalendarEvent, OutlookoutEvent, MessageDetail, Reminder } from '../../src/shared/types.ts';
 
 process.env.TZ = 'Australia/Sydney';
 // An engine that was started has work planned for hours ahead, which would keep this process waiting.
@@ -21,7 +21,7 @@ function ics(o: Ics = {}) {
   return ['BEGIN:VCALENDAR', 'VERSION:2.0', `METHOD:${o.method ?? 'REQUEST'}`, ...event([...times, `SUMMARY:${o.subject ?? 'Budget'}`, `LOCATION:${o.place ?? 'Room 4'}`, `DESCRIPTION:${o.notes ?? 'Bring numbers'}`, ...o.extra ?? []]), ...(o.more ?? []).flatMap(event), 'END:VCALENDAR', ''].join('\r\n');
 }
 async function open(t: T, kind: 'imap' | 'graph' = 'imap') {
-  const dir = mkdtempSync(path.join(tmpdir(), 'lookout-invites-')), said: LookoutEvent[] = [], e = createEngine({ dataDir: dir, emit: x => said.push(x), encrypt: async x => x, decrypt: async x => x, openUrl: async () => {}, onFatal: x => { throw x; } }), s = e.store;
+  const dir = mkdtempSync(path.join(tmpdir(), 'outlookout-invites-')), said: OutlookoutEvent[] = [], e = createEngine({ dataDir: dir, emit: x => said.push(x), encrypt: async x => x, decrypt: async x => x, openUrl: async () => {}, onFatal: x => { throw x; } }), s = e.store;
   t.after(async () => { await e.stop(); rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); });
   const id = s.addAccount({ kind, email: ME, name: 'Me', config: { auth: 'password', imap: { host: '127.0.0.1', port: 1, security: 'tls', username: 'me' }, smtp: { host: '127.0.0.1', port: 1, security: 'tls', username: 'me' } } }); let n = 0;
   const call = <R>(m: string, ...a: unknown[]) => e.call(m, a) as Promise<R>;

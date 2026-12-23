@@ -66,7 +66,7 @@ export class Composer {
     const d: Data = { mode: input.mode, sourceId: input.sourceId ?? null, to: input.to ?? [], cc: [], bcc: [], subject: '', html: '', importance: 1, readReceipt: false, savedAt: 0 };
     if (input.mailto) Object.assign(d, readMailto(input.mailto));
     const sigId = s.signatureFor[accountId]?.[input.mode === 'new' ? 'new' : 'reply'], sig = s.signatures.find(x => x.id === sigId)?.html;
-    d.html = `${d.html || '<p><br></p>'}${sig ? `<div id="lookout-signature">${sig}</div>` : ''}`;
+    d.html = `${d.html || '<p><br></p>'}${sig ? `<div id="outlookout-signature">${sig}</div>` : ''}`;
     if (src) {
       const p = tidy(src.p), mine = this.mine(src.m.accountId), not = (a: Address) => !mine.has(a.address.toLowerCase());
       if (input.mode === 'forward') d.subject = `FW: ${strip(p.subject)}`;
@@ -76,7 +76,7 @@ export class Composer {
         d.to = not(p.from) ? (p.replyTo.length ? p.replyTo : [p.from]) : p.to;
         if (input.mode === 'replyAll') { const have = new Set(d.to.map(a => a.address.toLowerCase())); d.cc = [...p.to, ...p.cc].filter(a => not(a) && !have.has(a.address.toLowerCase()) && have.add(a.address.toLowerCase())); }
       }
-      d.html += `<div id="lookout-quote">${quoteHead(p)}${innerHtml(p).body}</div>`;
+      d.html += `<div id="outlookout-quote">${quoteHead(p)}${innerHtml(p).body}</div>`;
     }
     const drafts = store.role(accountId, 'drafts'), account = store.account(accountId);
     const files = src ? src.p.parts.filter(x => x.inline || input.mode === 'forward') : input.attach ? await this.messagesAsFiles(input.attach) : [];
@@ -119,7 +119,7 @@ export class Composer {
     if (!d) {
       // Written on another device, or closed earlier: open it from the message itself.
       const { p } = await this.source(id);
-      const [mode, source] = (p.header('x-lookout-draft') ?? '').split(' ');
+      const [mode, source] = (p.header('x-outlookout-draft') ?? '').split(' ');
       d = { mode: (['reply', 'replyAll', 'forward'] as const).find(x => x === mode) ?? 'new', sourceId: Number(source) || null, to: p.to, cc: p.cc, bcc: p.bcc, subject: p.subject, html: innerHtml(p).body, importance: p.importance, readReceipt: Boolean(p.header('disposition-notification-to')), savedAt: m.received };
       const refs = p.parts.length ? store.content.put(p.parts.map(f => ({ raw: f.data, origin: { account: m.accountId, folder: '', role: null, remoteId: null, received: Date.now(), isRead: true, flag: 0, kind: 'file' as const } }))) : [];
       store.db.tx(() => {
@@ -184,7 +184,7 @@ export class Composer {
     const files = store.db.all<Row>('SELECT * FROM draft_files WHERE message_id=? ORDER BY id', id).map(f => ({ name: f.name, mime: f.mime, cid: f.cid, data: this.content(f) }));
     let thread: { inReplyTo: string; references: string[] } | null = null;
     if (d.sourceId && d.mode !== 'new') try { const { p } = await this.source(d.sourceId); if (p.messageId) thread = { inReplyTo: p.messageId, references: [...p.references, p.messageId].slice(-30) }; } catch { /* the original is gone; the reply still goes */ }
-    return buildMail({ ...d, from: { name: account.name, address: account.email }, files, messageId: newMessageId(account.email), ...(thread ?? {}), date, headers: final ? {} : { 'X-Lookout-Draft': `${d.mode} ${d.sourceId ?? 0}` } });
+    return buildMail({ ...d, from: { name: account.name, address: account.email }, files, messageId: newMessageId(account.email), ...(thread ?? {}), date, headers: final ? {} : { 'X-Outlookout-Draft': `${d.mode} ${d.sourceId ?? 0}` } });
   }
   /** Replace the working copy with the finished message, in one step. */
   private settle(id: number, raw: Buffer, messageId: string | null, more: () => void) {
@@ -307,7 +307,7 @@ function tidy(p: Parsed): Parsed {
 }
 /** Without the signature block, which can have blocks of its own in it. */
 export function unsigned(html: string): string {
-  const from = html.indexOf('<div id="lookout-signature"'), div = /<(\/?)div\b[^>]*>/gi;
+  const from = html.indexOf('<div id="outlookout-signature"'), div = /<(\/?)div\b[^>]*>/gi;
   if (from < 0) return html;
   div.lastIndex = from;
   for (let m, depth = 0; (m = div.exec(html));) if (!(depth += m[1] ? -1 : 1)) return html.slice(0, from) + html.slice(div.lastIndex);

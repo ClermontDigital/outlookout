@@ -24,10 +24,10 @@ const PROVIDERS = {
 };
 const TIME_TO_SIGN_IN = 5 * 60_000, REFRESH_EARLY = 5 * 60_000;
 
-/** An IT admin opens this once to approve Lookout for everyone in the organisation. */
+/** An IT admin opens this once to approve Outlookout for everyone in the organisation. */
 export function adminConsentUrl(clientId: string, tenant = 'organizations'): string {
   const scope = `openid profile email offline_access ${GRAPH_PERMISSIONS.map(p => `https://graph.microsoft.com/${p}`).join(' ')}`;
-  return `https://login.microsoftonline.com/${encodeURIComponent(tenant)}/v2.0/adminconsent?${query({ client_id: clientId, scope, redirect_uri: 'http://localhost', state: 'lookout' })}`;
+  return `https://login.microsoftonline.com/${encodeURIComponent(tenant)}/v2.0/adminconsent?${query({ client_id: clientId, scope, redirect_uri: 'http://localhost', state: 'outlookout' })}`;
 }
 // Spaces as %20: some mail programs and chat apps break links at a plus sign.
 const query = (p: Record<string, string>) => Object.entries(p).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
@@ -38,12 +38,12 @@ function explain(app: OAuthApp, error: string, description = ''): MailError {
   const say = (m: string) => Object.assign(new MailError('auth', m), { code: code ? `AADSTS${code}` : error });
   if (['65001', '90094', '90095', '900941', '90093', '90008'].includes(code) || error === 'consent_required' || error === 'admin_policy_enforced')
     return say(app.provider === 'microsoft'
-      ? `Your organisation needs to approve Lookout before you can use it. Ask your IT admin to open this link once: ${adminConsentUrl(app.clientId)}`
-      : 'Your organisation needs to approve Lookout before you can use it. Ask your Google Workspace admin to allow it.');
-  if (code === '65004' || error === 'access_denied') return say('Sign-in was cancelled, or permission was not given. Lookout needs those permissions to show your mail.');
+      ? `Your organisation needs to approve Outlookout before you can use it. Ask your IT admin to open this link once: ${adminConsentUrl(app.clientId)}`
+      : 'Your organisation needs to approve Outlookout before you can use it. Ask your Google Workspace admin to allow it.');
+  if (code === '65004' || error === 'access_denied') return say('Sign-in was cancelled, or permission was not given. Outlookout needs those permissions to show your mail.');
   if (['700016', '7000218', '50011', '50194', '65005', '650056'].includes(code) || error === 'invalid_client' || error === 'unauthorized_client' || error === 'redirect_uri_mismatch' || error === 'deleted_client')
-    return say(`The ${who} application ID in Settings isn't set up correctly for Lookout. Check it with whoever set up Lookout for you. (${code || error})`);
-  if (['50105', '53000', '53001', '53002', '53003', '530003', '50097'].includes(code)) return say(`Your organisation's rules don't allow signing in to Lookout from this computer. Ask your IT admin. (${code})`);
+    return say(`The ${who} application ID in Settings isn't set up correctly for Outlookout. Check it with whoever set up Outlookout for you. (${code || error})`);
+  if (['50105', '53000', '53001', '53002', '53003', '530003', '50097'].includes(code)) return say(`Your organisation's rules don't allow signing in to Outlookout from this computer. Ask your IT admin. (${code})`);
   if (['50020', '50034'].includes(code)) return say('That account could not be found. Check the address and try again.');
   if (code === '50057') return say('That account has been turned off. Ask your IT admin.');
   if (code === '50053') return say('That account is locked for now after too many attempts. Wait a while and try again.');
@@ -97,7 +97,7 @@ export async function freshToken(ctx: SecretHolder, app: OAuthApp, rejected?: st
 }
 
 // ---- signing in ------------------------------------------------------------------------------------
-const page = (title: string, text: string) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Lookout</title><meta name="viewport" content="width=device-width"><style>
+const page = (title: string, text: string) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Outlookout</title><meta name="viewport" content="width=device-width"><style>
 body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f5f5f5;color:#242424;font:16px/1.5 "Segoe UI",-apple-system,"Helvetica Neue",Arial,sans-serif}
 main{max-width:26rem;margin:1rem;padding:2rem 2.25rem;background:#fff;border-radius:8px;box-shadow:0 2px 12px #0002}h1{margin:0 0 .5rem;font-size:1.35rem;font-weight:600}p{margin:0}
 @media(prefers-color-scheme:dark){body{background:#1f1f1f;color:#fff}main{background:#292929}}</style></head><body><main><h1>${title}</h1><p>${text}</p></main></body></html>`;
@@ -106,7 +106,7 @@ const random = () => randomBytes(32).toString('base64url');
 
 /** localhost may mean 127.0.0.1 or ::1 depending on the computer, so answer on both. Neither is reachable from outside. */
 async function listen(handler: (q: IncomingMessage, r: ServerResponse) => void): Promise<{ servers: Server[]; port: number }> {
-  // Any program on this computer can send anything here. Nothing it sends may stop Lookout.
+  // Any program on this computer can send anything here. Nothing it sends may stop Outlookout.
   const guarded = (q: IncomingMessage, r: ServerResponse) => {
     r.on('error', () => {});
     try { handler(q, r); } catch { if (r.headersSent) r.destroy(); else r.writeHead(400, { connection: 'close' }).end(); }
@@ -119,7 +119,7 @@ async function listen(handler: (q: IncomingMessage, r: ServerResponse) => void):
   }
 }
 
-/** Opens the system browser and waits for the person to finish there. The password never passes through Lookout. */
+/** Opens the system browser and waits for the person to finish there. The password never passes through Outlookout. */
 export async function signIn(o: OAuthApp & { loginHint?: string; openUrl: (url: string) => unknown; signal?: AbortSignal; timeout?: number }): Promise<{ secret: Secret; email: string; name: string }> {
   o.signal?.throwIfAborted();
   const site = PROVIDERS[o.provider], state = random(), nonce = random(), verifier = random();
@@ -135,12 +135,12 @@ export async function signIn(o: OAuthApp & { loginHint?: string; openUrl: (url: 
     if (url.pathname !== '/') return reply(404, 'Nothing here', 'You can close this tab.');
     if (req.method !== 'GET') return reply(405, 'Nothing here', 'You can close this tab.');
     // Anything without the secret we sent out isn't an answer to our question. Ignore it and keep waiting.
-    if (!same(q.get('state') ?? '', state)) return reply(400, 'This page has expired', 'Go back to Lookout and sign in again.');
+    if (!same(q.get('state') ?? '', state)) return reply(400, 'This page has expired', 'Go back to Outlookout and sign in again.');
     if (used) return reply(400, 'This page has already been used', 'You can close this tab.');
     used = true;
     const code = q.get('code');
-    if (code) { reply(200, 'You\'re signed in', 'You can close this tab and go back to Lookout.'); settle.yes(code); }
-    else { reply(200, 'You\'re not signed in', 'Go back to Lookout to see what happened.'); settle.no(explain(o, q.get('error') ?? '', q.get('error_description') ?? '')); }
+    if (code) { reply(200, 'You\'re signed in', 'You can close this tab and go back to Outlookout.'); settle.yes(code); }
+    else { reply(200, 'You\'re not signed in', 'Go back to Outlookout to see what happened.'); settle.no(explain(o, q.get('error') ?? '', q.get('error_description') ?? '')); }
   });
   const redirect = `http://${site.host}:${port}`;
   const timer = setTimeout(() => settle.no(new MailError('auth', 'Sign-in took too long. Try again.')), o.timeout ?? TIME_TO_SIGN_IN);
@@ -156,7 +156,7 @@ export async function signIn(o: OAuthApp & { loginHint?: string; openUrl: (url: 
     await o.openUrl(url);
     const code = await answer;
     const t = await callToken(o, { grant_type: 'authorization_code', code, redirect_uri: redirect, code_verifier: verifier, ...(o.provider === 'microsoft' ? { scope: o.scopes } : {}) }, o.signal);
-    if (o.provider === 'google' && typeof t.scope === 'string' && !t.scope.split(' ').includes('https://mail.google.com/')) throw new MailError('auth', 'Lookout wasn\'t given access to your Gmail. Sign in again and tick the box that lets it read and send mail.');
+    if (o.provider === 'google' && typeof t.scope === 'string' && !t.scope.split(' ').includes('https://mail.google.com/')) throw new MailError('auth', 'Outlookout wasn\'t given access to your Gmail. Sign in again and tick the box that lets it read and send mail.');
     // Straight from the sign-in server over TLS, so its signature needs no separate check (OpenID Connect Core 3.1.3.7).
     let who: Record<string, any> = {};
     try { who = JSON.parse(Buffer.from(String(t.id_token).split('.')[1] ?? '', 'base64url').toString('utf8')); } catch { /* handled below */ }

@@ -10,7 +10,7 @@ import { launch } from './app.ts';
 let app: ElectronApplication, main: Page, data: string;
 const problems: string[] = [];
 const MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
-const call = <T,>(p: Page, method: string, ...args: unknown[]) => p.evaluate(([m, a]) => window.lookout.call(m as string, a as unknown[]), [method, args] as const) as Promise<T>;
+const call = <T,>(p: Page, method: string, ...args: unknown[]) => p.evaluate(([m, a]) => window.outlookout.call(m as string, a as unknown[]), [method, args] as const) as Promise<T>;
 const until = async (what: string, fn: () => Promise<unknown>, ms = 30_000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 60))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
 const gone = (p: Page) => until('the window to close', async () => p.isClosed());
 const watch = (p: Page) => { p.on('pageerror', e => problems.push(e.message)); return p; };
@@ -49,7 +49,7 @@ test('closing right after typing keeps the last keystrokes', async () => {
   await closeWindow(w); await gone(w);
   const d = await call<Draft>(main, 'compose.load', id);
   assert.match(d.html, /last word is marmalade/);
-  assert.match(d.html, /id="lookout-quote"/, 'the quoted message is kept');
+  assert.match(d.html, /id="outlookout-quote"/, 'the quoted message is kept');
   await call(main, 'compose.discard', id);
 });
 
@@ -130,7 +130,7 @@ async function assertHarmless(w: Page, where: string) {
   const r = await text(w).evaluate(el => ({
     owned: (window as unknown as { __owned?: number }).__owned ?? null,
     tags: [...new Set([...el.querySelectorAll('*')].map(e => e.localName))].filter(t => /^(script|style|link|meta|base|iframe|object|embed|form|input|button|svg|math|details|video|audio)$/.test(t)),
-    handlers: [...el.querySelectorAll('*')].flatMap(e => [...e.attributes]).filter(a => /^on|^srcset$|^background$|^class$/.test(a.name) || (a.name === 'id' && !a.value.startsWith('lookout-'))).map(a => `${a.name}=${a.value}`),
+    handlers: [...el.querySelectorAll('*')].flatMap(e => [...e.attributes]).filter(a => /^on|^srcset$|^background$|^class$/.test(a.name) || (a.name === 'id' && !a.value.startsWith('outlookout-'))).map(a => `${a.name}=${a.value}`),
     links: [...el.querySelectorAll('[href], [src]')].map(e => e.getAttribute('href') ?? e.getAttribute('src')!).filter(u => !/^(https?:|mailto:)/.test(u) ? !/^(blob:|data:image\/)/.test(u) : false),
     loads: [...el.querySelectorAll('img')].map(i => i.src).filter(s => /^https?:/.test(s)), css: [...el.querySelectorAll('[style]')].map(e => e.getAttribute('style')!).filter(s => /url\(|position|z-index|image-set/i.test(s)),
   }));
@@ -217,7 +217,7 @@ test('files dropped on the window are attached; a promised attachment is asked a
   assert.equal(await w.evaluate(() => document.activeElement?.textContent), 'Don’t send');
   await w.keyboard.press('Enter'); await forgot.waitFor({ state: 'detached' });
   // The file can be attached from there, and the message waits to be looked over.
-  const dir = mkdtempSync(path.join(tmpdir(), 'lookout-attach-')), file = path.join(dir, 'chosen.txt'); writeFileSync(file, 'the plan');
+  const dir = mkdtempSync(path.join(tmpdir(), 'outlookout-attach-')), file = path.join(dir, 'chosen.txt'); writeFileSync(file, 'the plan');
   await choose(file); await w.keyboard.press(`${MOD}+Enter`); await w.getByRole('button', { name: 'Attach a file…' }).click();
   await w.locator('.cw-files').getByText('chosen.txt').waitFor(); await forgot.waitFor({ state: 'detached' });
   assert.equal((await call<MessageRow>(main, 'messages.get', id)).isDraft, true, 'it is still being written');
@@ -250,7 +250,7 @@ test('an attached file can be opened, saved and removed before the message goes'
   await assert.rejects(call(main, 'host.openAttached', id, (await call<Draft>(main, 'compose.load', id)).attachments[1]!.id), /could be unsafe/);
   await w.keyboard.press('Escape'); assert.equal((await opened()).length, 2);
 
-  const dir = mkdtempSync(path.join(tmpdir(), 'lookout-save-')), to = path.join(dir, 'kept.txt');
+  const dir = mkdtempSync(path.join(tmpdir(), 'outlookout-save-')), to = path.join(dir, 'kept.txt');
   await app.evaluate(({ dialog }, filePath) => { const real = dialog.showSaveDialog; Object.assign(dialog, { showSaveDialog: async () => { Object.assign(dialog, { showSaveDialog: real }); return { canceled: false, filePath }; } }); }, to);
   await file('notes.txt').click({ button: 'right' }); await w.getByRole('menuitem', { name: 'Save as…' }).click();
   await w.getByText(`Saved to ${to}`).waitFor(); assert.equal(readFileSync(to, 'utf8'), 'this is notes.txt'); rmSync(dir, { recursive: true, force: true });
@@ -372,7 +372,7 @@ test('nothing jumps or gets in the way while people and files are added', async 
 });
 
 test('a reply that goes somewhere other than the sender says so, and shows the real address', async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'lookout-eml-')), mail = (n: string, heads: string[]) => { const f = path.join(dir, `${n}.eml`); writeFileSync(f, [...heads, `Subject: Reply test ${n}`, `Message-ID: <${n}@reply.example>`, 'Date: Tue, 22 Dec 2026 10:00:00 +1000', '', 'Hello'].join('\r\n')); return f; };
+  const dir = mkdtempSync(path.join(tmpdir(), 'outlookout-eml-')), mail = (n: string, heads: string[]) => { const f = path.join(dir, `${n}.eml`); writeFileSync(f, [...heads, `Subject: Reply test ${n}`, `Message-ID: <${n}@reply.example>`, 'Date: Tue, 22 Dec 2026 10:00:00 +1000', '', 'Hello'].join('\r\n')); return f; };
   const files = [
     mail('trick', ['From: "PayPal" <service@paypal.com>', 'To: you@harrowfinch.example', 'Reply-To: "\u202Eservice@paypal.com" <drop@evil.example>']),
     mail('list', ['From: Ann <ann@example.com>', 'To: gardeners@lists.example', 'List-Id: <gardeners.lists.example>', 'Reply-To: Gardeners <gardeners@lists.example>']),
@@ -449,17 +449,17 @@ test('the signature follows the From account, unless the person changed it or to
   const [a, b] = (await call<{ id: string; email: string }[]>(main, 'accounts.list')).filter(x => x.email) as [{ id: string; email: string }, { id: string; email: string }];
   const signatures = [{ id: 'a', name: 'Studio', html: `<div>Robin, <a href="https://studio.example/">studio</a></div><div><img src="data:image/png;base64,${PNG}" alt="logo" width="10"></div>` }, { id: 'b', name: 'Home', html: '<div>Love,</div><div>Robin</div>' }];
   await call(main, 'settings.set', { signatures, signatureFor: { [a.id]: { new: 'a', reply: null }, [b.id]: { new: 'b', reply: 'b' } } });
-  const signed = (w: Page) => w.locator('#lookout-signature').allInnerTexts().then(x => x.map(s => s.trim().replace(/\s+/g, ' '))), from = (w: Page) => w.getByRole('combobox', { name: 'From' });
+  const signed = (w: Page) => w.locator('#outlookout-signature').allInnerTexts().then(x => x.map(s => s.trim().replace(/\s+/g, ' '))), from = (w: Page) => w.getByRole('combobox', { name: 'From' });
   let { w, id } = await open({ mode: 'new', accountId: a.id });
   assert.deepEqual(await signed(w), ['Robin, studio']);
   await from(w).selectOption(b.id); assert.deepEqual(await signed(w), ['Love, Robin']);
-  await from(w).selectOption(a.id); assert.deepEqual(await signed(w), ['Robin, studio']); assert.equal(await w.locator('#lookout-signature img').count(), 1);
+  await from(w).selectOption(a.id); assert.deepEqual(await signed(w), ['Robin, studio']); assert.equal(await w.locator('#outlookout-signature img').count(), 1);
   await text(w).click(); await w.keyboard.press(`${MOD}+${process.platform === 'darwin' ? 'ArrowUp' : 'Home'}`); await w.keyboard.type('Above it');
   await closeWindow(w); await gone(w);
   // Its picture and links are kept in another way by now, and it still counts as the one that was put there.
   w = await reopen(id); assert.deepEqual(await signed(w), ['Robin, studio']);
   await from(w).selectOption(b.id); assert.deepEqual(await signed(w), ['Love, Robin']); assert.match(await text(w).innerText(), /Above it/);
-  await w.locator('#lookout-signature div').last().click(); await w.keyboard.press('End'); await w.keyboard.type(' and the dog');
+  await w.locator('#outlookout-signature div').last().click(); await w.keyboard.press('End'); await w.keyboard.type(' and the dog');
   await from(w).selectOption(a.id); assert.deepEqual(await signed(w), ['Love, Robin and the dog'], 'one they changed stays');
   await call(main, 'compose.discard', id); await w.close({ runBeforeUnload: false });
 
@@ -471,7 +471,7 @@ test('the signature follows the From account, unless the person changed it or to
   // A reply from an account without one gets the other account's when it is sent from there, above the quoted message.
   const mail = (await call<MessageRow[]>(main, 'messages.page', { folder: (await folder('inbox')).find(f => f.accountId === a.id)!.id, filter: 'all', sort: 'date', desc: true }, 0, 1))[0]!;
   ({ w, id } = await open({ mode: 'reply', sourceId: mail.id })); assert.deepEqual(await signed(w), []);
-  await from(w).selectOption(b.id); assert.deepEqual(await signed(w), ['Love, Robin']); assert.ok(await w.evaluate(() => document.querySelector('#lookout-signature')!.compareDocumentPosition(document.querySelector('#lookout-quote')!) & Node.DOCUMENT_POSITION_FOLLOWING));
+  await from(w).selectOption(b.id); assert.deepEqual(await signed(w), ['Love, Robin']); assert.ok(await w.evaluate(() => document.querySelector('#outlookout-signature')!.compareDocumentPosition(document.querySelector('#outlookout-quote')!) & Node.DOCUMENT_POSITION_FOLLOWING));
   await call(main, 'compose.discard', id); await w.close({ runBeforeUnload: false });
 
   // Chosen under Options, for each account.

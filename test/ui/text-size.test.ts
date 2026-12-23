@@ -6,7 +6,7 @@ import type { Draft, MessageRow, Settings } from '../../src/shared/types.ts';
 import { launch } from './app.ts';
 
 let app: ElectronApplication, page: Page, data: string;
-const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.lookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
+const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.outlookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
 const until = async (what: string, fn: () => Promise<unknown>, ms = 30_000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 40))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
 /** What main says about each of its windows, by the view it shows. */
 const windows = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map(w => ({ view: new URL(w.webContents.getURL()).searchParams.get('view'), zoom: Math.round(w.webContents.getZoomFactor() * 100), min: w.getMinimumSize() })));

@@ -1,5 +1,5 @@
 import type { EngineApi, Handlers } from '../shared/api.ts';
-import type { HealthStatus, LookoutEvent, MessageDetail, MessageQuery } from '../shared/types.ts';
+import type { HealthStatus, OutlookoutEvent, MessageDetail, MessageQuery } from '../shared/types.ts';
 import { canOpen } from '../shared/unsafe.ts';
 import { Composer } from './compose.ts';
 import { Jobs } from './importers/index.ts';
@@ -19,7 +19,7 @@ import { pause } from './sync/imap-line.ts';
 import { freshToken, GOOGLE_SCOPES, MICROSOFT_MAIL_SCOPES, signIn } from './sync/oauth.ts';
 
 export interface EngineOptions {
-  dataDir: string; demo?: boolean; emit: (e: LookoutEvent) => void;
+  dataDir: string; demo?: boolean; emit: (e: OutlookoutEvent) => void;
   encrypt: (s: string) => Promise<string>; decrypt: (s: string) => Promise<string>; openUrl: (url: string) => Promise<void>;
   /** The mail store itself is damaged: stop now and start again, which repairs it. */
   onFatal: (e: unknown) => void;
@@ -39,7 +39,7 @@ export function createEngine(o: EngineOptions) {
   /** Damage to the index: have every byte of it checked at the next start, which is now. */
   const damaged = (e: unknown) => { store.vault.suspect(); o.onFatal(e); };
   const fatal = (e: unknown) => { if (isDamage(e)) damaged(e); else console.error('background problem', (e as Error)?.stack ?? e); };
-  if (store.search.off) store.vault.note('problem', `Search is not available until Lookout is started again. ${store.search.off}`);
+  if (store.search.off) store.vault.note('problem', `Search is not available until Outlookout is started again. ${store.search.off}`);
 
   // ---- tell the windows what changed, at most a few times a second ---------------------------------
   let pending: Change & { messages: number[] } = { messages: [] }, timer: NodeJS.Timeout | null = null;
@@ -61,10 +61,10 @@ export function createEngine(o: EngineOptions) {
   const remind = () => { const r = reminders.check(Date.now()); if (r) o.emit({ type: 'reminders', ...r }); };
   store.vault.onEvent = () => o.emit({ type: 'health' });
 
-  const appId = (provider: 'microsoft' | 'google') => { const s = store.settings(); return provider === 'microsoft' ? s.microsoftClientId || process.env.LOOKOUT_MS_CLIENT_ID : s.googleClientId || process.env.LOOKOUT_GOOGLE_CLIENT_ID; };
+  const appId = (provider: 'microsoft' | 'google') => { const s = store.settings(); return provider === 'microsoft' ? s.microsoftClientId || process.env.OUTLOOKOUT_MS_CLIENT_ID : s.googleClientId || process.env.OUTLOOKOUT_GOOGLE_CLIENT_ID; };
   const oauth = (provider: 'microsoft' | 'google') => {
     const s = store.settings(), clientId = appId(provider);
-    if (!clientId) throw new Error(`Signing in with ${provider === 'microsoft' ? 'Microsoft' : 'Google'} needs to be set up once for this copy of Lookout. Add the application ID under Options, Advanced.`);
+    if (!clientId) throw new Error(`Signing in with ${provider === 'microsoft' ? 'Microsoft' : 'Google'} needs to be set up once for this copy of Outlookout. Add the application ID under Options, Advanced.`);
     return { provider, clientId, clientSecret: provider === 'google' ? s.googleClientSecret || undefined : undefined };
   };
   const manager = new Manager({

@@ -1,7 +1,7 @@
 import { Db } from '../../src/engine/store/db.ts';
 import { migrate } from '../../src/engine/store/schema.ts';
 
-/** Turns a mailbox index into what an earlier version of Lookout left behind: everything added since goes, the rest stays as it is. */
+/** Turns a mailbox index into what an earlier version of Outlookout left behind: everything added since goes, the rest stays as it is. */
 export function older(file: string, version: number): Db {
   const db = new Db(file), was = new Db(':memory:'); migrate(was, version);
   const names = (d: Db, type: string) => d.all<{ name: string }>("SELECT name FROM sqlite_schema WHERE type=? AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%'", type).map(r => r.name);

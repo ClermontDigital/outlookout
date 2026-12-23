@@ -34,7 +34,7 @@ export class Careful {
   refused(hash: string) { return (this.strikes[hash] ?? 0) >= LIMIT; }
   async read<T>(hash: string | null | undefined, fn: () => T | Promise<T>): Promise<T> {
     if (!hash) return fn();
-    if (this.refused(hash)) throw new Error('This message made Lookout stop working, so it is not opened any more.');
+    if (this.refused(hash)) throw new Error('This message made Outlookout stop working, so it is not opened any more.');
     this.mark(hash, 1);
     try { return await fn(); } finally { this.mark(hash, -1); }
   }

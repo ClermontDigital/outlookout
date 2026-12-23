@@ -151,6 +151,6 @@ UPDATE messages SET was_there = 1 WHERE remote_id IS NULL AND id IN (SELECT mess
 
 export function migrate(db: Db, to = MIGRATIONS.length) {
   const from = Number(db.get('PRAGMA user_version')!.user_version);
-  if (from > MIGRATIONS.length) throw new Error('This mailbox was last used by a newer version of Lookout. Please update Lookout.');
+  if (from > MIGRATIONS.length) throw new Error('This mailbox was last used by a newer version of Outlookout. Please update Outlookout.');
   for (let v = from; v < to; v++) db.tx(() => { db.exec(MIGRATIONS[v]!); db.exec(`PRAGMA user_version=${v + 1}`); });
 }

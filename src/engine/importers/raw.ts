@@ -8,7 +8,7 @@ import type { Meta } from './save.ts';
 export const MAX_MESSAGE = 500 * 2 ** 20;
 const LF = 10, CR = 13;
 /** Notes about a message rather than part of it. They are read, then left out, so the same message is recognised after it has been read or flagged elsewhere. */
-const KEEPING = /^(status|x-status|x-mozilla-status2?|x-mozilla-keys|x-gmail-labels|x-gm-thrid|x-lookout-folder|content-length)$/i;
+const KEEPING = /^(status|x-status|x-mozilla-status2?|x-mozilla-keys|x-gmail-labels|x-gm-thrid|x-outlookout-folder|content-length)$/i;
 const TAGS: Record<string, string> = { $label1: 'Important', $label2: 'Work', $label3: 'Personal', $label4: 'To Do', $label5: 'Later' };
 
 export interface Read { raw: Buffer; meta: Meta; folder: string[]; /** Deleted in the other program, but not cleared out yet. */ deleted: boolean }
@@ -34,7 +34,7 @@ export async function readMail(b: Buffer, fallback: number): Promise<Read> {
   if (notes.has('status')) meta.isRead = /R/i.test(status); if (!Number.isNaN(moz)) meta.isRead = Boolean(moz & 1); if (labels.length) meta.isRead = !has('unread');
   meta.flag = Number(/F/i.test(more) || Boolean(moz & 4) || has('starred')) as FlagState; meta.isAnswered = /A/i.test(more) || Boolean(moz & 2); meta.isForwarded = Boolean(moz & 0x1000); meta.isDraft = /T/i.test(more) || has('drafts') || has('draft') || /^x-unsent:\s*1/im.test(kept);
   const own = labels.filter(l => !/^(inbox|unread|opened|starred|important|sent|drafts?|spam|trash|bin|archived|chat|category .*|\\.*)$/i.test(l)), tags = (notes.get('x-mozilla-keys') ?? '').split(/\s+/).flatMap(k => TAGS[k.toLowerCase()] ?? []);
-  const folder = labels.length ? has('trash') || has('bin') ? ['Trash'] : has('spam') ? ['Spam'] : meta.isDraft ? ['Drafts'] : own.length ? own[0]!.split('/').map(x => x.trim()).filter(Boolean) : has('sent') ? ['Sent'] : has('inbox') ? ['Inbox'] : ['Archived'] : decodeWords(notes.get('x-lookout-folder') ?? '').split('/', 40).map(decodeName).filter(Boolean);
+  const folder = labels.length ? has('trash') || has('bin') ? ['Trash'] : has('spam') ? ['Spam'] : meta.isDraft ? ['Drafts'] : own.length ? own[0]!.split('/').map(x => x.trim()).filter(Boolean) : has('sent') ? ['Sent'] : has('inbox') ? ['Inbox'] : ['Archived'] : decodeWords(notes.get('x-outlookout-folder') ?? '').split('/', 40).map(decodeName).filter(Boolean);
   meta.categories = [...tags, ...own.slice(1)].slice(0, 30);
   return { raw, meta, folder: folder.slice(0, 40), deleted: Boolean(moz & 8) };
 }

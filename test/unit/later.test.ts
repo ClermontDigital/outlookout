@@ -36,7 +36,7 @@ test('when it goes is said in words', () => {
   assert.match(whenText(t(2026, 10, 4, 8), t(2026, 10, 3, 23)), /^tomorrow at /); assert.match(whenText(t(2027, 4, 5, 0), t(2027, 4, 4, 0)), /^tomorrow at /);
 });
 
-test('a laptop that travels while Lookout is open shows the time where it is now, and the message still goes at the same moment', () => {
+test('a laptop that travels while Outlookout is open shows the time where it is now, and the message still goes at the same moment', () => {
   const now = t(2026, 7, 1, 7), goes = t(2026, 7, 1, 11, 7); assert.match(whenText(goes, now), /^today at 11.07/);
   process.env.TZ = 'Australia/Perth';
   try { assert.match(whenText(goes, now), /^today at 0?9.07/); assert.match(zoneName(goes), /Western/); assert.match(fullTime(goes), /9.07/); } finally { process.env.TZ = 'Australia/Sydney'; }

@@ -7,11 +7,11 @@ import { Composer } from '../../src/engine/compose.ts';
 import { Manager } from '../../src/engine/manager.ts';
 import { MailError, type Context, type Provider } from '../../src/engine/provider.ts';
 import { MailStore, type Op } from '../../src/engine/store/mailstore.ts';
-import type { LookoutEvent } from '../../src/shared/types.ts';
+import type { OutlookoutEvent } from '../../src/shared/types.ts';
 
 const until = async (f: () => unknown, ms = 6000) => { const end = Date.now() + ms; while (!f()) { if (Date.now() > end) throw new Error('timed out waiting for ' + f); await new Promise(r => setTimeout(r, 20)); } };
-function setup(t: { after(fn: () => Promise<void>): void }, over: Partial<Provider> = {}, dir = mkdtempSync(path.join(tmpdir(), 'lookout-mgr-'))) {
-  const store = new MailStore(dir), log: string[] = [], events: LookoutEvent[] = [], fatal: unknown[] = [];
+function setup(t: { after(fn: () => Promise<void>): void }, over: Partial<Provider> = {}, dir = mkdtempSync(path.join(tmpdir(), 'outlookout-mgr-'))) {
+  const store = new MailStore(dir), log: string[] = [], events: OutlookoutEvent[] = [], fatal: unknown[] = [];
   const id = store.accounts().find(a => a.kind === 'imap')?.id ?? store.addAccount({ kind: 'imap', email: 'me@example.com', name: 'Me', config: {}, secret: '{}' });
   let ctx!: Context, made = 0;
   const provider: Provider = {
@@ -43,7 +43,7 @@ test('sending while offline keeps the message and sends it once the connection i
   online = true; await until(() => sent === 1); await until(() => !x.store.db.get('SELECT 1 FROM outbox')); assert.equal(sent, 1);
 });
 
-test('if Lookout stops halfway through sending, it asks instead of sending again', async t => {
+test('if Outlookout stops halfway through sending, it asks instead of sending again', async t => {
   const x = setup(t), d = await write(x.composer); await x.composer.send(d.id);
   x.store.db.run("UPDATE outbox SET state='sending'"); x.manager.start();
   await new Promise(r => setTimeout(r, 1500));
@@ -57,13 +57,13 @@ const waiting = (s: MailStore, id: number) => { const o = s.db.get<{ state: stri
 const dateOn = (s: MailStore, id: number) => Date.parse(/^Date: (.*)$/m.exec(s.raw(id)!.toString('latin1'))![1]!);
 
 test('a message for later goes at the chosen time and not before, also after a restart', async t => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'lookout-later-')), at = Date.now() + 5000; let sent: number[] = [], open = true;
+  const dir = mkdtempSync(path.join(tmpdir(), 'outlookout-later-')), at = Date.now() + 5000; let sent: number[] = [], open = true;
   const over = { send: async () => { sent.push(Date.now()); return { savedToSent: false }; } };
   const x = setup({ after: () => {} }, over, dir), close = async () => { if (open) { open = false; await x.manager.stop(); x.store.close(); } }; t.after(close); x.manager.start();
   const [early, late] = [await write(x.composer), await write(x.composer)]; await x.composer.send(early.id, at); await x.composer.send(late.id, at + 86_400_000 * 30);
   assert.deepEqual(waiting(x.store, early.id), { state: 'queued', due: at, chosen: at });
   await new Promise(r => setTimeout(r, 1200)); assert.deepEqual(sent, [], 'it waits');
-  // Closed while the time goes by: it goes as soon as Lookout runs again, once, and the other one still waits.
+  // Closed while the time goes by: it goes as soon as Outlookout runs again, once, and the other one still waits.
   await close(); await new Promise(r => setTimeout(r, Math.max(0, at + 200 - Date.now()))); assert.deepEqual(sent, []);
   const y = setup(t, over, dir); y.manager.start(); await until(() => sent.length); await new Promise(r => setTimeout(r, 1300));
   assert.equal(sent.length, 1); assert.ok(sent[0]! >= at); assert.equal(y.store.message(early.id)!.folderId, y.store.role(y.id, 'sent').id);
@@ -121,7 +121,7 @@ test('drafts: kept on close, an untouched reply is not, attachments and inline p
   const [src] = x.store.upsert(inbox, [incoming(1)]) as [number]; x.store.saveBodies([{ id: src, raw: Buffer.from('From: Ann <ann@example.com>\r\nTo: me@example.com, carl@example.com\r\nCc: Dee <dee@example.com>\r\nSubject: Re: Hello 1\r\nMessage-ID: <1@example.com>\r\nDate: Tue, 22 Dec 2026 10:00:00 +1000\r\nContent-Type: text/html\r\n\r\n<p onclick="x()">Hi</p><script>bad()</script>') }]);
   const r = await x.composer.create({ mode: 'replyAll', sourceId: src });
   assert.equal(r.subject, 'RE: Hello 1'); assert.deepEqual([r.to, r.cc].map(l => l.map(a => a.address)), [['ann@example.com'], ['carl@example.com', 'dee@example.com']]);
-  assert.match(r.html, /id="lookout-quote"/); assert.doesNotMatch(r.html, /<script/);
+  assert.match(r.html, /id="outlookout-quote"/); assert.doesNotMatch(r.html, /<script/);
   await x.composer.close(r.id); assert.equal(x.store.folder(drafts).total, 0);
   const d = await write(x.composer);
   x.composer.attach(d.id, [{ name: 'plan.pdf', mime: 'application/pdf', data: Buffer.from('%PDF-1.4 test') }, { name: 'pic.png', mime: 'image/png', data: Buffer.from('png!'), cid: 'pic@1' }]);

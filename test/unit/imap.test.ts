@@ -57,7 +57,7 @@ test('category names survive the trip through keywords', () => {
   assert.equal(fromKeyword('Work'), 'Work'); assert.equal(fromKeyword('half_done'), 'half_done');
 });
 
-test('flags become what Lookout shows', () => {
+test('flags become what Outlookout shows', () => {
   assert.deepEqual(toState(new Set(['\\Seen', '\\Flagged', '$Complete', 'Red_20category']), true), { isRead: true, flag: 1, isAnswered: undefined, isForwarded: undefined, categories: ['Red category'] });
   assert.deepEqual([toState(new Set(['$complete', '\\answered']), true).flag, toState(new Set(['\\answered']), true).isAnswered, toState(new Set(['Red']), false).categories], [2, true, undefined]);
   assert.deepEqual([['importance', 'High'], ['x-priority', '1 (Highest)'], ['x-priority', '5'], ['importance', 'normal'], ['subject', 'x']].map(([k, v]) => importanceOf(new Map([[k!, v!]]))), [2, 2, 0, 1, 1]);

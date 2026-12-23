@@ -7,10 +7,10 @@ import type { ElectronApplication, Page } from 'playwright-core';
 import type { Account, CalendarEvent, EventInput, MessageDetail, MessageRow, Reminder } from '../../src/shared/types.ts';
 import { launch } from './app.ts';
 
-const MIN = 60_000, DAY = 864e5, key = process.platform === 'darwin' ? 'Meta' : 'Control', data = mkdtempSync(path.join(tmpdir(), 'lookout-cal-'));
+const MIN = 60_000, DAY = 864e5, key = process.platform === 'darwin' ? 'Meta' : 'Control', data = mkdtempSync(path.join(tmpdir(), 'outlookout-cal-'));
 let app: ElectronApplication, page: Page, home: string;
 const problems: string[] = [];
-const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.lookout.call(m as string, a as unknown[]), [method, args] as const) as Promise<T>;
+const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.outlookout.call(m as string, a as unknown[]), [method, args] as const) as Promise<T>;
 const until = async (what: string, fn: () => Promise<unknown>, ms = 30_000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 40))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
 const module = async (name: 'Mail' | 'Calendar' | 'People' | 'Tasks') => { await page.getByRole('navigation', { name: 'Apps' }).getByRole('button', { name }).click(); if (name !== 'Mail') await page.locator(`.mod.${name.toLowerCase()}`).waitFor(); };
 const chip = (text: string) => page.locator('.calendar-main [data-event]:not(.floating)', { hasText: text });

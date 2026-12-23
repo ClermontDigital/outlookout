@@ -1,5 +1,5 @@
 import { statfs } from 'node:fs/promises';
-import type { AccountStatus, LookoutEvent } from '../shared/types.ts';
+import type { AccountStatus, OutlookoutEvent } from '../shared/types.ts';
 import { ago, LONGEST } from './clock.ts';
 import { MailError, type Context, type Envelope, type Provider } from './provider.ts';
 import { isDamage, isStorage, trouble, type Row } from './store/db.ts';
@@ -9,7 +9,7 @@ import { Refusals } from './refusals.ts';
 import { Rules } from './rules.ts';
 
 export interface ManagerOptions {
-  store: MailStore; emit: (e: LookoutEvent) => void;
+  store: MailStore; emit: (e: OutlookoutEvent) => void;
   encrypt: (s: string) => Promise<string>; decrypt: (s: string) => Promise<string>;
   makeProvider: (ctx: Context) => Promise<Provider>;
   onFatal: (e: unknown) => void;
@@ -227,7 +227,7 @@ class Runner {
     const { signal } = this.stopper, { store } = this.o;
     const again = (id: number, state: string, error: string | null, inMs = 0) => { this.results.set(id, { state, error, at: Date.now() + inMs }); this.writeResults(); };
     this.writeResults();
-    if (!this.swept) for (const o of store.db.all<Row>("SELECT message_id id FROM outbox WHERE account_id=? AND state='sending'", this.id)) again(o.id, 'uncertain', 'Lookout closed while this was being sent, so it may or may not have gone. Check Sent Items before sending it again.');
+    if (!this.swept) for (const o of store.db.all<Row>("SELECT message_id id FROM outbox WHERE account_id=? AND state='sending'", this.id)) again(o.id, 'uncertain', 'Outlookout closed while this was being sent, so it may or may not have gone. Check Sent Items before sending it again.');
     this.swept = true;
     while (!signal.aborted) {
       this.writeResults(); this.fileAccepted();

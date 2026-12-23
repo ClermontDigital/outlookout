@@ -172,7 +172,7 @@ function markWords(html: string, words: string[]): string {
 export function bodyDocument(p: Parsed, id: number, opts: { dark?: boolean; print?: boolean; header?: string; find?: string[] }): string {
   const inner = innerHtml(p), night = opts.dark && !opts.print ? darken(inner.body, inner.styles) : null, dark = !!night;
   const { styles } = night ?? inner, body = opts.find?.length && !opts.print ? markWords((night ?? inner).body, opts.find) : (night ?? inner).body;
-  const own = `<style>${styles.replace(/<\//g, '<\\/')}</style>`, text = body.replace(/(["'(=]\s*)cid:([^"'\s)>]+)/gi, (_a, pre: string, cid: string) => `${pre}lookout://mail/${id}/${encodeURIComponent(decode(cid)).replace(/['()]/g, c => `%${c.charCodeAt(0).toString(16)}`)}`);
+  const own = `<style>${styles.replace(/<\//g, '<\\/')}</style>`, text = body.replace(/(["'(=]\s*)cid:([^"'\s)>]+)/gi, (_a, pre: string, cid: string) => `${pre}outlookout://mail/${id}/${encodeURIComponent(decode(cid)).replace(/['()]/g, c => `%${c.charCodeAt(0).toString(16)}`)}`);
   const usual = `img{max-width:100%;height:auto}img[width]{height:auto}table{max-width:100%}pre{white-space:pre-wrap}.plain{white-space:pre-wrap;unicode-bidi:plaintext}${inner.free ? FREE : ''}a{color:${dark ? '#62abf5' : '#0f6cbd'}}blockquote{margin:0 0 0 8px;padding-left:10px;border-left:2px solid #ccc}.lk-found{background:#ffe17a!important;color:#1b1b1b!important}`;
   return `<!doctype html><html><head><meta charset="utf-8"><base target="_blank"><style>
 html{background:${dark ? '#1f1f1f' : '#fff'};color:${dark ? '#fff' : '#242424'};color-scheme:${dark ? 'dark' : 'light'}}
@@ -215,14 +215,14 @@ export interface Outgoing {
   from: Address; to: Address[]; cc: Address[]; bcc: Address[]; subject: string; html: string; importance: Importance; readReceipt: boolean;
   files: { name: string; mime: string; cid?: string | null; data: Buffer }[]; messageId?: string; inReplyTo?: string | null; references?: string[]; headers?: Record<string, string>; date?: number;
 }
-export const newMessageId = (from: string) => `<${randomUUID()}@${/@([\w.-]+)$/.exec(from)?.[1] ?? 'lookout.invalid'}>`;
+export const newMessageId = (from: string) => `<${randomUUID()}@${/@([\w.-]+)$/.exec(from)?.[1] ?? 'outlookout.invalid'}>`;
 /** Bcc stays in the stored copy so the sender can see it; SMTP strips it from what recipients get. */
 export async function buildMail(o: Outgoing): Promise<Buffer> {
   // Many mail apps refuse pictures embedded as data: links, so send those as proper inline attachments.
   const pictures: Outgoing['files'] = [];
   const body = rewrite(withDirections(o.html), t => {
     const src = t.name === 'img' ? t.attrs.find(a => a.name === 'src') : undefined, m = src && /^data:(image\/[\w.+-]+);base64,/i.exec(src.value); if (!m) return t.raw;
-    const mime = m[1]!, cid = `${randomUUID()}@lookout`;
+    const mime = m[1]!, cid = `${randomUUID()}@outlookout`;
     pictures.push({ name: `image${pictures.length + 1}.${mime.slice(6).replace('jpeg', 'jpg').replace(/\W.*/, '')}`, mime, cid, data: Buffer.from(src.value.slice(m[0].length), 'base64') });
     return `${t.raw.slice(0, src.from)} src="cid:${cid}"${t.raw.slice(src.to)}`;
   });

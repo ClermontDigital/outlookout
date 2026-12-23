@@ -34,7 +34,7 @@ function BrowserSignIn({ who, run, onDone }: { who: 'microsoft' | 'google'; run:
 }
 
 const HOW = `${DOCS_URL}MICROSOFT-365.md`;
-/** Until Lookout comes with its own ID: what to ask for and whom, and a place to put it. */
+/** Until Outlookout comes with its own ID: what to ask for and whom, and a place to put it. */
 function MicrosoftId({ onSaved }: { onSaved: () => void }) {
   const [id, setId] = useState(''), [error, setError] = useState('');
   const save = async () => {

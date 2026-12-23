@@ -11,7 +11,7 @@ import { finder } from '../../src/shared/found.ts';
 import type { MessageQuery } from '../../src/shared/types.ts';
 
 type T = { after(fn: () => void): void };
-const temp = (t: T) => { const d = mkdtempSync(path.join(tmpdir(), 'lookout-search-')); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
+const temp = (t: T) => { const d = mkdtempSync(path.join(tmpdir(), 'outlookout-search-')); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
 const NOW = new Date(2026, 11, 16, 14, 30); // a Wednesday
 const day = (t: number) => { if (!Number.isFinite(t)) return t > 0 ? 'on' : 'ever'; const d = new Date(t); assert.equal(d.getHours() + d.getMinutes(), 0, 'dates start at midnight'); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
 const range = (s: string, locale = 'en-GB', now = NOW) => { const r = dateRange(s, now, locale); return r && `${day(r[0])} ${day(r[1])}`; };

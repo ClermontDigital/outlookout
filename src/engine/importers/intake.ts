@@ -9,7 +9,7 @@ export const list = (parts: string[]) => parts.length < 2 ? parts.join('') : `${
 export const breathe = () => new Promise<void>(done => setImmediate(done));
 const safe = (name: string) => name.replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, 200).trim() || 'Unnamed';
 
-/** Lookout's own files got in the way, not the file being imported. The job has to stop: going on would lose mail and call it unreadable. */
+/** Outlookout's own files got in the way, not the file being imported. The job has to stop: going on would lose mail and call it unreadable. */
 export class StoreTrouble extends Error { constructor(e: unknown) { super(trouble(e, ', then start the import again'), { cause: e }); } }
 export function guard<T>(work: () => T): T { try { return work(); } catch (e) { throw isStorage(e) ? new StoreTrouble(e) : e; } }
 

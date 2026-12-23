@@ -72,7 +72,7 @@ export interface EngineApi {
   'compose.close': (id: number) => void;
   'compose.discard': (id: number) => void;
 
-  /** What would stay behind if Lookout closed now. Leaves out mail waiting for a time someone chose, and mail that was refused. */
+  /** What would stay behind if Outlookout closed now. Leaves out mail waiting for a time someone chose, and mail that was refused. */
   'outbox.unsent': () => Promise<T.Unsent[]>;
   /** Sends that mail now, without the wait in which it can be pulled back. */
   'outbox.sendNow': () => void;

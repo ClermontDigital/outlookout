@@ -7,7 +7,7 @@ import { launch } from './app.ts';
 // Following up: the days in the menu, where they show, and choosing one's own.
 let app: ElectronApplication, page: Page, ids: number[];
 const MOD = process.platform === 'darwin' ? 'Meta' : 'Control', problems: string[] = [];
-const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.lookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
+const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.outlookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
 const day = (n: number) => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n).getTime(); };
 const days = async (id: number) => { const m = (await call<MessageDetail | null>('messages.get', id))!; return [m.flag, m.flagStart, m.flagDue]; };
 const until = async (what: string, ok: () => Promise<unknown>) => { for (const end = Date.now() + 6000; !await ok();) { if (Date.now() > end) throw new Error(`Waited too long for ${what}`); await new Promise(r => setTimeout(r, 40)); } };

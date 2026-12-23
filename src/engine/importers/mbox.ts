@@ -83,7 +83,7 @@ export async function importMbox(store: MailStore, given: string, run: Run, tall
       let first = true;
       if (b.size) try { for await (const m of split(b.file, b.size)) {
         // One file that turns out to be something else doesn't hold up the others in the folder.
-        if (first && !m.mark && !(m.raw && looksLikeMail(m.raw))) { if (files.length > 1) { tally.unreadable++; break; } throw new Error('This is not a mailbox file, or it is one of a kind Lookout does not know.'); }
+        if (first && !m.mark && !(m.raw && looksLikeMail(m.raw))) { if (files.length > 1) { tally.unreadable++; break; } throw new Error('This is not a mailbox file, or it is one of a kind Outlookout does not know.'); }
         first = false; intake ??= new Intake(store, run, path.resolve(given));
         const total = Math.max(++done, Math.round(done * all / Math.max(1, before + m.at))); // a guess from the average so far, exact at the end
         if (!m.raw || !looksLikeMail(m.raw)) tally.unreadable++;

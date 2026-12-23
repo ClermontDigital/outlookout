@@ -704,7 +704,7 @@ export class MailStore {
     const now = new Set(this.away());
     for (const n of now) if (!this.gone.has(n)) { this.gone.add(n); this.vault.note('problem', new ContentAway(n).message); }
     const back = [...this.gone].filter(n => !now.has(n));
-    // Also those that came back while Lookout was closed. Drafts aside: those are fetched again when they change elsewhere.
+    // Also those that came back while Outlookout was closed. Drafts aside: those are fetched again when they change elsewhere.
     if (!this.lookedBack) { this.lookedBack = true; back.push(...this.db.all<{ n: number }>('SELECT DISTINCT content_shard n FROM messages WHERE body_state=0 AND is_draft=0 AND content_hash IS NOT NULL').map(r => r.n).filter(n => !back.includes(n) && this.content.has(n))); }
     for (const n of back) {
       this.gone.delete(n); this.notElsewhere.clear();

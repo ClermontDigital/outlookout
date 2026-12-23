@@ -147,19 +147,19 @@ export function parseSearch(text: string, help: SearchHelp = {}): ParsedSearch {
     const known = help.categories?.some(c => c.toLowerCase() === s);
     return known || exact || !/\s/.test(v) ? sql("EXISTS(SELECT 1 FROM json_each(m.categories) WHERE value LIKE ? ESCAPE '\\')", known ? v.replace(/[\\%_]/g, '\\$&') : `%${v.replace(/[\\%_]/g, '\\$&')}%`) : null;
   };
-  const wrong = (key: string, v: string) => key in DATE ? `“${v}” isn't a date Lookout can read, so it was left out. Try yesterday, last week, March 2026 or ${new Date(2026, 2, 25).toLocaleDateString(help.locale)}.`
-    : SIZE.includes(key) ? `“${v}” isn't a size Lookout can read, so it was left out. Try size:>5mb.`
+  const wrong = (key: string, v: string) => key in DATE ? `“${v}” isn't a date Outlookout can read, so it was left out. Try yesterday, last week, March 2026 or ${new Date(2026, 2, 25).toLocaleDateString(help.locale)}.`
+    : SIZE.includes(key) ? `“${v}” isn't a size Outlookout can read, so it was left out. Try size:>5mb.`
     : IN.includes(key) ? `There's no folder called “${v}” here, so that was left out.`
     : key in YES_NO ? `${key}: takes yes or no, so “${v}” was left out.`
     : key === 'importance' ? `importance: takes high, normal or low, so “${v}” was left out.`
-    : `Lookout doesn't know “${key}:${v}”, so it was left out. ${key === 'is' ? 'Try is:unread, is:flagged, is:important or is:replied.' : 'Try has:attachment, has:flag or has:category.'}`;
+    : `Outlookout doesn't know “${key}:${v}”, so it was left out. ${key === 'is' ? 'Try is:unread, is:flagged, is:important or is:replied.' : 'Try has:attachment, has:flag or has:category.'}`;
 
   function value(key?: string): Node | null {
     const t = list[i]!, text = key ? TEXT[key] : undefined;
     if (!key || text) {
       i++;
       const odd = !key && t.is === 'word' ? /^([a-z]{2,}):[^\s/\\:\d]/i.exec(t.text)?.[1]?.toLowerCase() : undefined;
-      if (odd && !/^(?:re|fwd?|aw|wg|sv|vs|rv|tr|mailto|tel|sip|cid|data)$/.test(odd)) say(`“${odd}:” isn't one of the search words Lookout knows, so “${t.text}” was looked for as text.`);
+      if (odd && !/^(?:re|fwd?|aw|wg|sv|vs|rv|tr|mailto|tel|sip|cid|data)$/.test(odd)) say(`“${odd}:” isn't one of the search words Outlookout knows, so “${t.text}” was looked for as text.`);
       return find(t.text, t.is === 'quote', text ?? ['', '']);
     }
     // "last week" and "sent items" need no quotes: take as many words as make sense together.

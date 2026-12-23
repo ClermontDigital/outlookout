@@ -83,7 +83,7 @@ export function useMailTabs(): RibbonTab[] {
         { label: 'Appearance', items: [{ id: 'theme', label: 'Theme', icon: 'color', size, tone: 'purple', menu: themeItems }, { id: 'skin', label: 'Skin', icon: 'paint_brush', size, tone: 'orange', menu: () => choice('skin', SKINS.map(s => [s.id, s.name])) },
           { id: 'ribbon-style', label: 'Ribbon Style', icon: 'layout_row_two', size, menu: () => choice('ribbon', [['classic', 'Classic ribbon'], ['simplified', 'Simplified ribbon']]) }] }] },
       { id: 'help', label: 'Help', groups: [{ label: 'Help', items: [{ id: 'shortcuts', label: 'Keyboard Shortcuts', icon: 'keyboard', size, tone: 'blue', run: () => openDialog('shortcuts') },
-        { id: 'health', label: 'Mailbox Health', icon: 'heart_pulse', size, tone: 'red', run: () => openDialog('health') }, { id: 'about', label: 'About Lookout', icon: 'info', size, run: () => openDialog('about') }] }] },
+        { id: 'health', label: 'Mailbox Health', icon: 'heart_pulse', size, tone: 'red', run: () => openDialog('health') }, { id: 'about', label: 'About Outlookout', icon: 'info', size, run: () => openDialog('about') }] }] },
     ];
   }, [selection, state, folders, categories, settings, query, accounts, last]);
 }

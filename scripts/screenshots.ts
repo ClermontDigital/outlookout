@@ -7,11 +7,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { _electron, type Page } from 'playwright-core';
 
-const out = path.resolve('docs/images'), data = mkdtempSync(path.join(tmpdir(), 'lookout-shots-')), only = process.argv[2];
+const out = path.resolve('docs/images'), data = mkdtempSync(path.join(tmpdir(), 'outlookout-shots-')), only = process.argv[2];
 mkdirSync(out, { recursive: true });
-const app = await _electron.launch({ executablePath: electron as unknown as string, args: [path.join(path.resolve(process.env.LOOKOUT_OUT ?? 'dist'), 'main/main.cjs'), `--data=${data}`, '--hidden=1', '--demo', '--force-device-scale-factor=2'] });
+const app = await _electron.launch({ executablePath: electron as unknown as string, args: [path.join(path.resolve(process.env.OUTLOOKOUT_OUT ?? 'dist'), 'main/main.cjs'), `--data=${data}`, '--hidden=1', '--demo', '--force-device-scale-factor=2'] });
 const page = await app.firstWindow();
-const call = <T = unknown>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.lookout.call(m as string, a as unknown[]), [method, args] as const) as Promise<T>;
+const call = <T = unknown>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.outlookout.call(m as string, a as unknown[]), [method, args] as const) as Promise<T>;
 const rest = (p: Page = page, ms = 900) => p.waitForTimeout(ms);
 const size = (title: string, width: number, height: number) => app.evaluate(({ BrowserWindow }, [t, w, h]) => { for (const b of BrowserWindow.getAllWindows()) if (b.getTitle().includes(t as string)) b.setContentSize(w as number, h as number); }, [title, width, height] as const);
 async function shot(name: string, p: Page = page) {
@@ -23,8 +23,8 @@ const look = async (theme: string, skin = 'modern') => { await call('settings.se
 const go = async (name: string) => { await page.getByRole('navigation', { name: 'Apps' }).getByRole('button', { name }).click(); await rest(page, 1200); };
 
 try {
-  await page.locator('[role=option]').first().waitFor(); await size('Lookout', 1360, 850); await call('settings.set', { animations: false }); await rest(page, 1500);
-  const pick = Number(process.env.LOOKOUT_SHOT_ROW ?? 3); await page.locator('[role=option]').nth(pick).click(); await rest(page, 2500);
+  await page.locator('[role=option]').first().waitFor(); await size('Outlookout', 1360, 850); await call('settings.set', { animations: false }); await rest(page, 1500);
+  const pick = Number(process.env.OUTLOOKOUT_SHOT_ROW ?? 3); await page.locator('[role=option]').nth(pick).click(); await rest(page, 2500);
   await shot('mail');
   await look('black'); await shot('mail-dark');
   await look('clermont-digital'); await shot('mail-clermont');

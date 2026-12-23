@@ -7,16 +7,16 @@ import path from 'node:path';
 
 const watch = process.argv.includes('--watch');
 const dev = watch || process.argv.includes('--dev');
-// LOOKOUT_OUT lets several builds exist side by side (tests, parallel work).
-const out = path.resolve(process.env.LOOKOUT_OUT ?? 'dist');
+// OUTLOOKOUT_OUT lets several builds exist side by side (tests, parallel work).
+const out = path.resolve(process.env.OUTLOOKOUT_OUT ?? 'dist');
 const only = process.argv.find(a => a.startsWith('--only='))?.slice(7);
 
 const node = {
   bundle: true, platform: 'node', target: 'node24', format: 'cjs', external: ['electron'],
   sourcemap: dev ? 'inline' : false, minify: !dev, legalComments: 'none', logLevel: 'warning', logOverride: { 'empty-import-meta': 'silent' },
   define: {
-    'process.env.LOOKOUT_MS_CLIENT_ID': JSON.stringify(process.env.LOOKOUT_MS_CLIENT_ID ?? ''),
-    'process.env.LOOKOUT_GOOGLE_CLIENT_ID': JSON.stringify(process.env.LOOKOUT_GOOGLE_CLIENT_ID ?? ''),
+    'process.env.OUTLOOKOUT_MS_CLIENT_ID': JSON.stringify(process.env.OUTLOOKOUT_MS_CLIENT_ID ?? ''),
+    'process.env.OUTLOOKOUT_GOOGLE_CLIENT_ID': JSON.stringify(process.env.OUTLOOKOUT_GOOGLE_CLIENT_ID ?? ''),
   },
 };
 const targets = [

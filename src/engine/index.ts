@@ -1,4 +1,4 @@
-import type { LookoutEvent } from '../shared/types.ts';
+import type { OutlookoutEvent } from '../shared/types.ts';
 import { createEngine } from './engine.ts';
 import { isDamage, isStorage, trouble } from './store/db.ts';
 
@@ -9,7 +9,7 @@ const arg = (n: string) => { const i = process.argv.indexOf(n); return i < 0 ? u
 const asks = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
 let nextAsk = 1;
 const ask = <T>(what: string, value: unknown) => new Promise<T>((resolve, reject) => { const id = nextAsk++; asks.set(id, { resolve, reject }); port.postMessage({ kind: 'ask', id, what, value }); });
-const emit = (event: LookoutEvent) => port.postMessage({ kind: 'event', event });
+const emit = (event: OutlookoutEvent) => port.postMessage({ kind: 'event', event });
 /** Exit without the clean-shutdown mark. The app starts this process again, which checks the store and repairs it. */
 const fatal = (e: unknown) => { console.error('stopping to repair the mail store:', (e as Error)?.message ?? e); process.exit(75); };
 

@@ -2,7 +2,7 @@ import type { FetchMessageObject, MessageAddressObject, MessageStructureObject }
 import type { Address, FlagState, Importance } from '../../shared/types.ts';
 import { imapKey, type FolderRec, type RemoteMessage, type RemoteState } from '../store/mailstore.ts';
 
-/** IMAP has no "completed" flag, so other Lookouts are told with a keyword. */
+/** IMAP has no "completed" flag, so other Outlookouts are told with a keyword. */
 export const COMPLETE = '$Complete';
 export const FORWARDED = '$Forwarded';
 const SYSTEM = /^(?:[\\$].*|(?:not?|non)?-?junk(?:recorded)?|forwarded|redirected|mdnsent|unknown-\d+|receipt-handled)$/i;

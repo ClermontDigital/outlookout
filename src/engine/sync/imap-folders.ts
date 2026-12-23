@@ -14,7 +14,7 @@ export interface FolderPlan extends RemoteFolder {
 const ROLES: Record<string, FolderRole> = { '\\inbox': 'inbox', '\\sent': 'sent', '\\drafts': 'drafts', '\\trash': 'trash', '\\junk': 'junk', '\\archive': 'archive' };
 /** Names to use when the account has no such folder yet and one has to be made. */
 export const NEW_NAMES: Partial<Record<FolderRole, string>> = { sent: 'Sent', drafts: 'Drafts', trash: 'Trash', junk: 'Junk', archive: 'Archive' };
-/** Nobody files mail this deep. A server that lists such folders would only make Lookout spend its time on them. */
+/** Nobody files mail this deep. A server that lists such folders would only make Outlookout spend its time on them. */
 const DEEPEST = 50, LONGEST = 1000;
 const GMAIL = /^\[(gmail|google ?mail)\]$/i;
 /** Archived Gmail with no label is in none of the other folders. This leaves out everything that is, so nothing is stored twice. */

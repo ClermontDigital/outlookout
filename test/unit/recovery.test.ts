@@ -15,7 +15,7 @@ import type { Provider } from '../../src/engine/provider.ts';
 import { imapKey, MailStore, type RemoteMessage } from '../../src/engine/store/mailstore.ts';
 
 type T = { after(fn: () => void): void };
-const temp = (t: T) => { const d = mkdtempSync(path.join(tmpdir(), 'lookout-recovery-')); t.after(() => rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })); return d; };
+const temp = (t: T) => { const d = mkdtempSync(path.join(tmpdir(), 'outlookout-recovery-')); t.after(() => rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })); return d; };
 const verify = async (f: string) => { const d = new DatabaseSync(f); try { return d.prepare('PRAGMA integrity_check').all().map(r => r.integrity_check as string).filter(x => x !== 'ok'); } finally { d.close(); } };
 const mail = (n: number, extra: Partial<RemoteMessage> = {}): RemoteMessage => ({ remoteId: `r${n}`, messageId: `<m${n}@example.com>`, subject: `Subject ${n}`, from: { name: 'Ann', address: 'ann@example.com' }, to: [{ name: 'Me', address: 'me@example.com' }], received: Date.now() - n * 60_000, size: 1000, isRead: true, flag: 0, hasAttachments: false, ...extra });
 const raw = (n: number, words = 300) => Buffer.from(`From: ann@example.com\r\nTo: me@example.com\r\nSubject: Subject ${n}\r\nMessage-ID: <m${n}@example.com>\r\n\r\nBody ${n} ${Array.from({ length: words }, () => Math.random().toString(36)).join(' ')}`);

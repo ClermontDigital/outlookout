@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { APP_ID, APP_NAME } from '../shared/brand.ts';
 import type { EngineApi, Handlers, HostApi, Method } from '../shared/api.ts';
-import type { LookoutEvent, Reminder, Settings, Unsent } from '../shared/types.ts';
+import type { OutlookoutEvent, Reminder, Settings, Unsent } from '../shared/types.ts';
 import { TEXT_SIZES } from '../shared/themes.ts';
 import { canOpen, fileName } from '../shared/unsafe.ts';
 import { EngineHost } from './engine-host.ts';
@@ -30,10 +30,10 @@ mkdirSync(base, { recursive: true });
 app.setPath('userData', path.join(base, 'Window'));
 const dataDir = path.join(base, 'Mail');
 
-protocol.registerSchemesAsPrivileged([{ scheme: 'lookout', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
+protocol.registerSchemesAsPrivileged([{ scheme: 'outlookout', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 
 const engine = new EngineHost(dataDir, demo ? ['--demo'] : []);
-const APP_ORIGIN = 'lookout://app';
+const APP_ORIGIN = 'outlookout://app';
 const windows = new Map<string, BrowserWindow>();
 let main: BrowserWindow | null = null;
 let quitting = false;
@@ -53,12 +53,12 @@ function focusMain() { if (!main) createMain(); else { if (main.isMinimized()) m
 /** Bring up something in the main window. A new one finds it in its address, as it isn't listening yet. */
 function showInMain(what: 'message' | 'event' | 'task', id: number) {
   if (!main) createMain({ show: `${what}:${id}` });
-  else { focusMain(); main.webContents.send('event', { type: 'show', what, id } satisfies LookoutEvent); }
+  else { focusMain(); main.webContents.send('event', { type: 'show', what, id } satisfies OutlookoutEvent); }
 }
 
 // ---- content served to windows ----------------------------------------------------------------
-const APP_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-src lookout://mail; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-const mailCsp = (remote: boolean) => `default-src 'none'; style-src 'unsafe-inline'; img-src data: lookout://mail${remote ? ' https: http:' : ''}; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors lookout://app; sandbox allow-popups allow-popups-to-escape-sandbox`;
+const APP_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-src outlookout://mail; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const mailCsp = (remote: boolean) => `default-src 'none'; style-src 'unsafe-inline'; img-src data: outlookout://mail${remote ? ' https: http:' : ''}; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors outlookout://app; sandbox allow-popups allow-popups-to-escape-sandbox`;
 const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.woff': 'font/woff', '.map': 'application/json' };
 
 /** Messages being printed together, by the last part of their address. */
@@ -75,7 +75,7 @@ async function serve(request: Request): Promise<Response> {
     } catch { return new Response('', { status: 404 }); }
   }
   if (url.host === 'mail') {
-    // lookout://mail/<id> is the message body (?images=1 allows remote pictures, dark=1, find=word marks a word, print=1 adds a header); lookout://mail/<id>/<cid> is a picture inside it.
+    // outlookout://mail/<id> is the message body (?images=1 allows remote pictures, dark=1, find=word marks a word, print=1 adds a header); outlookout://mail/<id>/<cid> is a picture inside it.
     const [, id, cid] = url.pathname.split('/');
     const headers = (remote: boolean) => ({ 'content-type': 'text/html; charset=utf-8', 'content-security-policy': mailCsp(remote), 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' });
     if (id === 'several') return new Response(printing.get(cid ?? '') ?? '', { headers: headers(false) });
@@ -171,11 +171,11 @@ function harden(contents: WebContents) {
   contents.on('will-frame-navigate', e => {
     // Message bodies may load their own first page and nothing else, and only when we ask for it: a link inside a message
     // to its own address with ?images=1 would turn the pictures on.
-    if (e.url.startsWith(`${APP_ORIGIN}/index.html?`) || (!e.isMainFrame && e.url.startsWith('lookout://mail/') && e.initiator?.url.startsWith(`${APP_ORIGIN}/`))) return;
+    if (e.url.startsWith(`${APP_ORIGIN}/index.html?`) || (!e.isMainFrame && e.url.startsWith('outlookout://mail/') && e.initiator?.url.startsWith(`${APP_ORIGIN}/`))) return;
     e.preventDefault();
   });
   contents.setWindowOpenHandler(({ url }) => { void openLink(url); return { action: 'deny' }; });
-  contents.on('update-target-url', (_e, url) => { contents.send('event', { type: 'link-hover', url: url.startsWith('lookout://') ? '' : url } satisfies LookoutEvent); });
+  contents.on('update-target-url', (_e, url) => { contents.send('event', { type: 'link-hover', url: url.startsWith('outlookout://') ? '' : url } satisfies OutlookoutEvent); });
   contents.on('before-input-event', (e, i) => {
     const d = { '+': 1, '=': 1, '-': -1, '0': 0 }[i.key] as 1 | -1 | 0 | undefined;
     if (i.type !== 'keyDown' || d === undefined || !(mac ? i.meta : i.control) || i.alt) return;
@@ -183,12 +183,12 @@ function harden(contents: WebContents) {
   });
   // A message body has no scripts, so shortcuts pressed while reading it are passed on from here.
   contents.on('before-input-event', (e, i) => {
-    if (i.type !== 'keyDown' || !contents.focusedFrame?.url.startsWith('lookout://mail/')) return;
+    if (i.type !== 'keyDown' || !contents.focusedFrame?.url.startsWith('outlookout://mail/')) return;
     // F3 and F6 matter most here: they are how someone without a mouse gets back out of the message.
     const mod = mac ? i.meta : i.control, key = i.key.length === 1 ? i.key.toLowerCase() : i.key;
     if (!(mod && (mac ? /^([nrfdutezpoy1-4,]|Enter)$/ : /^([nrfdquezpoy1-4,]|Enter)$/).test(key)) && !(mod && i.shift && /^[vmiack]$/.test(key)) && !(mac && i.control && key === 'e') && !/^(Delete|Backspace|F3|F4|F6|F9|Insert|Escape| )$/.test(key)) return;
     e.preventDefault();
-    contents.send('event', { type: 'key', key, mod, shift: i.shift, alt: i.alt, ctrl: i.control } satisfies LookoutEvent);
+    contents.send('event', { type: 'key', key, mod, shift: i.shift, alt: i.alt, ctrl: i.control } satisfies OutlookoutEvent);
   });
   contents.on('context-menu', (_e, p) => {
     const items: Electron.MenuItemConstructorOptions[] = [];
@@ -212,12 +212,12 @@ async function openLink(raw: string) {
 /** Files and folders someone picked in one of our own dialogs: the only ones an import may read or an export may write. */
 const chosen = new Map<string, string>();
 const placeOf = (p: unknown) => { const full = path.resolve(String(p)); return win ? full.toLowerCase() : full; };
-/** What the dialog gave, however the page wrote it. It stays good until Lookout closes, so trying again works. */
+/** What the dialog gave, however the page wrote it. It stays good until Outlookout closes, so trying again works. */
 const asChosen = (p: unknown) => { const own = chosen.get(placeOf(p)); if (own === undefined) throw new Error('Please choose the file again.'); return own; };
 /** Attachments that are open in other programs, in a folder of this copy's own that only this person can look in. */
-const OPEN = 'lookout-open-';
+const OPEN = 'outlookout-open-';
 let openDir = '';
-/** Made again when it is gone: systems clear out old temporary files, and Lookout can run for weeks. */
+/** Made again when it is gone: systems clear out old temporary files, and Outlookout can run for weeks. */
 const openFolder = async () => existsSync(openDir) ? openDir : openDir = await mkdtemp(path.join(os.tmpdir(), `${OPEN}${process.pid}-`));
 /** Folders left behind by a copy that never got to tidy up. */
 async function clearLeftovers() {
@@ -284,7 +284,7 @@ const host: Handlers<HostApi> = {
   'host.closeWindow': () => { sender()?.close(); },
   'host.edit': action => { const c = caller.getStore(); if (c && ['cut', 'copy', 'paste', 'pasteAndMatchStyle'].includes(action)) c[action](); },
   'host.copyText': text => clipboard.writeText(text),
-  'host.inMain': command => { focusMain(); main?.webContents.send('event', { type: 'command', command } satisfies LookoutEvent); },
+  'host.inMain': command => { focusMain(); main?.webContents.send('event', { type: 'command', command } satisfies OutlookoutEvent); },
   'host.openLink': url => openLink(url),
   'host.openAttachment': async (messageId, index) => openPart(await engine.call('attachments.read', [messageId, index]) as Part),
   'host.openAttached': async (draftId, id) => openPart(await engine.call('compose.file', [draftId, id]) as Part),
@@ -330,7 +330,7 @@ const host: Handlers<HostApi> = {
     const w = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true } });
     try {
       // The message is the whole page here, so long ones flow across sheets of paper.
-      await w.loadURL(ids.length > 1 ? `lookout://mail/several/${key}` : `lookout://mail/${ids[0]}?print=1`);
+      await w.loadURL(ids.length > 1 ? `outlookout://mail/several/${key}` : `outlookout://mail/${ids[0]}?print=1`);
       await new Promise<void>(r => w.webContents.print({}, () => r()));
     } finally { w.destroy(); printing.delete(key); }
   },
@@ -354,7 +354,7 @@ const host: Handlers<HostApi> = {
 
 // ---- startup -----------------------------------------------------------------------------------
 function start() {
-  protocol.handle('lookout', serve);
+  protocol.handle('outlookout', serve);
   if (mac && arg('hidden') !== undefined) app.dock?.hide(); // automated runs stay out of the way
   else if (mac && !app.isPackaged) app.dock?.setIcon(path.join(__dirname, 'icon.png')); // run from source there is no app bundle to carry it
   session.defaultSession.setPermissionRequestHandler((_c, _p, cb) => cb(false));
@@ -378,7 +378,7 @@ function start() {
     return fn ? caller.run(e.sender, () => fn(...args)) : engine.call(method, args);
   });
 
-  engine.on('event', (event: LookoutEvent) => {
+  engine.on('event', (event: OutlookoutEvent) => {
     for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('event', event);
     if (event.type === 'new-mail') notify(event);
     if (event.type === 'settings' && !telling) setTextSize(event.settings.textSize);
@@ -397,7 +397,7 @@ function start() {
 }
 let online = true;
 
-function notify(event: Extract<LookoutEvent, { type: 'new-mail' }>) {
+function notify(event: Extract<OutlookoutEvent, { type: 'new-mail' }>) {
   if (!Notification.isSupported() || !event.messages.length) return;
   const [first] = event.messages;
   const many = event.messages.length > 3;
@@ -439,13 +439,13 @@ function remind({ due, fresh }: { due: Reminder[]; fresh: string[] }) {
 
 function buildMenu() {
   if (!mac) { Menu.setApplicationMenu(null); return; }
-  const cmd = (label: string, command: string, accelerator?: string): Electron.MenuItemConstructorOptions => ({ label, accelerator, click: () => (BrowserWindow.getFocusedWindow() ?? main)?.webContents.send('event', { type: 'command', command } satisfies LookoutEvent) });
+  const cmd = (label: string, command: string, accelerator?: string): Electron.MenuItemConstructorOptions => ({ label, accelerator, click: () => (BrowserWindow.getFocusedWindow() ?? main)?.webContents.send('event', { type: 'command', command } satisfies OutlookoutEvent) });
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: APP_NAME, submenu: [{ role: 'about' }, { type: 'separator' }, cmd('Settings…', 'options', 'Cmd+,'), { type: 'separator' }, { role: 'services' }, { type: 'separator' }, { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
     { label: 'File', submenu: [cmd('New Email', 'new-mail', 'Cmd+N'), cmd('Send / Receive', 'sync'), cmd('Print…', 'print', 'Cmd+P'), { type: 'separator' }, { role: 'close' }] },
     { role: 'editMenu' },
     { label: 'View', submenu: [cmd('Mail', 'go-mail', 'Cmd+1'), cmd('Calendar', 'go-calendar', 'Cmd+2'), cmd('People', 'go-people', 'Cmd+3'), cmd('Tasks', 'go-tasks', 'Cmd+4'), { type: 'separator' }, cmd('Find in Message', 'find', 'F4'), { type: 'separator' },
-      { label: 'Bigger Text', accelerator: 'Cmd+Plus', click: () => stepTextSize(1) }, { label: 'Smaller Text', accelerator: 'Cmd+-', click: () => stepTextSize(-1) }, { label: 'Normal Text Size', accelerator: 'Cmd+0', click: () => stepTextSize(0) }, { type: 'separator' }, { role: 'togglefullscreen' }, ...(process.env.LOOKOUT_DEV ? [{ role: 'reload' as const }, { role: 'toggleDevTools' as const }] : [])] },
+      { label: 'Bigger Text', accelerator: 'Cmd+Plus', click: () => stepTextSize(1) }, { label: 'Smaller Text', accelerator: 'Cmd+-', click: () => stepTextSize(-1) }, { label: 'Normal Text Size', accelerator: 'Cmd+0', click: () => stepTextSize(0) }, { type: 'separator' }, { role: 'togglefullscreen' }, ...(process.env.OUTLOOKOUT_DEV ? [{ role: 'reload' as const }, { role: 'toggleDevTools' as const }] : [])] },
     { role: 'windowMenu' },
   ]));
 }
