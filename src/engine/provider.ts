@@ -1,0 +1,43 @@
+import type { AccountStatus } from '../shared/types.ts';
+import type { FolderRec, MailStore, MessageRec, Op, Secret } from './store/mailstore.ts';
+
+/**
+ * offline: no connection, try later. retry: the server is busy. auth: sign-in needed.
+ * gone: the item no longer exists there. rejected: the server refused and will refuse again.
+ */
+export type ErrorKind = 'offline' | 'retry' | 'auth' | 'gone' | 'rejected';
+export class MailError extends Error {
+  kind: ErrorKind; retryAfter?: number;
+  /** Something else has to finish first, however long that takes. Not a failed attempt. */ queued?: boolean;
+  /** message is shown to people, so write it in plain language. */
+  constructor(kind: ErrorKind, message: string, retryAfter?: number) { super(message); this.kind = kind; this.retryAfter = retryAfter; }
+}
+
+export interface Context {
+  store: MailStore; accountId: string;
+  secret(): Promise<Secret>; saveSecret(s: Secret): Promise<void>;
+  status(s: Partial<AccountStatus>): void;
+  /** Messages that are new to this computer. first: part of the folder's initial download, so not "new mail". */
+  arrived(ids: number[], folder: FolderRec, first: boolean): void;
+  /** Call between pages of a long sync: sends any changes the person just made, and throws if stopping. */
+  breathe(): Promise<void>;
+  signal: AbortSignal;
+}
+export interface Envelope {
+  from: string; to: string[];
+  /** The moment the person chose for it to go. Without this it is due at once, apart from the wait that lets them undo. */ sendAt?: number;
+}
+
+/** The manager calls execute, sync and wait strictly one at a time. fetchBody and send may overlap with them. */
+export interface Provider {
+  /** quick: just the places new mail arrives. Otherwise folders, every folder's messages, calendar, contacts and tasks. */
+  sync(quick: boolean): Promise<void>;
+  /** Resolve when the server reports a change, or after ms, or when the signal aborts. */
+  wait(ms: number, signal: AbortSignal): Promise<void>;
+  /** Tell the server about one local change. Repeating one that already happened must succeed. */
+  execute(op: Op): Promise<void>;
+  fetchBody(m: MessageRec): Promise<Buffer>;
+  /** Resolves once the server has accepted the message. savedToSent: the server files a copy itself. */
+  send(raw: Buffer, envelope: Envelope): Promise<{ savedToSent: boolean }>;
+  close(): Promise<void>;
+}

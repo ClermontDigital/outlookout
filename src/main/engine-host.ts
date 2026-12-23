@@ -1,0 +1,120 @@
+import { utilityProcess, safeStorage, shell, type UtilityProcess } from 'electron';
+import { EventEmitter } from 'node:events';
+import path from 'node:path';
+
+type Reply = { id: number; ok: true; value: unknown } | { id: number; ok: false; error: string };
+type FromEngine =
+  | ({ kind: 'reply' } & Reply)
+  | { kind: 'event'; event: unknown }
+  | { kind: 'ready' } | { kind: 'pong' } | { kind: 'failed'; message: string }
+  | { kind: 'ask'; id: number; what: 'encrypt' | 'decrypt' | 'open-url' | 'free-space'; value: unknown };
+
+const PING = Number(process.env.LOOKOUT_PING_MS) || 5000, MISSED = 9; // tests don't have 45 seconds
+
+/**
+ * Runs storage and sync in a separate process. If it dies for any reason the windows stay open,
+ * the process is started again, and SQLite's log replays anything that was mid-write.
+ */
+export class EngineHost extends EventEmitter {
+  private child: UtilityProcess | null = null;
+  private next = 1;
+  private waiting = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  private queue: object[] = [];
+  private ready = false;
+  private stopping = false;
+  private crashes: number[] = [];
+  /** What the engine said about not being able to start. */
+  private reason: string | null = null;
+  private started = false;
+  private unanswered = 0;
+  private hung = false;
+
+  private dataDir: string;
+  private flags: string[];
+
+  constructor(dataDir: string, flags: string[]) { super(); this.dataDir = dataDir; this.flags = flags; }
+
+  start() {
+    const flags = [...this.flags, ...(this.started ? [] : ['--fresh']), ...(this.hung ? ['--hung'] : [])];
+    if (!this.started) setInterval(() => this.ping(), PING);
+    this.started = true; this.hung = false; this.unanswered = 0;
+    const child = utilityProcess.fork(path.join(__dirname, '../engine/engine.cjs'), ['--data', this.dataDir, ...flags], { serviceName: 'Lookout Mail Engine', stdio: 'inherit' });
+    this.child = child;
+    child.on('message', (m: FromEngine) => this.receive(m));
+    child.on('exit', code => {
+      if (this.child !== child) return;
+      this.child = null; this.ready = false;
+      for (const w of this.waiting.values()) w.reject(new Error('The mail engine restarted. Please try again.'));
+      this.waiting.clear(); this.queue = []; // their callers have just been told
+      if (this.stopping) { this.emit('stopped'); return; }
+      const now = Date.now();
+      this.crashes = [...this.crashes.filter(t => now - t < 60_000), now];
+      this.emit('event', { type: 'engine', state: 'restarting', message: this.reason ?? 'Reconnecting to your mail…' });
+      // Back off if it keeps failing, so a persistent fault can't spin the machine.
+      setTimeout(() => this.start(), Math.min(500 * 2 ** (this.crashes.length - 1), 15_000));
+      console.error(`engine exited with code ${code}`);
+    });
+  }
+
+  private receive(m: FromEngine) {
+    if (m.kind === 'reply') {
+      const w = this.waiting.get(m.id);
+      if (!w) return;
+      this.waiting.delete(m.id);
+      if (m.ok) w.resolve(m.value); else w.reject(new Error(m.error));
+    } else if (m.kind === 'event') this.emit('event', m.event);
+    else if (m.kind === 'ready') {
+      this.ready = true; this.reason = null; this.unanswered = 0;
+      for (const q of this.queue.splice(0)) this.child?.postMessage(q);
+      this.emit('event', { type: 'engine', state: 'ready' });
+    } else if (m.kind === 'pong') this.unanswered = 0;
+    else if (m.kind === 'failed') this.reason = m.message;
+    else if (m.kind === 'ask') void this.answer(m);
+  }
+
+  /** An engine that is alive but stuck would leave the windows waiting for ever. Counting answers, not time, so a sleeping computer is no reason. */
+  private ping() {
+    if (!this.child || !this.ready || this.stopping) return;
+    if (this.unanswered >= MISSED) { console.error('the mail engine has stopped answering'); this.hung = true; this.ready = false; this.end(); return; }
+    this.unanswered++; this.child.postMessage({ kind: 'ping' });
+  }
+  /** Works on a process that is too busy to listen. */
+  private end() { const pid = this.child?.pid; try { if (pid) process.kill(pid, 'SIGKILL'); else this.child?.kill(); } catch { this.child?.kill(); } }
+
+  private async answer(m: Extract<FromEngine, { kind: 'ask' }>) {
+    let value: unknown = null, error: string | undefined;
+    try {
+      if (m.what === 'encrypt') {
+        // Passwords and tokens are only ever stored encrypted by Windows DPAPI or the macOS Keychain.
+        if (!safeStorage.isEncryptionAvailable()) throw new Error('This computer has no secure place to keep passwords.');
+        value = safeStorage.encryptString(String(m.value)).toString('base64');
+      } else if (m.what === 'decrypt') value = safeStorage.decryptString(Buffer.from(String(m.value), 'base64'));
+      else if (m.what === 'open-url') {
+        const url = new URL(String(m.value));
+        if (url.protocol !== 'https:') throw new Error('Refusing to open that address');
+        await shell.openExternal(url.href);
+      }
+    } catch (e) { error = (e as Error).message; }
+    this.child?.postMessage({ kind: 'answer', id: m.id, value, error });
+  }
+
+  call(method: string, args: unknown[]): Promise<unknown> {
+    const id = this.next++;
+    return new Promise((resolve, reject) => {
+      this.waiting.set(id, { resolve, reject });
+      const msg = { kind: 'call', id, method, args };
+      if (this.ready && this.child) this.child.postMessage(msg); else this.queue.push(msg);
+    });
+  }
+
+  /** Ask for a clean shutdown; force it if that takes too long. The database survives either way. */
+  stop(): Promise<void> {
+    this.stopping = true;
+    if (!this.child) return Promise.resolve();
+    return new Promise(resolve => {
+      const timer = setTimeout(() => { this.end(); resolve(); }, 10_000);
+      this.once('stopped', () => { clearTimeout(timer); resolve(); });
+      this.child!.postMessage({ kind: 'stop' });
+    });
+  }
+}

@@ -1,0 +1,77 @@
+/* Everything that moves, in one place, so it all has one feel. Things arrive quickly and settle gently, and leave faster
+   than they came. Nothing here delays a click or a key: exits are played by a copy (see lib/motion.ts). The one
+   exception is a change of theme, where the window can't be clicked for a quarter of a second.
+   Animate opacity, translate, scale and clip-path; they never make the page lay itself out again. */
+:root {
+  --out: cubic-bezier(.1, .9, .2, 1); --in: cubic-bezier(.6, 0, .9, .4);
+  --t1: 100ms; --t2: 180ms; --t3: 260ms;
+}
+@keyframes m-fade { from { opacity: 0; } }
+@keyframes m-rise { from { opacity: 0; translate: 0 10px; } }
+@keyframes m-drop { from { opacity: 0; translate: 0 -8px; } }
+@keyframes m-right { from { opacity: 0; translate: -14px 0; } }
+@keyframes m-pop { from { opacity: 0; scale: .96; translate: 0 6px; } }
+@keyframes m-unfold { from { opacity: 0; translate: 0 -6px; clip-path: inset(0 -30px 70%); } to { clip-path: inset(0 -30px -30px); } }
+@keyframes m-gone { to { opacity: 0; } }
+@keyframes m-sink { to { opacity: 0; scale: .98; translate: 0 6px; } }
+@keyframes m-away { to { opacity: 0; translate: -24px 0; } }
+
+/* Leaving */
+.ghost { position: fixed !important; margin: 0 !important; pointer-events: none; animation: m-gone var(--t1) var(--in) forwards !important; }
+.ghost * { animation: none !important; }
+.ghost.dialog { display: flex; flex-direction: column; z-index: 990; }
+.ghost.m-sink { animation: m-sink 140ms var(--in) forwards !important; } .ghost.m-away { animation: m-away 150ms var(--in) forwards !important; }
+.toast { animation: m-rise var(--t2) var(--out); } .toast.leaving { animation: m-sink 150ms var(--in) forwards; }
+
+/* Menus, pop-ups and dialogs */
+.menu, .mw-search-hints, .cw-suggest, .cw-pop, .popup:popover-open { animation: m-unfold var(--t2) var(--out); }
+.menu.menu-sub, .popup.peek:popover-open { animation: m-right var(--t2) var(--out); }
+.dialog[open] { animation: m-pop var(--t3) var(--out); } .dialog::backdrop { animation: m-fade var(--t2) linear; }
+.options-page { animation: m-rise var(--t2) var(--out); }
+
+/* Sections: Mail, Calendar, People, Tasks and File */
+.mw-module { animation: m-rise var(--t3) var(--out); }
+.ribbon-body > :is(.rb-classic, .rb-simple):not(.rb-measure) { animation: m-right var(--t2) var(--out); }
+.backstage > nav { animation: m-right var(--t3) var(--out); } .backstage > main { animation: m-rise var(--t3) var(--out); }
+.mw-folder-side, .mod-pane { animation: m-right var(--t3) var(--out); } .mw-folder-strip, .mw-many, .mw-none > *, .mod-blank, .cal-view, .cw { animation: m-fade var(--t2) var(--out); }
+.person, .detail { animation: m-rise var(--t2) var(--out); }
+
+/* Small things that turn up in place */
+.mw-line, .mw-infobar, .cw-notice, .mw-engine-banner { animation: m-drop var(--t2) var(--out); }
+.mw-attachment, .cw-files > li, .cw-token { animation: m-pop var(--t2) var(--out); }
+/* What a message already had when it was opened is just there, and "Adding…" only shows if it takes a moment. */
+.cw-files > .there, .cw-token.there { animation: none; } .cw-files > .busy { animation: m-fade var(--t2) linear 250ms backwards; }
+.mw-row:hover > .mw-quick, .cw-drop { animation: m-fade var(--t1) linear; }
+.mw-twist > svg, .mw-group > svg:first-child { transition: rotate var(--t2) var(--out); }
+:is(.mw-line[aria-expanded=true] > .mw-twist, .mw-group[aria-expanded=true]) > svg:first-child { rotate: 90deg; }
+
+/* A ticked task pops, stays struck through for a moment, then fades just before it moves to Completed (2.5 s, see tasks/store.ts). */
+@keyframes m-tick { from { scale: .6; } 60% { scale: 1.12; } }
+.task.leaving { animation: m-gone var(--t2) var(--in) calc(2500ms - var(--t2)) forwards; }
+.task.leaving > * > .tick > svg { animation: m-tick var(--t2) var(--out); }
+
+/* Colours under the pointer ease in instead of snapping, and buttons give slightly when pressed. Message rows are left
+   out on purpose: in a list that is scrolled and arrowed through all day, the highlight has to be instant. */
+.btn, .icon-btn, .rb, .cw-send, .menu-item, .ribbon-tab, .mw-line, .mod-nav, .mw-app-bar > button, .tile, .card, .cal-views button, .options nav button, .backstage > nav button, input, select, textarea {
+  transition: background-color var(--t1), border-color var(--t1), color var(--t1), opacity var(--t1), box-shadow var(--t1), scale var(--t1) var(--out);
+}
+:is(.btn, .icon-btn, .rb, .cw-send, .mw-app-bar > button):active:not(:disabled) { scale: .95; }
+
+/* The mark on the current tab slides to the next one. */
+.ribbon-tabs > [role=tablist], .mw-app-bar, .mw-list-tabs { position: relative; anchor-scope: --here; }
+.ribbon-tab[aria-selected=true], .mw-app-bar > [aria-current], .mw-list-tabs > [aria-pressed=true] { anchor-name: --here; }
+.ribbon-tab[aria-selected=true]::after, .mw-app-bar > [aria-current]::before, .mw-list-tabs > [aria-pressed=true]::after { content: none !important; }
+:is(.ribbon-tabs > [role=tablist], .mw-app-bar, .mw-list-tabs)::after { content: ''; position: absolute; position-anchor: --here; border-radius: 2px; background: var(--accent); pointer-events: none; transition: inset var(--t3) var(--out); }
+.ribbon-tabs > [role=tablist]::after { inset: auto calc(anchor(right) + 12px) 2px calc(anchor(left) + 12px); height: 2px; }
+.mw-list-tabs::after { inset: auto calc(anchor(right) + 8px) 0 calc(anchor(left) + 8px); height: 2px; }
+.mw-app-bar::after { inset: calc(anchor(top) + 10px) auto calc(anchor(bottom) + 10px) calc(anchor(left) - 2px); width: 3px; background: var(--rail-active); }
+:root[data-skin=classic] .ribbon-tabs > [role=tablist]::after { content: none; }
+:root[data-skin=classic] .mw-app-bar::after { inset: auto calc(anchor(right) + 8px) calc(anchor(bottom) + 2px) calc(anchor(left) + 8px); width: auto; height: 3px; }
+
+/* Themes and styles cross-fade. */
+::view-transition { pointer-events: none; }
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: 260ms; animation-timing-function: ease-in-out; }
+
+/* Off: from Options, or because the computer asks for less motion. Spinners keep turning, because without them "busy" looks like "stuck". */
+:root[data-motion=off] :not(.spin, .spinner, .mw-busy > svg), :root[data-motion=off] ::before, :root[data-motion=off] .dialog::backdrop { animation: none !important; transition: none !important; }
+:root[data-motion=off] :is([role=tablist], .mw-app-bar, .mw-list-tabs)::after { transition: none !important; }

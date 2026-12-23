@@ -1,0 +1,45 @@
+appId: app.lookout.mail
+productName: Lookout
+copyright: Copyright © 2026 Lookout contributors
+directories: { output: release, buildResources: build }
+# Everything is bundled into dist/, so no node_modules are shipped and nothing needs compiling per platform.
+files: ["dist/**/*", "package.json", "LICENSE", "THIRD-PARTY-NOTICES.txt", "!node_modules/**/*"]
+asar: true
+npmRebuild: false
+electronLanguages: [en, en-US, en-GB]
+protocols: [{ name: Email address, schemes: [mailto] }]
+electronFuses:
+  runAsNode: false
+  enableCookieEncryption: true
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+  grantFileProtocolExtraPrivileges: false
+  resetAdHocDarwinSignature: true
+mac:
+  category: public.app-category.productivity
+  icon: build/icon.png
+  target: [{ target: dmg, arch: [arm64, x64] }]
+  # No version in the names: the README links to these files in the latest release.
+  artifactName: "Lookout-Mac-${arch}.${ext}"
+  # Signed for this machine only until there's an Apple Developer certificate; without any signature Apple Silicon won't run it.
+  # With a certificate, remove this line and set CSC_LINK, CSC_KEY_PASSWORD and the notarization variables.
+  identity: "-"
+  hardenedRuntime: true
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  darkModeSupport: true
+win:
+  icon: build/icon.png
+  target: [{ target: nsis, arch: [x64, arm64] }]
+  artifactName: "Lookout-Windows-${arch}.${ext}"
+nsis:
+  oneClick: false
+  perMachine: false
+  buildUniversalInstaller: false # one for each kind of processor, at half the size
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  license: LICENSE
+  # Uninstalling must never delete someone's mail.
+  deleteAppDataOnUninstall: false

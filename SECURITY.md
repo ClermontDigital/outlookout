@@ -10,3 +10,4 @@ Good to know:
 
 - Passwords and sign-in tokens are encrypted by Windows (DPAPI) or the macOS Keychain. **Mail itself is not encrypted by Lookout**; use BitLocker or FileVault, as you should for any mail program.
 - Finding server settings for a new account may ask Mozilla's public directory about your address's domain, never the address itself.
+- Uninstalling Lookout leaves your mail on the computer, in `%LOCALAPPDATA%\Lookout` or `~/Library/Application Support/Lookout`. Removing an account inside Lookout deletes the copy of its mail there. A file that was damaged and set aside in `quarantine` can still hold some, so delete that folder too if it matters.
