@@ -1,12 +1,16 @@
 import type { Address, ComposeMode, Draft, DraftAttachment } from '../shared/types.ts';
-import { buildMail, esc, innerHtml, newMessageId, parseMail, previewOf, type Parsed } from './mime.ts';
+import { fileName } from '../shared/unsafe.ts';
+import { buildMail, esc, innerHtml, newMessageId, parseMail, previewOf, type Parsed, type Part } from './mime.ts';
 import { ContentDamaged, ContentMissing } from './store/content.ts';
 import type { Row } from './store/db.ts';
 import type { MailStore } from './store/mailstore.ts';
 import type { Envelope } from './provider.ts';
+import { withoutBcc } from './sync/smtp.ts';
+
+const MOST = 150 * 2 ** 20;
 
 type Data = Pick<Draft, 'mode' | 'sourceId' | 'to' | 'cc' | 'bcc' | 'subject' | 'html' | 'importance' | 'readReceipt'> & { savedAt: number };
-export type CreateInput = { mode: ComposeMode; sourceId?: number; accountId?: string; mailto?: string; to?: Address[] };
+export type CreateInput = { mode: ComposeMode; sourceId?: number; accountId?: string; mailto?: string; to?: Address[]; attach?: number[] };
 
 /** Drafts are saved like any other mail: on disk before the call returns, and in the Drafts folder from the first save. */
 export class Composer {
@@ -32,6 +36,20 @@ export class Composer {
     return { m, p: await this.store.careful.read(m.content!.hash, () => parseMail(raw, m.content!.hash)) };
   }
 
+  /** Whole messages as files, to go along with another one. Who was on Bcc is only for the sender to know. */
+  private async messagesAsFiles(ids: number[]): Promise<Part[]> {
+    const { store } = this, all = store.messages(ids).sort((a, b) => b.received - a.received), files: Part[] = [];
+    if (all.reduce((n, m) => n + m.size, 0) > MOST) throw new Error('These messages add up to more than 150 MB. Forward fewer of them at a time.');
+    for (const m of all) {
+      const d = this.data(m.id), raw = d ? await this.build(m.id, d, true) : store.raw(m.id);
+      if (!raw) throw new Error(`"${m.subject || 'One of these messages'}" can't be attached, because its contents aren't on this computer.`);
+      const data = Buffer.from(withoutBcc(raw));
+      files.push({ name: `${fileName(m.subject.slice(0, 120) || 'Message')}.eml`, mime: 'message/rfc822', size: data.length, cid: null, inline: false, data });
+      await new Promise(r => setImmediate(r));
+    }
+    return files;
+  }
+
   async create(input: CreateInput): Promise<Draft> {
     const { store } = this, s = store.settings();
     const src = input.sourceId !== undefined && input.mode !== 'new' ? await this.source(input.sourceId) : null;
@@ -53,7 +71,7 @@ export class Composer {
       d.html += `<div id="lookout-quote">${quoteHead(p)}${innerHtml(p).body}</div>`;
     }
     const drafts = store.role(accountId, 'drafts'), account = store.account(accountId);
-    const files = src ? src.p.parts.filter(x => x.inline || input.mode === 'forward') : [];
+    const files = src ? src.p.parts.filter(x => x.inline || input.mode === 'forward') : input.attach ? await this.messagesAsFiles(input.attach) : [];
     const refs = files.length ? store.content.put(files.map(f => ({ raw: f.data, origin: { account: accountId, folder: '', role: null, remoteId: null, received: Date.now(), isRead: true, flag: 0, kind: 'file' as const } }))) : [];
     const id = store.db.tx(() => {
       const id = store.insert(accountId, drafts.id, { subject: d.subject, from: { name: account.name, address: account.email }, to: d.to, cc: d.cc, received: Date.now(), size: 0, isRead: true, flag: 0, isDraft: true, hasAttachments: files.some(f => !f.inline) });
@@ -120,7 +138,7 @@ export class Composer {
     if (!d || !m) throw new Error('This draft no longer exists.');
     d.savedAt ||= Date.now(); store.db.run('UPDATE drafts SET data=? WHERE message_id=?', JSON.stringify(d), id);
     const total = this.files(id).reduce((n, f) => n + f.size, 0) + files.reduce((n, f) => n + f.data.length, 0);
-    if (total > 150 * 2 ** 20) throw new Error('Attachments can\'t add up to more than 150 MB. Share large files with a link instead.');
+    if (total > MOST) throw new Error('Attachments can\'t add up to more than 150 MB. Share large files with a link instead.');
     const refs = store.content.put(files.map(f => ({ raw: f.data, origin: { account: m.accountId, folder: '', role: null, remoteId: null, received: Date.now(), isRead: true, flag: 0, kind: 'file' as const } })));
     store.db.tx(() => { files.forEach((f, i) => store.db.run('INSERT INTO draft_files(message_id,name,mime,size,cid,content_hash,content_shard) VALUES(?,?,?,?,?,?,?)', id, f.name, f.mime, f.data.length, f.cid ?? null, refs[i]!.hash, refs[i]!.shard)); });
     return this.draft(id, d);

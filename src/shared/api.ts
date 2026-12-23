@@ -44,7 +44,8 @@ export interface EngineApi {
   'messages.related': (id: number) => T.MessageRow[];
   'messages.source': (id: number) => Promise<string>;
 
-  'compose.create': (input: { mode: T.ComposeMode; sourceId?: number; accountId?: string; mailto?: string; to?: T.Address[] }) => Promise<T.Draft>;
+  /** attach: messages to put in a new one as files. */
+  'compose.create': (input: { mode: T.ComposeMode; sourceId?: number; accountId?: string; mailto?: string; to?: T.Address[]; attach?: number[] }) => Promise<T.Draft>;
   'compose.load': (id: number) => Promise<T.Draft>;
   'compose.save': (draft: Omit<T.Draft, 'attachments' | 'savedAt'>) => T.Draft;
   'compose.attach': (id: number, files: { name: string; mime: string; data: Uint8Array; cid?: string }[]) => T.Draft;
@@ -61,6 +62,8 @@ export interface EngineApi {
 
   'attachments.read': (messageId: number, index: number) => Promise<{ name: string; mime: string; data: Uint8Array }>;
   'body.html': (messageId: number, opts: { images?: boolean; dark?: boolean; print?: boolean }) => Promise<string>;
+  /** Several messages to print, as one document. */
+  'body.print': (messageIds: number[]) => Promise<string>;
   'body.part': (messageId: number, cid: string) => Promise<{ mime: string; data: Uint8Array } | null>;
 
   'contacts.list': (search?: string) => T.Contact[];
@@ -105,7 +108,7 @@ export interface HostApi {
   'host.openCompose': (draftId: number) => void;
   'host.openMessage': (id: number) => void;
   /** Opens a new, reply or forward window in one step. */
-  'host.compose': (input: { mode: T.ComposeMode; sourceId?: number; accountId?: string; mailto?: string; to?: T.Address[] }) => Promise<void>;
+  'host.compose': (input: { mode: T.ComposeMode; sourceId?: number; accountId?: string; mailto?: string; to?: T.Address[]; attach?: number[] }) => Promise<void>;
   /** Closes the window that asked. */
   'host.closeWindow': () => void;
   /** Clipboard actions for ribbon buttons; pages have no clipboard access of their own. */
@@ -120,7 +123,7 @@ export interface HostApi {
   'host.pickFiles': (kind: 'attach' | 'image' | 'pst' | 'mbox' | 'eml' | 'theme') => Promise<{ path: string; name: string; mime: string; data?: Uint8Array }[]>;
   'host.pickSave': (suggested: string, kind: 'mbox' | 'folder' | 'theme') => Promise<string | null>;
   'host.saveText': (suggested: string, text: string) => Promise<string | null>;
-  'host.print': (messageId: number) => Promise<void>;
+  'host.print': (messageId: number | number[]) => Promise<void>;
   'host.showDataFolder': () => void;
   'host.setTitleColors': (bg: string, fg: string, page: string) => void;
   'host.setDefaultMailApp': () => boolean;

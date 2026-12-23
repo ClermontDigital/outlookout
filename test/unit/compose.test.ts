@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { Composer, unsigned } from '../../src/engine/compose.ts';
+import { parseMail, summarize } from '../../src/engine/mime.ts';
 import { MailStore } from '../../src/engine/store/mailstore.ts';
 
 type T = { after(fn: () => void): void };
@@ -52,5 +53,44 @@ test('a message with nothing but a signature of several lines is not kept as a d
   s.setSettings({ signatures: [{ id: 'x', name: 'X', html: '<div>Ann Example</div><div>Harbour Street 1</div>' }], signatureFor: { [a]: { new: 'x', reply: null } } });
   const d = await c.create({ mode: 'new', accountId: a }); c.save(d); await c.close(d.id);
   assert.equal(s.message(d.id), null);
+  s.close();
+});
+
+test('several messages go along whole in one new message, without giving away who was on Bcc', async t => {
+  const dir = temp(t); let s = new MailStore(dir); const c = new Composer(s), a = account(s, 'me@example.com');
+  s.setSettings({ signatures: [{ id: 'r', name: 'R', html: '<div>Robin</div>' }], signatureFor: { [a]: { new: null, reply: 'r' } } });
+  // Eight-bit text, lines ending the Unix way and a line that looks like the end of mail are all left as they are.
+  const plain = received(s, a, ['Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: 8bit'], 'Grüße\r\n.\r\n--x--\r\nFrom here on', 'Plan: 1/2');
+  const sent = received(s, a, ['Bcc: Secret Person <secret@example.com>,\r\n other@example.com'], 'Sent by me', '');
+  const kept = s.createFolder(s.localId(), null, 'Old job'), own = s.insert(s.localId(), kept.id, { subject: 'Only here', from: { name: '', address: 'x@example.com' }, to: [], received: 5, size: 10, isRead: true, flag: 0, hasAttachments: false });
+  s.saveBodies([{ id: own, raw: Buffer.from('From: x@example.com\r\nSubject: Only here\r\nMessage-ID: <own@example.com>\r\n\r\nThe only copy') }]);
+  s.db.run('UPDATE messages SET received=? WHERE id=?', Date.now() + 1000, sent);
+  const d = await c.create({ mode: 'forward', attach: [own, plain, sent], accountId: a });
+  assert.deepEqual(d.attachments.map(f => [f.name, f.mime]), [['Message.eml', 'message/rfc822'], ['Plan_ 1_2.eml', 'message/rfc822'], ['Only here.eml', 'message/rfc822']]);
+  assert.deepEqual([d.subject, d.to, d.sourceId], ['', [], null]); assert.match(d.html, /Robin/);
+
+  c.save({ ...d, to: [{ name: '', address: 'ann@example.com' }] });
+  const { outboxId } = await c.send(d.id), raw = s.raw(outboxId)!, files = (await parseMail(raw)).parts;
+  assert.deepEqual(files.map(f => [f.name, f.mime]), d.attachments.map(f => [f.name, f.mime]));
+  assert.ok(files[1]!.data.equals(s.raw(plain)!), 'byte for byte'); assert.ok(files[2]!.data.equals(s.raw(own)!));
+  assert.equal((await parseMail(files[1]!.data)).text.trim(), 'Grüße\n.\n--x--\nFrom here on');
+  assert.doesNotMatch(raw.toString('latin1'), /secret@example\.com|other@example\.com/); assert.match(s.raw(sent)!.toString(), /secret@example\.com/, 'the sender\'s own copy still says so');
+  // Taken back and opened again, they are still the same files.
+  assert.deepEqual((await c.recall(outboxId))!.attachments.map(f => [f.name, f.mime, f.size]), files.map(f => [f.name, f.mime, f.data.length]));
+
+  // The attached copy is the same bytes as the message itself, which must still be known as a message if everything has to be put back.
+  s.close(); for (const f of ['mail.db', 'search.db']) rmSync(path.join(dir, f)); rmSync(path.join(dir, 'backup'), { recursive: true, force: true });
+  s = new MailStore(dir); await s.reconcile(summarize);
+  assert.deepEqual(s.db.all('SELECT subject FROM messages ORDER BY subject').map(m => m.subject), ['', '', 'Only here', 'Plan: 1/2']);
+  s.close();
+});
+
+test('messages that aren\'t here or are too much are said to be, and nothing is made', async t => {
+  const s = new MailStore(temp(t)), c = new Composer(s), a = account(s, 'me@example.com'), inbox = s.role(a, 'inbox').id;
+  const [bare] = s.upsert(inbox, [{ remoteId: 'bare', subject: 'Not here', from: { name: '', address: 'a@example.com' }, to: [], received: 1, size: 5, isRead: true, flag: 0, hasAttachments: false }]) as [number];
+  await assert.rejects(c.create({ mode: 'forward', attach: [received(s, a), bare] }), /"Not here" can't be attached/);
+  s.db.run('UPDATE messages SET size=? WHERE id=?', 200 * 2 ** 20, bare);
+  await assert.rejects(c.create({ mode: 'forward', attach: [received(s, a), bare] }), /more than 150 MB/);
+  assert.equal(s.role(a, 'drafts').total, 0);
   s.close();
 });

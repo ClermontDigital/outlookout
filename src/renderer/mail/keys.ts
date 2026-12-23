@@ -32,7 +32,7 @@ export function messageKey({ key: k, mod, shift, alt, ctrl }: Press, t: act.Targ
   else if (k === 'd') void act.remove(t);
   else if (k === 'q' && !isMac) act.setRead(t, true);
   else if (k === 'u') act.setRead(t, false);
-  else if (k === 'p') act.print(t);
+  else if (k === 'p') void act.print(t);
   else if (k === 'o' && t.rows[0]) act.openInWindow(t.rows[0]);
   else return false;
   return true;
@@ -89,7 +89,7 @@ export function useMainKeys() {
     if (c.startsWith('go-')) set({ module: c.slice(3) as Module });
     else if (c === 'new-mail') createHere();
     else if (c === 'sync') act.sync();
-    else if (c === 'print') { if (get().module === 'mail') act.print(act.selected()); }
+    else if (c === 'print') { if (get().module === 'mail') void act.print(act.selected()); }
     else if (c === 'options') { setUi({ backstage: false }); openDialog('options'); }
   }), []);
 }

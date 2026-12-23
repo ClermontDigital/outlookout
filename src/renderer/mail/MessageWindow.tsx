@@ -26,7 +26,7 @@ export default function MessageWindow({ id }: { id: number }) {
   const target = useMemo<act.Target>(() => ({ ids: [id], rows: detail ? [detail] : [], gone: close }), [id, detail]);
   const keys = useCallback((p: Press) => { if (p.key === 'Escape') { close(); return true; } return messageKey(p, target); }, [target]);
   useKeys(keys);
-  useEffect(() => on('command', e => { if (e.command === 'print') act.print(target); else if (e.command === 'new-mail') act.compose('new'); }), [target]);
+  useEffect(() => on('command', e => { if (e.command === 'print') void act.print(target); else if (e.command === 'new-mail') act.compose('new'); }), [target]);
   const tabs = useMemo(() => {
     const g = messageGroups(target, true);
     return [{ id: 'message', label: 'Message', groups: [g.delete, g.respond, g.move, g.tags, { label: 'Print', items: [{ id: 'print', label: 'Print', icon: 'print', size: 'large' as const, run: () => act.print(target) }, { id: 'save', label: 'Save As', icon: 'save', disabled: !detail, run: () => void act.saveAs(detail!) }] }] }];

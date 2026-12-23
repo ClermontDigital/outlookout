@@ -157,6 +157,11 @@ ${usual}
 .lk-head{border-bottom:2px solid #000;margin-bottom:16px;padding-bottom:10px;font:13px/1.5 "Segoe UI",Arial,sans-serif}.lk-head h1{font-size:18px;margin:0 0 8px}.lk-message{contain:layout paint}
 ${dark ? 'font[color]{color:oklch(from attr(color type(<color>)) max(l,.78) c h)}' : ''}</style>${opts.header ? `</head><body>${opts.header}${apart(`<style>${usual}</style>${own}${text}`)}` : `${own}</head><body>${text}`}</body></html>`;
 }
+/** Several printed messages as one document, each beginning on a new sheet. */
+export function together(docs: string[]): string {
+  const START = '</head><body>', END = '</body></html>', [first = '', ...rest] = docs.map(d => d.slice(0, d.lastIndexOf(END)));
+  return `${first}${rest.map(d => `<div style="break-before:page">${d.slice(d.indexOf(START) + START.length)}</div>`).join('')}${END}`;
+}
 /** Printed under our own From, To and date. A message kept apart like this can't restyle, cover or close anything outside its own space. */
 const apart = (message: string) => `<div class="lk-message"><div><template shadowrootmode="open">${message}</template></div></div>`;
 

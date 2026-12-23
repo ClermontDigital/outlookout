@@ -64,12 +64,21 @@ export async function categorize(t: Target, name: string | null) {
 }
 
 export function compose(mode: ComposeMode, t?: Target) {
-  if (mode !== 'new' && t?.ids.length !== 1) return;
-  const f = folderById(get().query.folder);
-  void attempt(call('host.compose', mode === 'new' ? { mode, accountId: f && get().accounts.find(a => a.id === f.accountId && isMailbox(a)) ? f.accountId : undefined } : { mode, sourceId: t!.ids[0]! }));
+  const from = (id?: string) => get().accounts.find(a => a.id === id && isMailbox(a))?.id;
+  if (mode === 'new') void attempt(call('host.compose', { mode, accountId: from(folderById(get().query.folder)?.accountId) }));
+  else if (t?.ids.length === 1) void attempt(call('host.compose', { mode, sourceId: t.ids[0]! }));
+  else if (mode === 'forward' && t?.ids.length) {
+    const slow = setTimeout(() => toast('Downloading these messages first. The new message opens when they’re here.'), 1500);
+    void attempt(call('host.compose', { mode, attach: t.ids, accountId: from(accountOf(t)) })).finally(() => clearTimeout(slow));
+  }
 }
 export function openInWindow(row: MessageRow) { void attempt(call(row.isDraft ? 'host.openCompose' : 'host.openMessage', row.id)); }
-export const print = (t: Target) => { if (t.ids.length === 1) void attempt(call('host.print', t.ids[0]!)); };
+export async function print(t: Target) {
+  const n = t.ids.length; if (!n) return;
+  if (n > 200) { toast('That’s a lot of paper. Choose up to 200 messages to print at a time.'); return; }
+  if (n > 20 && !await call('host.confirm', { message: `Print ${n} messages?`, detail: 'Each one starts on a new sheet of paper.', ok: 'Print' })) return;
+  void attempt(call('host.print', t.ids));
+}
 export async function saveAs(row: MessageRow) {
   const text = await attempt(call('messages.source', row.id));
   if (text) { const p = await attempt(call('host.saveText', `${row.subject || 'Message'}.eml`, text)); if (p) toast(`Saved to ${p}`); }
@@ -110,11 +119,12 @@ export const moveMenu = (t: Target): MenuItem[] => t.ids.length ? moveItems(acco
 
 /** The message list's right-click menu, in Outlook's order. */
 export function messageMenu(t: Target): MenuItem[] {
-  const one = t.ids.length === 1 ? t.rows[0] : undefined, unread = anyUnread(t);
+  const one = t.ids.length === 1 ? t.rows[0] : undefined, unread = anyUnread(t), several = t.ids.length > 1;
   return [
-    ...(one ? [{ label: 'Open', icon: 'mail_read', run: () => openInWindow(one) }, { label: 'Quick print', icon: 'print', shortcut: shortcut('Ctrl+P'), run: () => print(t) }, 'separator' as const,
+    ...(one ? [{ label: 'Open', icon: 'mail_read', run: () => openInWindow(one) }, { label: 'Quick print', icon: 'print', shortcut: shortcut('Ctrl+P'), run: () => void print(t) }, 'separator' as const,
       { label: 'Reply', icon: 'arrow_reply', shortcut: shortcut('Ctrl+R'), run: () => compose('reply', t) }, { label: 'Reply all', icon: 'arrow_reply_all', shortcut: shortcut('Ctrl+Shift+R'), run: () => compose('replyAll', t) },
       { label: 'Forward', icon: 'arrow_forward', shortcut: shortcut('Ctrl+F'), run: () => compose('forward', t) }, 'separator' as const] : []),
+    ...(several ? [{ label: 'Forward as attachments', icon: 'arrow_forward', shortcut: shortcut('Ctrl+F'), run: () => compose('forward', t) }, { label: 'Print', icon: 'print', shortcut: shortcut('Ctrl+P'), run: () => void print(t) }, 'separator' as const] : []),
     { label: unread ? 'Mark as read' : 'Mark as unread', icon: unread ? 'mail_read' : 'mail_unread', run: () => setRead(t, unread) },
     { label: 'Categorize', icon: 'tag', items: categoryItems(t) }, { label: 'Follow up', icon: 'flag', items: flagItems(t) }, 'separator',
     ...(one ? [{ label: 'Find related', icon: 'search', items: [

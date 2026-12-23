@@ -25,7 +25,7 @@ export function messageGroups(t: act.Target, own = false): Record<'delete' | 're
     respond: { label: 'Respond', items: [
       { id: 'reply', label: 'Reply', icon: 'arrow_reply', size, tone: 'purple', disabled: !one, tip: key('Reply', 'Ctrl+R'), run: () => act.compose('reply', t) },
       { id: 'reply-all', label: 'Reply All', icon: 'arrow_reply_all', size, tone: 'purple', disabled: !one, tip: key('Reply All', 'Ctrl+Shift+R'), run: () => act.compose('replyAll', t) },
-      { id: 'forward', label: 'Forward', icon: 'arrow_forward', size, tone: 'blue', disabled: !one, tip: key('Forward', 'Ctrl+F'), run: () => act.compose('forward', t) }] },
+      { id: 'forward', label: 'Forward', icon: 'arrow_forward', size, tone: 'blue', disabled: none, tip: key(one || none ? 'Forward' : 'Forward as attachments', 'Ctrl+F'), run: () => act.compose('forward', t) }] },
     move: { label: 'Move', items: [
       { id: 'move', label: 'Move', icon: 'folder_arrow_right', size, tone: 'blue', disabled: none, tip: key('Move to a folder', 'Ctrl+Shift+V'), menu: () => act.moveMenu(t) },
       { id: 'rules', label: 'Rules', icon: 'mail_settings', size, menu: () => act.ruleItems(t) }] },

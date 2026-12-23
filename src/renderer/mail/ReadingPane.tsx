@@ -67,6 +67,7 @@ function Many({ n }: { n: number }) {
     <Icon name="mail_multiple" size={56} /><h2>{plural(n, 'message')} selected</h2>
     <div className="mw-many-actions">
       <Button icon="delete" onClick={() => void act.remove(t)}>Delete</Button><Button icon="archive" onClick={() => void act.archive(t)}>Archive</Button>
+      <Button icon="arrow_forward" onClick={() => act.compose('forward', t)}>Forward</Button>
       <Button icon="folder_arrow_right" onClick={e => openMenu(e.currentTarget, act.moveMenu(t))}>Move</Button>
       <Button icon={unread ? 'mail_read' : 'mail_unread'} onClick={() => act.setRead(t, unread)}>{unread ? 'Mark as read' : 'Mark as unread'}</Button>
       <Button icon="flag" onClick={e => openMenu(e.currentTarget, act.flagItems(t))}>Follow up</Button><Button icon="tag" onClick={e => openMenu(e.currentTarget, act.categoryItems(t))}>Categorize</Button>
