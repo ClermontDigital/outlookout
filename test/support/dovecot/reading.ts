@@ -90,6 +90,14 @@ export async function reading(flavour: Flavour) {
     await a.sync(true); await a.sync(); await matches(a, c);
   });
 
+  test('mail that arrives while another folder is open is found straight after', { skip }, async t => {
+    const u = newUser(); await server.seed(u, 'INBOX', many(5)); await server.seed(u, 'Work', many(2)); const a = app(t, server, u), c = await server.other(u); await a.sync(); await a.sync(true);
+    a.store.setRead([a.find('Work', 'm1').id], false); a.store.setRead([a.find('Work', 'm2').id], false); await a.flush(); // the connection is now in Work
+    await c.append('INBOX', 'Subject: quietly\r\n\r\nx'); const began = Date.now(); await a.provider.wait(10_000, new AbortController().signal); assert.ok(Date.now() - began < 1000); await a.sync(true); assert.ok(a.subjects('Inbox').includes('quietly'));
+    a.store.setFlag([a.find('Work', 'm1').id], 1); await a.flush(); await c.append('INBOX', 'Subject: again\r\n\r\nx'); a.store.setFlag([a.find('Inbox', 'm1').id], 1); await a.flush(); // and now back in the Inbox, for something else
+    await a.sync(true); assert.ok(a.subjects('Inbox').includes('again')); await a.sync(); await matches(a, c);
+  });
+
   test('mail arriving in the middle of a long download of another folder is not kept waiting', { skip }, async t => {
     const u = newUser(); await server.seed(u, 'INBOX', many(5)); await server.seed(u, 'Big', many(1500));
     const a = app(t, server, u, { inboxMs: 0 }), c = await server.other(u); let page = 0, seenAt = 0;

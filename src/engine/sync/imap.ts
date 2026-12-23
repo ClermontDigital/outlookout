@@ -67,7 +67,7 @@ export class ImapProvider implements Provider {
     if (!config.imap) throw new MailError('auth', 'This account has no incoming mail server. Remove it and add it again.');
     this.smtp = config.smtp;
     this.gmail = /(^|\.)(gmail|googlemail)\.com$/i.test(config.imap.host);
-    const line = { config: config.imap, login: () => this.login(), tlsOptions: options.tlsOptions, idleMs: options.idleMs ?? 9 * 60_000, quietMs: 3 * 60_000 };
+    const line = { config: config.imap, login: () => this.login(), tlsOptions: options.tlsOptions, idleMs: options.idleMs ?? 9 * 60_000, quietMs: 2 * 60_000 };
     this.main = new Line({ ...line, onChange: (path, what) => this.noticed(path, what) });
     this.content = new Line(line);
     this.changes = new Changes({ store: ctx.store, accountId: ctx.accountId, line: this.main, gmail: () => this.gmail, ready: () => this.ready() });
@@ -120,7 +120,7 @@ export class ImapProvider implements Provider {
 
   // ---- reading -----------------------------------------------------------------------------------------
   async sync(quick: boolean): Promise<void> {
-    await this.steady(this.main, 4, async () => {
+    await this.steady(this.main, quick ? 2 : 3, async () => { // a few seconds, then the person is told; the manager keeps trying
       this.check();
       if (quick && this.inbox().remoteId) return this.syncInbox();
       const status = await this.list(), { store, accountId } = this.ctx;
@@ -141,13 +141,18 @@ export class ImapProvider implements Provider {
     const f = this.inbox();
     const c = this.main.live, quiet = () => !this.news.mail && !this.news.other;
     // Still listening to the Inbox and nothing was announced: one question proves the connection works and collects anything missed.
-    if (f.complete && c?.mailbox && c.mailbox.path === f.remoteId && String(c.mailbox.uidValidity) === f.uidvalidity && quiet() && Date.now() - this.inboxAt < SWEEP && await this.main.get(true) === c && quiet()) return;
+    if (c?.mailbox && c.mailbox.path === f.remoteId && quiet() && Date.now() - this.inboxAt < SWEEP && await this.main.get(true) === c && quiet() && c.mailbox && this.current(f, c.mailbox)) return;
     await this.syncFolder(f.id, true);
   }
   private alive(id: number) { return Boolean(this.ctx.store.db.get('SELECT 1 FROM folders WHERE id=?', id)); }
   private count(id: number) { return this.ctx.store.db.get<{ n: number }>('SELECT COUNT(*) n FROM messages WHERE folder_id=? AND uid IS NOT NULL', id)!.n; }
   private get sweep() { return this.o.sweepMs ?? SWEEP; }
   private mark(f: FolderRec): Mark { return { next: 1, extra: 0, unseen: -1, swept: 0, ...JSON.parse(f.cursor ?? '{}') }; }
+  /** Whether an open folder still looks as it did after the last sync. Mail can arrive while another folder is open, and then nobody announces it. */
+  private current(f: FolderRec, box: MailboxObject): boolean {
+    const m = this.mark(f);
+    return f.complete && String(box.uidValidity) === f.uidvalidity && (box.uidNext ?? 0) <= m.next && box.exists - this.count(f.id) === m.extra && (!f.modseq || !box.highestModseq || String(box.highestModseq) === f.modseq);
+  }
   private unchanged(f: FolderRec, s?: StatusObject): boolean {
     const m = this.mark(f);
     return Boolean(s && f.complete && f.uidvalidity === String(s.uidValidity) && s.uidNext === m.next && s.messages! - this.count(f.id) === m.extra
@@ -365,9 +370,8 @@ export class ImapProvider implements Provider {
     if (!f.remoteId || !f.complete) return pause(ms, signal);
     let opened: { c: ImapFlow; box: MailboxObject; fresh: boolean };
     try { opened = await this.main.open(f.remoteId); } catch (e) { if (signal.aborted) return; throw this.main.problem(e); }
-    const { c, box, fresh } = opened, old = this.mark(f);
-    if (this.news.mail || this.news.other) return;
-    if (fresh && ((box.uidNext ?? 0) > old.next || box.exists - this.count(f.id) !== old.extra)) return;
+    const { c, box, fresh } = opened;
+    if (this.news.mail || this.news.other || fresh && !this.current(f, box)) return;
     const stop = new AbortController(), enough = () => stop.abort(), all = AbortSignal.any([signal, stop.signal]);
     // Mail tends to come in bursts, so give the rest a moment to land.
     this.onNews = () => { setTimeout(enough, 100); };

@@ -94,21 +94,24 @@ async function put(container: string, dir: string, files: Parameters<typeof tar>
 
 /** A wire between the app and the server that can be cut, blocked or left hanging. */
 class Wire {
-  port = 0; target = 0; up = true; frozen = false; opened = 0;
+  port = 0; target = 0; up = true; opened = 0;
   /** Cut everything once this many more bytes have come from the server. */
   budget = Infinity;
   private open = new Set<net.Socket>();
+  private stuck = new WeakSet<net.Socket>();
   private server = net.createServer(a => {
     if (!this.up) return a.destroy();
     this.opened++;
     const b = net.connect(this.target, '127.0.0.1');
     for (const [x, y, down] of [[a, b, false], [b, a, true]] as const) {
       this.open.add(x);
-      x.on('data', d => { if (this.frozen) return; if (down && (this.budget -= d.length) < 0) { this.budget = Infinity; return this.cut(); } y.write(d); });
+      x.on('data', d => { if (this.stuck.has(x)) return; if (down && (this.budget -= d.length) < 0) { this.budget = Infinity; return this.cut(); } y.write(d); });
       x.on('close', () => { this.open.delete(x); y.destroy(); }); x.on('error', () => {});
     }
   });
   async start() { this.server.listen(0, '127.0.0.1'); await once(this.server, 'listening'); this.port = (this.server.address() as net.AddressInfo).port; }
+  /** Everything already connected goes quiet without being closed, as after a laptop changes networks. */
+  freeze() { for (const s of this.open) this.stuck.add(s); }
   cut() { for (const s of this.open) s.destroy(); }
   stop() { this.cut(); this.server.close(); }
 }
