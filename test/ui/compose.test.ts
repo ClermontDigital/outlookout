@@ -64,6 +64,8 @@ test('typing is saved by itself, and Enter gives a new line without a gap', asyn
   await w.getByRole('textbox', { name: 'Subject' }).fill('Autosave');
   await text(w).click();
   await text(w).pressSequentially('one'); await w.keyboard.press('Enter'); await text(w).pressSequentially('two');
+  // A slow computer may save the subject by itself first, so wait for the text and not just for "Draft saved".
+  await until('the text to be saved', async () => (await call<Draft>(main, 'compose.load', id)).html.includes('two'));
   await w.getByText(/^Draft saved/).waitFor();
   const d = await call<Draft>(main, 'compose.load', id);
   assert.equal(d.subject, 'Autosave');
