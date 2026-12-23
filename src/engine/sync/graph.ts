@@ -11,6 +11,12 @@ export { GRAPH_SCOPES } from './oauth.ts';
 export type { GraphOptions } from './graph-http.ts';
 
 const MINUTE = 60_000, PAGE = 100, POLL = 20_000;
+/**
+ * How often folders are asked for changes. Microsoft allows 10,000 requests in ten minutes for a mailbox. The Inbox, Drafts and
+ * up to NEAR folders in use take part in every round, which is about 200. The rest take turns, at most TURNS in a full pass,
+ * which is 400 more: with 200 folders everything is at most five minutes behind, with 2,000 less than an hour.
+ */
+const NEAR = 5, IN_USE = 15 * MINUTE, TURNS = 200, REFUSED = 6 * 60 * MINUTE;
 const SIMPLE_LIMIT = 3_000_000; // a request may be 4 MB, and base64 adds a third
 const HOPELESS = 10; // times in a row, each with its own pauses and repeats
 const FILE_LIMIT = 150 * 2 ** 20, CHUNK = 12 * 320 * 1024;
@@ -33,6 +39,7 @@ const importanceOf = (i: any): Importance => i === 'high' ? 2 : i === 'low' ? 0 
 const answered = (item: any) => { const v = verb(item, LAST_VERB); return v === undefined ? {} : { isAnswered: v === 102 || v === 103, isForwarded: v === 104 }; };
 /** The server has forgotten where we were up to, so the folder has to be read again from the top. */
 const lostPlace = (e: unknown) => e instanceof GraphError && (e.status === 410 || /syncStateNotFound|syncStateInvalid|resyncRequired|ErrorInvalidSyncStateData/i.test(e.code));
+const UNREAD_INBOX = 'Microsoft 365 is having trouble with your Inbox. New mail still arrives, but changes made on other devices may take a while to show.';
 type Place = { mode: 'next' | 'check' | 'delta'; link: string } | null;
 const place = (f: FolderRec): Place => { const m = /^(next|check|delta) (.+)$/.exec(f.cursor ?? ''); return m ? { mode: m[1] as 'next', link: m[2]! } : null; };
 
@@ -55,6 +62,10 @@ export class GraphProvider implements Provider {
   private sentDue = 0;
   private shown = 0;
   private trouble: GraphError | null = null;
+  /** Folders being read again from the top because the server lost our place. */
+  private again = new Set<number>();
+  /** Folders that can't be read just now, and when to try again. */
+  private resting = new Map<number, { times: number; until: number }>();
   private failing = { op: 0, times: 0 };
   private spare = 1000;
   private spareAt = Date.now();
@@ -78,27 +89,51 @@ export class GraphProvider implements Provider {
       this.left = 0;
       await this.turn(inbox, Infinity);
       if (sent && this.sentDue > Date.now()) await this.turn(sent, Infinity);
-      // Something left the Inbox elsewhere: find out where it went now rather than at the next full pass.
+      await this.peek(this.near());
+      // Something left a folder elsewhere: find out where it went now rather than at the next full pass.
       if (this.left && Date.now() - this.walked > MINUTE / 2) { await this.folders(); for (const f of this.due(false)) if (f.role !== 'inbox') await this.turn(f, Infinity); }
     } else {
       await this.folders();
       let todo = this.due(true);
+      const near = this.near().filter(f => !todo.some(x => x.id === f.id));
       const step = async (f: FolderRec, pages: number) => { if (await this.turn(f, pages)) todo = todo.filter(x => x.id !== f.id); };
       if (todo[0]?.role === 'inbox') await step(todo[0], 20);
+      await this.peek(near);
       await this.pim.sync();
       // The newest of everything first, then the rest a stretch at a time, so no folder waits for another to finish.
       for (let pages = 5; todo.length; pages = 20) for (const f of todo) await step(f, pages);
+      const idle = this.tracked().filter(f => Date.now() - (f.syncedAt ?? 0) > MINUTE);
+      await this.peek(idle.sort((a, b) => (a.syncedAt ?? 0) - (b.syncedAt ?? 0)).slice(0, TURNS));
     }
     if (this.trouble) throw this.trouble;
   }
 
-  /** Folders worth asking about: anything unfinished or whose counts moved, and a few of the others in turn. */
+  private rests(f: FolderRec) { return (this.resting.get(f.id)?.until ?? 0) > Date.now(); }
+  /** Folders worth reading: anything unfinished, or whose counts moved. */
   private due(all: boolean): FolderRec[] {
-    const mine = this.store.folders(this.id).filter(f => f.remoteId && this.counts.has(f.remoteId));
-    const now = mine.filter(f => !f.complete || place(f)?.mode !== 'delta' || f.modseq !== this.counts.get(f.remoteId!) || (all && f.role === 'inbox'));
-    const old = all ? mine.filter(f => !now.includes(f) && Date.now() - (f.syncedAt ?? 0) > 30 * MINUTE).sort((a, b) => (a.syncedAt ?? 0) - (b.syncedAt ?? 0)).slice(0, 10) : [];
+    const now = this.store.folders(this.id).filter(f => f.remoteId && this.counts.has(f.remoteId) && (!this.rests(f) || f.role === 'inbox') && (!f.complete || place(f)?.mode !== 'delta' || f.modseq !== this.counts.get(f.remoteId!) || (all && f.role === 'inbox')));
     const rank = (f: FolderRec) => f.role === 'inbox' ? 0 : f.role === 'sent' ? 1 : f.role === 'drafts' ? 2 : f.role === 'trash' ? 4 : f.role === 'junk' ? 5 : 3;
-    return [...now, ...old].sort((a, b) => rank(a) - rank(b));
+    return now.sort((a, b) => rank(a) - rank(b));
+  }
+  /** Folders that are up to date as far as we know. */
+  private tracked() { return this.store.folders(this.id).filter(f => f.remoteId && f.role !== 'inbox' && f.complete && place(f)?.mode === 'delta' && !this.rests(f)); }
+  /** Where a change made elsewhere should show at once: drafts, which may be written on two devices, and what the person is looking at. Counts don't give those changes away. */
+  private near() {
+    const all = this.tracked(), used = this.store.viewed.filter((v, i) => !i || Date.now() - v.at < IN_USE).flatMap(v => all.filter(f => f.id === v.id && f.role !== 'drafts')).slice(0, NEAR);
+    return [...all.filter(f => f.role === 'drafts'), ...used];
+  }
+  /** Ask about folders where nothing is expected, twenty in one go. Only those with news are read. */
+  private async peek(list: FolderRec[]) {
+    for (let at = 0; at < list.length; at += 20) {
+      await this.ctx.breathe();
+      const some = list.slice(at, at + 20).flatMap(f => { const now = this.rec(f.id), p = now && place(now); return now?.remoteId && p?.mode === 'delta' && p.link.startsWith(this.http.base) ? [{ f: now, url: p.link.slice(this.http.base.length) }] : []; });
+      const r = some.length > 1 ? await this.http.batch(some.map(x => ({ method: 'GET', url: x.url, prefer: `odata.maxpagesize=${PAGE}` }))) : [];
+      for (const [i, { f }] of some.entries()) {
+        const x = r[i]?.status === 200 ? r[i]!.body : null, delta = x?.['@odata.deltaLink'];
+        if (delta && !x.value.length) { this.store.setFolderState(f.id, { cursor: `delta ${delta}`, syncedAt: Date.now() }); this.rested(f); } else await this.turn(f, Infinity);
+      }
+      await this.glance();
+    }
   }
 
   /** Read some pages of a folder. True when it's up to date, or can't be read just now. */
@@ -107,14 +142,16 @@ export class GraphProvider implements Provider {
       await this.ctx.breathe();
       const f = this.rec(folder.id);
       if (!f?.remoteId) return true;
+      if (this.rests(f)) { if (f.role !== 'inbox') return true; await this.newest(f); this.trouble = new GraphError('retry', UNREAD_INBOX); return true; }
       try {
         if (await this.page(f)) { if (this.counts.has(f.remoteId)) this.store.setFolderState(f.id, { modseq: this.counts.get(f.remoteId)! }); return true; }
       } catch (e) {
         if (!(e instanceof GraphError) || !['gone', 'rejected'].includes(e.kind)) throw e;
-        if (e.kind === 'gone') return true; // deleted elsewhere; the next look at the folder list will notice
+        if (e.kind === 'gone' && !lostPlace(e)) return true; // deleted elsewhere; the next look at the folder list will notice
         // One folder in difficulty mustn't hold up the others. Reading still works in a full mailbox even when tracking changes doesn't.
-        this.trouble = e;
-        if (f.role === 'inbox') await this.newest(f);
+        const inbox = f.role === 'inbox';
+        this.rest(f, e);
+        if (inbox) { this.trouble = lostPlace(e) ? new GraphError('retry', UNREAD_INBOX) : e; await this.newest(f); }
         return true;
       }
       if (f.role !== 'inbox') await this.glance();
@@ -122,10 +159,19 @@ export class GraphProvider implements Provider {
     }
     return false;
   }
+  /** Leave a folder be for a while: hours if it was refused, otherwise longer each time. */
+  private rest(f: FolderRec, e: GraphError) {
+    const times = (this.resting.get(f.id)?.times ?? 0) + 1, lost = lostPlace(e), key = this.kv(`refused:${f.id}`);
+    this.resting.set(f.id, { times, until: f.role === 'inbox' && !lost ? 0 : Date.now() + (lost ? Math.min(MINUTE * 2 ** (times - 1), 60 * MINUTE) : REFUSED) });
+    if (f.role === 'inbox' || (lost && times < 5) || this.store.kv(key)) return;
+    this.store.setKv(key, '1');
+    this.store.vault.note('problem', `The folder “${f.name}” in ${this.me().address} can't be read at the moment, so what is new in it doesn't show here. Everything else goes on as usual, and Lookout tries again every few hours.${lost ? '' : ` ${e.message}`}`);
+  }
+  private rested(f: FolderRec) { const key = this.kv(`refused:${f.id}`); this.resting.delete(f.id); if (this.store.kv(key)) this.store.setKv(key, null); }
   private progress() {
     if (Date.now() - this.shown < 500) return;
     const mine = this.store.folders(this.id);
-    if (mine.every(f => f.complete || !f.remoteId)) return;
+    if (mine.every(f => f.complete || !f.remoteId || this.rests(f))) return;
     this.shown = Date.now();
     const done = mine.reduce((n, f) => n + (f.remoteId ? f.total : 0), 0);
     this.ctx.status({ state: 'syncing', message: 'Downloading your mail…', progress: { done: Math.min(done, this.expected), total: Math.max(this.expected, 1) } });
@@ -135,12 +181,13 @@ export class GraphProvider implements Provider {
     if (Date.now() - this.checkedInbox < POLL) return;
     const inbox = this.find('inbox');
     if (!inbox) return;
-    try { if (inbox.complete) { while (!await this.page(this.store.folder(inbox.id))) await this.ctx.breathe(); } else await this.newest(inbox); }
-    catch (e) { if (e instanceof GraphError && e.kind === 'rejected') this.trouble = e; else throw e; }
+    if (inbox.complete) await this.turn(inbox, Infinity); else await this.newest(inbox);
   }
   private async newest(f: FolderRec) {
     this.checkedInbox = Date.now();
-    const r = await this.http.get(`/me/mailFolders/${enc(f.remoteId!)}/messages?$top=50&$orderby=receivedDateTime%20desc&${this.wanted()}`);
+    let r: any;
+    try { r = await this.http.get(`/me/mailFolders/${enc(f.remoteId!)}/messages?$top=50&$orderby=receivedDateTime%20desc&${this.wanted()}`); }
+    catch (e) { if (!(e instanceof GraphError) || e.kind !== 'rejected') throw e; this.trouble = e; return; }
     const [fresh, older] = [true, false].map(x => r.value.filter((m: any) => (Date.parse(m.receivedDateTime) > this.started) === x));
     this.take(f, fresh, false); this.take(f, older, !f.complete);
   }
@@ -159,7 +206,10 @@ export class GraphProvider implements Provider {
     let r: any;
     try { r = await this.http.get(at?.link ?? `/me/mailFolders/${enc(f.remoteId!)}/messages/delta?${this.wanted()}&$orderby=receivedDateTime%20desc`, { prefer: `odata.maxpagesize=${PAGE}` }); }
     catch (e) {
-      if (at && lostPlace(e)) { this.seen.delete(f.id); this.store.setFolderState(f.id, { cursor: null, modseq: null }); return false; }
+      if (lostPlace(e)) {
+        this.seen.delete(f.id); this.store.setFolderState(f.id, { cursor: null, modseq: null });
+        if (at && !this.again.has(f.id)) { this.again.add(f.id); return false; } // once. A server that keeps forgetting is given time
+      }
       if (!at && !this.plain && e instanceof GraphError && e.status === 400) { this.plain = true; return false; }
       throw e;
     }
@@ -168,7 +218,8 @@ export class GraphProvider implements Provider {
     if (next) { this.store.setFolderState(f.id, { cursor: `${seen ? 'check' : 'next'} ${next}` }); return false; }
     if (!delta) throw new GraphError('retry', 'Microsoft 365 is busy. Trying again shortly.', { code: 'noDeltaLink' });
     if (seen) await this.prune(f, seen);
-    this.seen.delete(f.id);
+    this.seen.delete(f.id); this.again.delete(f.id);
+    this.rested(f);
     this.store.setFolderState(f.id, { cursor: `delta ${delta}`, complete: true, syncedAt: Date.now() });
     return true;
   }
@@ -184,14 +235,14 @@ export class GraphProvider implements Provider {
     for (const m of items) { const had = last.get(m.id); last.delete(m.id); last.set(m.id, had && !had['@removed'] && !m['@removed'] ? { ...had, ...m } : m); }
     if (!last.size) return;
     const ids = [...last.keys()], held = this.held(), marks = ids.map(() => '?').join(',');
-    const have = new Map(this.store.db.all<Row>(`SELECT remote_id r, size FROM messages WHERE account_id=? AND remote_id IN (${marks})`, this.id, ...ids).map(r => [r.r as string, r.size as number]));
+    const have = new Map(this.store.db.all<Row>(`SELECT remote_id r, size, folder_id f FROM messages WHERE account_id=? AND remote_id IN (${marks})`, this.id, ...ids).map(r => [r.r as string, r]));
     const moved = new Set(this.store.db.all<Row>(`SELECT remote_id r FROM departed WHERE account_id=? AND remote_id IN (${marks})`, this.id, ...ids).map(r => r.r));
     const full: RemoteMessage[] = [], states: RemoteState[] = [], gone: string[] = [], look: string[] = [];
     for (const m of last.values()) {
       if (held.has(m.id)) look.push(m.id);
       if (m['@removed']) { seen?.delete(m.id); gone.push(m.id); continue; }
       seen?.add(m.id);
-      if ('receivedDateTime' in m && 'subject' in m) full.push(this.message(m, have.get(m.id)));
+      if ('receivedDateTime' in m && 'subject' in m) full.push(this.message(m, have.get(m.id)?.size));
       // Only what changed is mentioned. Anything more than a mark on a message we have is worth reading in full.
       else if (have.has(m.id) && Object.keys(m).every(k => k.startsWith('@') || MESSAGE_KEYS.has(k))) states.push({ remoteId: m.id, isRead: m.isRead, flag: 'flag' in m ? flagOf(m.flag) : undefined, importance: 'importance' in m ? importanceOf(m.importance) : undefined, categories: m.categories, ...answered(m) });
       else look.push(m.id);
@@ -200,7 +251,7 @@ export class GraphProvider implements Provider {
     if (look.length) this.lookAgain(look);
     const added = full.length ? this.store.upsert(f.id, full) : [];
     if (states.length) this.store.updateStates(this.id, states);
-    if (gone.length) { this.left += gone.length; this.store.removeRemote(f.id, gone); }
+    if (gone.length) { this.left += gone.filter(i => have.get(i)?.f === f.id).length; this.store.removeRemote(f.id, gone); }
     if (added.length && f.role === 'sent') this.sentDue = 0;
     const fresh = moved.size ? this.store.messages(added).filter(m => !moved.has(m.remoteId)).map(m => m.id) : added;
     if (fresh.length) this.ctx.arrived(fresh, f, first);
@@ -225,7 +276,9 @@ export class GraphProvider implements Provider {
     }
     if (missing.length && missing.length <= 1000) {
       const r = await this.http.batch(missing.map(m => ({ method: 'GET', url: `/me/messages/${enc(m)}?$select=parentFolderId` })));
-      missing = missing.filter((_, i) => r[i]!.status === 404 || (r[i]!.status === 200 && r[i]!.body?.parentFolderId !== f.remoteId));
+      const moved = missing.filter((_, i) => r[i]!.status === 200 && r[i]!.body?.parentFolderId !== f.remoteId);
+      if (moved.length) this.lookAgain(moved); // the folder it is in may have mentioned it long ago
+      missing = missing.filter((m, i) => r[i]!.status === 404 || moved.includes(m));
     }
     if (missing.length) this.store.removeRemote(f.id, missing);
   }

@@ -205,6 +205,9 @@ export class MailStore {
     for (const [k, col] of [['remoteId', 'remote_id'], ['uidvalidity', 'uidvalidity'], ['modseq', 'modseq'], ['cursor', 'cursor'], ['complete', 'complete'], ['syncedAt', 'synced_at']] as const)
       if (s[k] !== undefined) this.db.run(`UPDATE folders SET ${col}=? WHERE id=?`, typeof s[k] === 'boolean' ? Number(s[k]) : s[k] as Param, id);
   }
+  /** Folders somebody looked at, the latest first. That one may well still be on screen. */
+  viewed: { id: number; at: number }[] = [];
+  view(id: number) { this.viewed = [{ id, at: Date.now() }, ...this.viewed.filter(v => v.id !== id)].slice(0, 20); }
   /** Make local folders match the server's list. Built-in folders created offline are matched up by role. */
   syncFolders(accountId: string, remote: RemoteFolder[]) {
     let changed = false;

@@ -180,6 +180,13 @@ export function createEngine(o: EngineOptions) {
     if (!r) throw new Error('This message is still downloading. Try again in a moment.');
     return (r as { v: T }).v;
   };
+  /** What is opened is brought up to date at once, and then kept so. */
+  const look = (q: MessageQuery) => {
+    if (typeof q.folder !== 'number' || store.viewed[0]?.id === q.folder) return;
+    const f = store.db.get<Row>('SELECT account_id a, synced_at at FROM folders WHERE id=?', q.folder);
+    if (f) store.view(q.folder);
+    if (f && Date.now() - (f.at ?? 0) > 20_000 && store.account(f.a).kind === 'graph') manager.wake('quick', f.a);
+  };
   const searching = <T>(q: MessageQuery, fn: () => T): T => q.search?.trim() ? store.search.guard(fn) : fn();
 
   let browser = new AbortController();
@@ -229,7 +236,7 @@ export function createEngine(o: EngineOptions) {
     'folders.create': (a, p, n) => store.createFolder(a, p, n), 'folders.rename': (id, n) => store.renameFolder(id, n), 'folders.delete': id => store.deleteFolder(id),
     'folders.favorite': (id, on) => store.setFavorite(id, on), 'folders.markAllRead': id => store.markAllRead(id), 'folders.empty': id => store.emptyFolder(id),
 
-    'messages.layout': q => searching(q, () => store.layout(q)),
+    'messages.layout': q => { look(q); return searching(q, () => store.layout(q)); },
     'messages.page': (q, off, n) => searching(q, () => store.page(q, off, n)),
     'messages.locate': (q, id) => searching(q, () => store.locate(q, id)),
     'messages.ids': (q, off, n) => searching(q, () => store.ids(q, off, n)),

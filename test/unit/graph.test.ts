@@ -38,12 +38,12 @@ test('looking again fetches nothing twice and leaves quiet folders alone', async
   server.add('inbox');
   await c.sync();
   const before = c.store.stats();
-  for (let i = 0; i < 3; i++) { server.requests = []; c.arrived = []; await c.sync(); assert.equal(server.seen(DELTA).length, 1); assert.deepEqual(c.arrived, []); }
+  for (let i = 0; i < 3; i++) { server.requests = []; c.arrived = []; await c.sync(); assert.equal(server.seen(DELTA).length, 2, 'the Inbox and Drafts'); assert.deepEqual(c.arrived, []); }
   assert.deepEqual(c.store.stats(), before);
-  server.requests = []; await c.sync(true); assert.equal(server.requests.length, 1);
+  server.requests = []; await c.sync(true); assert.equal(server.requests.length, 2);
   const k = server.add('F7'), n = server.add('inbox');
   server.requests = []; await c.sync();
-  assert.equal(server.seen(DELTA).length, 2);
+  assert.equal(server.seen(DELTA).length, 3);
   assert.deepEqual(c.arrived.map(a => [a.folder, a.first, a.ids]), [['Inbox', false, [c.msg(n)!.id]], ['F7', false, [c.msg(k)!.id]]]);
 });
 
@@ -247,7 +247,61 @@ test('background downloads leave part of Microsoft\'s allowance for the person',
 test('a folder that cannot be read does not hold up the others', async t => {
   const c = await connect(t), { server } = c, bad = server.addFolder('Bad'); server.add('Bad'); server.addFolder('Fine'); const k = server.add('Fine');
   server.fail(new RegExp(`mailFolders/${bad.id}/messages/delta`), { status: 403, body: { error: { code: 'ErrorAccessDenied' } } }, Infinity);
-  await assert.rejects(c.sync(), kind('rejected')); assert.ok(c.msg(k));
+  const about = () => c.store.vault.events.filter(e => /“Bad”/.test(e.text)).length;
+  await c.sync(); assert.ok(c.msg(k)); assert.equal(about(), 1, 'and the person hears of it');
+  for (let i = 0; i < 3; i++) { server.requests = []; server.add('Bad'); await c.sync(); assert.equal(server.seen(new RegExp(`${bad.id}/messages`)).length, 0, 'it is left be for a while'); }
+  c.reopen(); await c.sync(); assert.equal(about(), 1, 'once');
+  server.faults = []; c.reopen(); await c.sync(); assert.equal(c.in('Bad').length, 4);
+  // The Inbox is another matter.
+  server.fail(/mailFolders\/[^/]+\/messages/, { status: 403, body: { error: { code: 'ErrorAccessDenied' } } }, Infinity);
+  await assert.rejects(c.sync(true), kind('rejected'));
+});
+
+test('a server that keeps losing our place is asked again only after a pause, and new mail still comes in', async t => {
+  const expired = { status: 410, body: { error: { code: 'SyncStateNotFound', message: 'The sync state generation is not found.' } } };
+  for (const match of [/messages\/delta/, /messages\/delta.*(skiptoken|deltatoken)/i]) {
+    const c = await connect(t), { server } = c; for (let i = 0; i < 300; i++) server.add('inbox', { receivedDateTime: ago(i) }); server.addFolder('Work');
+    await c.sync(); await c.sync();
+    server.fail(match, expired, Infinity); server.requests = [];
+    const k = server.add('inbox'), w = server.add('Work');
+    await assert.rejects(c.sync(true), kind('retry')); assert.ok(server.requests.length < 15, `${server.requests.length}`);
+    assert.ok(c.msg(k), 'new mail is there all the same');
+    for (let i = 0; i < 5; i++) await assert.rejects(c.sync(), kind('retry'));
+    assert.ok(server.requests.length < 60, `${server.requests.length}`);
+    server.faults = []; (c.provider as any).resting.clear();
+    await c.sync(); await c.sync(true); assert.ok(c.msg(w)); assert.equal(c.in('inbox').length, 301);
+  }
+});
+
+test('changes that leave the counts as they were show up too', async t => {
+  const c = await connect(t), { server, store } = c; for (const f of ['Work', 'Old', 'Open']) server.addFolder(f);
+  const [a, b, x, o] = [server.add('Work'), server.add('Old'), server.add('Old'), server.add('Open')], d = server.add('drafts', { isDraft: true, subject: 'v0' }); await c.sync();
+  // At once: drafts, and the folder on screen.
+  store.view(c.folder('Open').id);
+  server.change(o, { flag: { flagStatus: 'flagged' } }); server.write(d, 'v1', 'more'); await c.sync(true); await c.sync(true);
+  assert.deepEqual([c.msg(o)!.flag, c.msg(d)!.subject], [1, 'v1']);
+  // The others in turn, at the next full pass that finds them a minute old.
+  server.move(a, 'Old'); server.move(b, 'Work'); server.change(x, { flag: { flagStatus: 'flagged' } });
+  store.db.run('UPDATE folders SET synced_at=synced_at-120000'); await c.sync();
+  assert.deepEqual([c.in('Work').map(m => m.id), c.in('Old').map(m => m.id).sort(), c.msg(x)!.flag], [[c.msg(b)!.id], [c.msg(a)!.id, c.msg(x)!.id].sort(), 1]);
+});
+
+test('hundreds of folders: asked about in turn, within what Microsoft allows', async t => {
+  const c = await connect(t), { server, store } = c; for (let i = 0; i < 450; i++) server.add(server.addFolder(`F${i}`).id);
+  await c.sync(); for (let i = 0; i < 12; i++) store.view(c.folder(`F${i}`).id);
+  // Half an hour: a round every 20 seconds, a full pass every five minutes.
+  server.requests = []; const keys = server.in('F300').concat(server.in('F400')).map(m => m.key); for (const k of keys) server.change(k, { flag: { flagStatus: 'flagged' } });
+  let most = 0;
+  for (let pass = 0; pass < 6; pass++) {
+    const before = server.requests.length;
+    store.db.run('UPDATE folders SET synced_at=synced_at-300000'); await c.sync();
+    for (let i = 0; i < 3; i++) await c.sync(true);
+    most = Math.max(most, server.requests.length - before);
+  }
+  assert.ok(most < 300, `${most} requests in one full pass and three rounds`);
+  assert.deepEqual(keys.map(k => c.msg(k)!.flag), [1, 1]);
+  assert.ok(store.folders(c.account).every(f => !f.remoteId || Date.now() - f.syncedAt! < 20 * 60_000), 'none has been left out');
+  assert.ok(server.peak <= 4);
 });
 
 test('folders renamed, moved and deleted elsewhere', async t => {
