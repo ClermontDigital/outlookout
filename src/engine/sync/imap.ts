@@ -77,7 +77,7 @@ export class ImapProvider implements Provider {
     const line = { config: config.imap, login: () => this.login(), tlsOptions: options.tlsOptions, idleMs: options.idleMs ?? 9 * 60_000, quietMs: 2 * 60_000 };
     this.main = new Line({ ...line, onChange: (path, what) => this.noticed(path, what) });
     this.content = new Line(line);
-    this.changes = new Changes({ store: ctx.store, accountId: ctx.accountId, line: this.main, gmail: () => this.gmail, ready: () => this.ready(), outdated: id => { this.outdated.add(id); } });
+    this.changes = new Changes({ store: ctx.store, accountId: ctx.accountId, line: this.main, gmail: () => this.gmail, ready: () => this.ready(), relist: () => this.list(), outdated: id => { this.outdated.add(id); } });
     ctx.signal.addEventListener('abort', () => { this.main.drop(); this.content.drop(); }, { once: true });
   }
   private async login(): Promise<Login> {

@@ -880,15 +880,23 @@ export class MailStore {
   /** counts: false when it only had to wait for its turn, which says nothing about whether it will work. */
   opRetry(id: number, error: string, inMs: number, counts = true) { this.db.run('UPDATE ops SET attempts=attempts+?, error=?, next_at=? WHERE id=?', Number(counts), error, Date.now() + Math.min(inMs, LONGEST), id); }
 
-  /** The server refused a move, so put the message back where it still is. Returns false if more changes depend on it. */
-  undoMove(op: Op): boolean {
-    const m = op.messageId === null ? null : this.message(op.messageId);
-    if (!m || m.folderId !== op.payload.to || this.db.get('SELECT 1 FROM ops WHERE message_id=? AND id>?', m.id, op.id) || !this.db.get('SELECT 1 FROM folders WHERE id=?', op.payload.from)) return false;
-    // If a sync already re-listed the original, this copy is the spare.
-    if (op.remoteKey && this.db.get('SELECT 1 FROM messages WHERE account_id=? AND remote_id=? AND id<>?', m.accountId, op.remoteKey, m.id)) this.db.run('DELETE FROM messages WHERE id=?', m.id);
-    else this.db.run('UPDATE messages SET folder_id=?, remote_id=?, uid=? WHERE id=?', op.payload.from, op.remoteKey, op.payload.uid ?? null, m.id);
-    this.changed([m], [op.payload.from]);
-    return true;
+  /** The server refused a move, so the message goes back to where it still is, and whatever was done to it since carries on from there. */
+  undoMove(op: Op): void {
+    const { from, fromRemote, uid } = op.payload, m = op.messageId === null ? null : this.message(op.messageId);
+    const next = this.db.get<Row>("SELECT id, kind, payload FROM ops WHERE account_id=? AND message_id=? AND id>? AND kind IN ('move','delete','draft') ORDER BY id LIMIT 1", op.accountId, op.messageId, op.id);
+    if (next?.kind === 'move' && JSON.parse(next.payload).to === from) { this.opDone(next.id); return this.undoMove({ ...op, id: next.id }); } // it was on its way back already
+    if (next) { this.db.run("UPDATE ops SET remote_key=?, payload=json_set(payload,'$.from',?,'$.fromRemote',?,'$.uid',?) WHERE id=?", op.remoteKey, from, fromRemote ?? null, uid ?? null, next.id); return; }
+    if (!m || m.accountId !== op.accountId || this.db.get('SELECT 1 FROM outbox WHERE message_id=?', m.id)) return;
+    // If that folder has been deleted here, the server puts what was still in it in Deleted Items, and there the two are matched up again.
+    const there = !!this.db.get('SELECT 1 FROM folders WHERE id=?', from), home = there ? from : this.role(m.accountId, 'trash').id, key = there || typeof uid !== 'number' ? op.remoteKey : null;
+    this.db.tx(() => {
+      // A sync may have listed the original again meanwhile. This is the same message, and the one with the later changes.
+      const twin = key && this.db.get<{ id: number; open: number }>('SELECT id, EXISTS(SELECT 1 FROM drafts WHERE message_id=messages.id) open FROM messages WHERE account_id=? AND remote_id=? AND id<>?', m.accountId, key, m.id), [keep, spare] = twin && twin.open ? [twin.id, m.id] : [m.id, twin ? twin.id : null];
+      if (spare !== null) { this.db.run('UPDATE ops SET message_id=? WHERE message_id=?', keep, spare); this.db.run('DELETE FROM messages WHERE id=?', spare); }
+      this.db.run('UPDATE messages SET folder_id=?, remote_id=?, uid=?, was_there=? WHERE id=?', home, key, key ? uid ?? null : null, Number(!key), keep);
+    });
+    this.relabel([m.id]);
+    this.changed([m], [home]);
   }
 
   // ---- people recently written to ----------------------------------------------------------------

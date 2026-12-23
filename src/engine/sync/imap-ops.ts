@@ -11,6 +11,8 @@ export interface Host {
   store: MailStore; accountId: string; line: Line; gmail(): boolean;
   /** Reads the server's folder list if that hasn't happened yet. */
   ready(): Promise<void>;
+  /** Reads it again. */
+  relist(): Promise<unknown>;
   /** The server renumbered a folder that sync hasn't read since. Changes in it wait until it has. */
   outdated(folderId: number): void;
 }
@@ -33,9 +35,19 @@ export class Changes {
   private moved = new Map<number, { folderId: number; path: string; uid: number }>();
   /** Messages that turned out to be gone from the server while more changes to them were waiting. */
   private vanished = new Set<number>();
+  /** Folders that were renamed or deleted in another program while changes to their mail were waiting: where that mail turned up, and how often it didn't. */
+  private renamed = new Map<string, { at?: { path: string; folderId: number }; misses: number }>();
   constructor(h: Host) { this.h = h; }
 
   async run(op: Op): Promise<void> {
+    try { return await this.apply(op); } catch (e) {
+      // Another program may have renamed or deleted the folder while it was open here. Opening it again tells.
+      const box = this.h.line.live?.mailbox;
+      if (!['gone', 'rejected'].includes((e as MailError).kind) || !box || await this.still(box.path, true)) throw e;
+    }
+    return this.apply(op);
+  }
+  private async apply(op: Op): Promise<void> {
     switch (op.kind) {
       case 'read': case 'flag': case 'answered': return this.mark(op);
       case 'categories': return this.categorize(op);
@@ -110,7 +122,9 @@ export class Changes {
   // ---- flags -----------------------------------------------------------------------------------------
   private async located(op: Op): Promise<{ at: Place; uid: number }> {
     await this.h.ready();
-    const at = this.place(op), uid = at && (at.uid ?? await this.one(at.path, at.look, this.rule(at.folderId)));
+    let at = this.place(op);
+    if (at && !await this.still(at.path)) { const now = await this.followed(at.path, at.look); at = now && { ...now, look: at.look }; }
+    const uid = at && (at.uid ?? await this.one(at.path, at.look, this.rule(at.folderId)));
     if (!at || !uid) throw this.lost(op);
     return { at, uid };
   }
@@ -176,17 +190,47 @@ export class Changes {
     }
     return all.length === 1 ? all[0]! : null;
   }
+  private async still(path: string, again = false): Promise<boolean> {
+    try { await this.h.line.open(path, { again }); this.renamed.delete(path); return true; } catch (e) {
+      const { kind } = e as MailError;
+      if (kind !== 'gone' && kind !== 'rejected') throw e;
+      if (!this.renamed.has(path)) { await this.h.relist(); this.renamed.set(path, { misses: 0 }); }
+      // Some servers only say no, which can also mean that nobody may look inside.
+      if (kind === 'rejected' && this.h.store.folders(this.h.accountId).some(f => f.remoteId === path)) { this.renamed.delete(path); throw e; }
+      return false;
+    }
+  }
+  /** Finds a message whose folder isn't there any more. */
+  private async followed(path: string, look: Traits): Promise<{ path: string; folderId: number; uid: number } | null> {
+    const r = this.renamed.get(path)!;
+    if (r.misses >= 20) return null; // it was deleted, with everything in it
+    const uid = r.at && await this.one(r.at.path, look, this.rule(r.at.folderId)).catch(e => { if ((e as MailError).kind !== 'gone') throw e; return null; });
+    const at = r.at && uid ? { ...r.at, uid } : await this.anywhere(look);
+    if (at) { r.at = { path: at.path, folderId: at.folderId }; r.misses = 0; } else r.misses++;
+    return at;
+  }
   private async move(op: Op) {
     const { store, line } = this.h, p = op.payload;
     await this.h.ready();
-    const target = this.folder(p.to);
-    if (!target) return; // that folder is gone as well, and what was in it has been moved on again
-    const m = op.messageId === null ? null : store.message(op.messageId), look = this.look(m, p), to = await this.path(target);
+    let target = this.folder(p.to);
+    if (!target) {
+      if (op.messageId === null || !store.message(op.messageId) || store.db.get("SELECT 1 FROM ops WHERE message_id=? AND id>? AND kind IN ('move','delete')", op.messageId, op.id)) return; // deleted here, after moving on what was in it
+      throw new MailError('rejected', 'The folder it was moved to has been deleted.');
+    }
+    const m = op.messageId === null ? null : store.message(op.messageId), look = this.look(m, p);
+    let to = await this.path(target);
     let path: string | null = p.fromRemote ?? this.folder(p.from)?.remoteId ?? null, folderId = p.from as number;
     const before = this.moved.get(op.messageId ?? -1);
     let uid: number | null = p.uid ?? (before?.folderId === p.from ? before!.uid : numberIn(m, p.from));
     if (!path) { const at = await this.anywhere(look); if (at) ({ path, folderId, uid } = at); } // it never reached a folder that only existed here for a while
     if (!path) throw this.lost(op);
+    const here = path === to || await this.still(path);
+    if (!here) {
+      const at = await this.followed(path, look);
+      target = this.folder(p.to); // reading the folders again may have shown that this one is gone too
+      if (!at || !target) throw this.lost(op);
+      ({ path, folderId, uid } = at); to = await this.path(target);
+    }
     if (path === to) { const there = m && !numberIn(m, p.to) ? await this.one(to, look, this.rule(p.to)) : null; if (there) this.settle(op.messageId, p.to, to, there); return; }
     const from = { path, folderId };
     uid ??= await this.one(path, look, this.rule(folderId));
@@ -199,7 +243,7 @@ export class Changes {
       if (!there) throw this.lost(op);
       return this.settle(op.messageId, p.to, to, there);
     }
-    const more = !mapped ? [] : this.following(op, o => o.kind === 'move' && o.payload.from === p.from && o.payload.to === p.to && typeof o.payload.uid === 'number');
+    const more = !mapped || !here ? [] : this.following(op, o => o.kind === 'move' && o.payload.from === p.from && o.payload.to === p.to && typeof o.payload.uid === 'number');
     if (more.length) {
       const r = await line.must(c, () => c.messageMove(ranges([uid, ...more.map(o => o.payload.uid as number)]), to, { uid: true })).catch(e => { if ((e as MailError).kind !== 'rejected') throw e; return null; });
       store.db.tx(() => {
