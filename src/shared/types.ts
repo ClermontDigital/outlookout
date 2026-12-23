@@ -29,6 +29,8 @@ export type Permission = 'replies' | 'directory' | 'shared';
 export interface Account {
   id: string; kind: AccountKind; email: string; name: string;
   config: AccountConfig; status: AccountStatus; position: number;
+  /** Of a shared mailbox whose calendar can't be opened (none) or only be looked at (read). */
+  calendar?: 'none' | 'read';
 }
 
 export interface Folder {

@@ -1,4 +1,5 @@
 import { statfs } from 'node:fs/promises';
+import { isShared } from '../shared/accounts.ts';
 import type { AccountStatus, OutlookoutEvent } from '../shared/types.ts';
 import { ago, LONGEST } from './clock.ts';
 import { MailError, type Context, type Envelope, type Provider } from './provider.ts';
@@ -16,7 +17,7 @@ export interface ManagerOptions {
   onFatal: (e: unknown) => void;
 }
 interface RunnerOptions extends ManagerOptions { secrets: (accountId: string) => SecretHolder }
-const FULL_EVERY = 5 * 60_000;
+const FULL_EVERY = 5 * 60_000, LOCKED_OUT = 10 * 60_000;
 const WHAT: Record<string, string> = { read: 'Marking a message as read or unread', flag: 'A flag', categories: 'A category', answered: 'A reply mark', move: 'Moving a message', delete: 'Deleting a message', append: 'A copy of a message', draft: 'A draft', folder: 'A change to a folder', event: 'A change to the calendar', contact: 'A change to a contact', task: 'A change to a task' };
 const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>(r => { if (signal?.aborted) return r(); const t = setTimeout(done, ms); function done() { clearTimeout(t); signal?.removeEventListener('abort', done); r(); } signal?.addEventListener('abort', done); });
 
@@ -44,6 +45,8 @@ class Runner {
   /** Taken by the server but not filed here yet, and whether the server files its own copy. These must never be sent again. */
   private accepted = new Map<number, boolean>();
   private swept = false;
+  /** A shared mailbox that can't be opened any more. */
+  private closed = false;
 
   constructor(id: string, o: RunnerOptions, rules: Rules) { this.id = id; this.o = o; this.rules = rules; }
 
@@ -127,7 +130,7 @@ class Runner {
           await p.sync(!full);
           if (full) this.lastFull = Date.now();
         }
-        failures = 0;
+        failures = 0; this.closed = false;
         this.setStatus({ state: 'idle', lastSync: Date.now() });
         this.bodyNudge.abort();
         this.nudgedForOpsOnly = false;
@@ -140,8 +143,9 @@ class Runner {
         const err = e instanceof MailError ? e : isStorage(e) ? new MailError('retry', trouble(e)) : null;
         if (!err) console.error('sync problem', (e as Error).stack);
         if (err?.kind === 'auth') { this.setStatus({ state: 'auth', message: err.message }); await sleep(30 * 60_000, AbortSignal.any([signal, this.nudge.signal])); continue; }
+        this.closed = err?.kind === 'closed';
         this.setStatus(err?.kind === 'offline' ? { state: 'offline', message: err.message } : { state: 'error', message: err?.message ?? 'Something went wrong while checking for mail. Trying again shortly.' });
-        await sleep(err?.retryAfter ?? Math.min(3000 * 2 ** Math.min(failures, 7), 5 * 60_000), AbortSignal.any([signal, this.nudge.signal]));
+        await sleep(err?.retryAfter ?? (this.closed ? LOCKED_OUT : Math.min(3000 * 2 ** Math.min(failures, 7), 5 * 60_000)), AbortSignal.any([signal, this.nudge.signal]));
       }
     }
   }
@@ -157,7 +161,7 @@ class Runner {
         if (isStorage(e)) throw e; // nothing to do with the change
         const kind = e instanceof MailError ? e.kind : 'retry';
         if (kind === 'gone') { store.opDone(op.id); continue; }
-        if (kind === 'offline' || kind === 'auth') throw e;
+        if (kind === 'offline' || kind === 'auth' || kind === 'closed') throw e;
         // A busy server is asked again for days. Anything nobody foresaw gets a good few hours.
         if ((e as MailError).queued) { store.opRetry(op.id, (e as Error).message, (e as MailError).retryAfter ?? 1000, false); return; }
         if (kind === 'retry' && op.attempts < (e instanceof MailError ? 300 : 40)) { store.opRetry(op.id, (e as Error).message, (e as MailError).retryAfter ?? Math.min(2000 * 2 ** Math.min(op.attempts, 12), 600_000)); return; }
@@ -174,7 +178,7 @@ class Runner {
 
   private arrived(ids: number[], folder: FolderRec, first: boolean) {
     this.bodyNudge.abort();
-    if (first || folder.role !== 'inbox' || !ids.length) return;
+    if (first || folder.role !== 'inbox' || !ids.length || isShared(this.o.store.account(this.id))) return;
     if (this.rules.needBody) { for (const id of ids) { this.awaitingRules.add(id); this.fetchSoon(id); } return; }
     this.announce(this.rules.apply(ids));
   }
@@ -195,7 +199,7 @@ class Runner {
       this.bodyNudge = new AbortController();
       const urgent = store.messages(this.urgent.splice(0)).filter(m => m.bodyState !== 1 && m.remoteId);
       if (count++ % 20 === 0) { const d = await statfs(store.dir); low = d.bavail * d.bsize < 1.5 * 2 ** 30; if (low) this.setStatus({ message: 'This computer is almost out of disk space, so older messages are not being downloaded.' }); }
-      const batch = urgent.length ? urgent : low || this.status.state === 'auth' || this.refusals.paused ? [] : this.next(lanes * 8);
+      const batch = urgent.length ? urgent : low || this.closed || this.status.state === 'auth' || this.refusals.paused ? [] : this.next(lanes * 8);
       if (!batch.length) { await sleep(30_000, AbortSignal.any([signal, this.bodyNudge.signal])); continue; }
       const queue = [...batch], done: { id: number; raw: Buffer }[] = [];
       let pause = 0;
@@ -242,7 +246,7 @@ class Runner {
       } catch (e) {
         const err = e as MailError & { uncertain?: boolean };
         if (err.uncertain) again(id, 'uncertain', 'The connection dropped just as this was being sent, so it may or may not have gone. Check Sent Items before sending it again.');
-        else if (err.kind === 'rejected' || err.kind === 'gone') again(id, 'failed', err.message);
+        else if (err.kind === 'rejected' || err.kind === 'gone' || err.kind === 'closed') again(id, 'failed', err.message);
         else again(id, 'queued', err.kind ? err.message : 'This could not be sent yet. Trying again shortly.', Math.min(err.retryAfter ?? 5000 * 2 ** Math.min(o.attempts, 6), err.retryAfter ? LONGEST : 5 * 60_000));
         if (err.kind === 'auth') this.setStatus({ state: 'auth', message: err.message });
       } finally { this.sending = null; }

@@ -14,6 +14,8 @@ const UTC = 'outlook.timezone="UTC"', TEXT = 'outlook.body-content-type="text"',
 const CONTACT_FIELDS = '$select=displayName,companyName,jobTitle,emailAddresses,businessPhones,homePhones,mobilePhone,businessAddress,homeAddress,otherAddress,personalNotes';
 /** Marks what we create, so an interrupted try can be found again. */
 const TAG = 'String {5d2c6d0e-0c0b-4f55-9d0c-6c1f0b8f4a11} Name OutlookoutId';
+/** What we may do with the calendar of a shared mailbox. */
+export const CAN = 'calendar-can';
 const enc = encodeURIComponent;
 const missing = (e: unknown) => e instanceof MailError && e.kind === 'gone';
 const lostPlace = (e: unknown) => e instanceof GraphError && (e.status === 410 || /syncState|resync/i.test(e.code));
@@ -72,10 +74,19 @@ export class GraphPim {
 
   /** Each part stands alone: an account without To Do, say, still has a calendar. */
   async sync() {
+    if (this.http.mailbox) return this.shared();
     for (const part of [() => this.calendar(), () => this.contacts(), () => this.tasks()]) {
       try { await part(); }
       catch (e) { if (!(e instanceof MailError) || !['rejected', 'gone'].includes(e.kind)) throw e; console.error('calendar, contacts or tasks not available', e.message, e.cause ?? ''); }
     }
+  }
+  /** Of a shared mailbox there is at most a calendar. Not everybody may see it, or write in it, and that is nothing to worry anyone about. */
+  private async shared() {
+    let can: 'write' | 'read' | null = null;
+    try { can = (await this.http.get('/me/calendar?$select=canEdit')).canEdit === false ? 'read' : 'write'; await this.calendar(); }
+    catch (e) { if (!(e instanceof MailError) || !['rejected', 'gone'].includes(e.kind)) throw e; can = null; this.write('calendar', null); this.pim.keepOnly('event', this.id, new Set()); }
+    if (can === this.read(CAN, null)) return;
+    this.write(CAN, can); this.ctx.store.onChange({ accounts: true, calendar: true });
   }
   /** One round of changes. Returns where to start next time. seen: this is a full read, so collect every id. */
   private async round(url: string, prefer: string, page: (items: any[], gone: string[]) => unknown, seen?: Set<string>): Promise<string> {
@@ -93,7 +104,10 @@ export class GraphPim {
 
   // ---- calendar -------------------------------------------------------------------------------------
   private async calendar() {
-    let at = this.read<{ link: string; made: number } | null>('calendar', null);
+    let at = this.read<{ link: string; made: number; since?: number } | null>('calendar', null);
+    // Microsoft doesn't say whether changes in somebody else's calendar can be asked for, and some have been turned away at the second time of asking. Then all of it is read each time.
+    const refused = (e: unknown) => this.http.mailbox !== null && e instanceof GraphError && e.status === 403;
+    let since = at?.link === '' && Date.now() - (at.since ?? 0) < 30 * DAY ? at.since! : 0;
     // The window is fixed when we first ask, so move it along every month.
     if (at && Date.now() - at.made > 30 * DAY) at = null;
     const page = async (items: any[], gone: string[]) => {
@@ -102,15 +116,24 @@ export class GraphPim {
       if (events.length) this.pim.putEvents(this.id, events);
       if (gone.length) await this.lost(gone);
     };
-    if (at) {
+    if (at?.link) {
       try { this.write('calendar', { ...at, link: await this.round(at.link, `${EVENT}, ${PAGE}`, page) }); return; }
-      catch (e) { if (!lostPlace(e)) throw e; }
+      catch (e) { if (refused(e)) since = Date.now(); else if (!lostPlace(e)) throw e; }
     }
     const now = Date.now(), seen = new Set<string>(), [from, to] = this.window(now).map(t => enc(new Date(t).toISOString()));
-    const link = await this.round(`/me/calendarView/delta?startDateTime=${from}&endDateTime=${to}`, `${EVENT}, ${PAGE}`, page, seen);
+    const span = `startDateTime=${from}&endDateTime=${to}`;
+    let link = ''; this.series.clear();
+    if (!since) try { link = await this.round(`/me/calendarView/delta?${span}`, `${EVENT}, ${PAGE}`, page, seen); } catch (e) { if (!refused(e)) throw e; since = now; }
+    if (since) { const all = await this.whole(span); await page(all, []); for (const e of all) seen.add(e.id); }
     for (const canonical of this.series.values()) seen.add(canonical);
     this.pim.keepOnly('event', this.id, seen);
-    this.write('calendar', { link, made: now });
+    this.write('calendar', { link, made: now, ...(since ? { since } : {}) });
+  }
+  /** Everything between two moments, told as the list of changes tells it: a series first, and of its ordinary dates only when they are. */
+  private async whole(span: string): Promise<any[]> {
+    const all = await this.http.all(`/me/calendarView?${span}&$top=100`, EVENT), ids = [...new Set(all.map(e => e.seriesMasterId as string | null).filter(i => i !== null && i !== undefined))];
+    const series = (await this.http.batch(ids.map(i => ({ method: 'GET', url: `/me/events/${enc(i)}`, prefer: EVENT })))).flatMap(r => { if (r.status === 200) return [r.body]; if (r.status === 404) return []; throw toError(r); });
+    return [...series, ...all.map(e => { if (e.type !== 'occurrence') return e; const { subject: _, ...bare } = e; return bare; })];
   }
   /** Bare occurrences need their series, which the calendar view may not include, or may know by another id. */
   private async knowSeries(events: RemoteEvent[]) {
@@ -153,7 +176,7 @@ export class GraphPim {
     done(seen); this.write(key, fresh);
   }
   /** Each of these as it is now. null: it isn't there any more. undefined: it can't be had. */
-  private async whole(urls: string[]): Promise<any[]> {
+  private async each(urls: string[]): Promise<any[]> {
     return (await this.http.batch(urls.map(url => ({ method: 'GET', url })))).map(r => { if (r.status === 200) return r.body; if (r.status === 404) return null; const e = toError(r); if (e.kind !== 'rejected') throw e; return undefined; });
   }
   private async contacts() {
@@ -169,7 +192,7 @@ export class GraphPim {
       // A change may mention only the fields that changed.
       const whole = items.filter(c => 'displayName' in c && 'emailAddresses' in c), part = items.filter(c => !whole.includes(c));
       // Removed from this folder can also mean moved to another one, which may have told us so before.
-      const now = await this.whole([...part.map(c => c.id), ...gone].map(i => `/me/contacts/${enc(i)}?${CONTACT_FIELDS}`));
+      const now = await this.each([...part.map(c => c.id), ...gone].map(i => `/me/contacts/${enc(i)}?${CONTACT_FIELDS}`));
       this.pim.putContacts(this.id, [...whole, ...now.filter(Boolean)].map(toContact)); this.pim.drop('contact', this.id, gone.filter((_, i) => now[part.length + i] === null));
     }, seen), seen => this.pim.keepOnly('contact', this.id, seen));
   }
@@ -180,22 +203,23 @@ export class GraphPim {
     if (main) this.write('task-list', main.id);
     await this.lists('tasks', lists.map(l => l.id), (id, link, seen) => this.round(link ?? `/me/todo/lists/${enc(id)}/tasks/delta`, `${UTC}, ${PAGE}`, async (items, gone) => {
       const whole = items.filter(t => 'title' in t && 'status' in t), part = items.filter(t => !whole.includes(t));
-      const now = await this.whole(part.map(t => `/me/todo/lists/${enc(id)}/tasks/${enc(t.id)}`)), { db } = this.ctx.store;
+      const now = await this.each(part.map(t => `/me/todo/lists/${enc(id)}/tasks/${enc(t.id)}`)), { db } = this.ctx.store;
       this.pim.putTasks(this.id, [...whole, ...now.filter(Boolean)].map(t => toTask(t, id)));
       this.pim.drop('task', this.id, gone.filter(g => db.get('SELECT 1 FROM tasks WHERE account_id=? AND remote_id=? AND list_id=?', this.id, g, id))); // not if it is in another list by now
     }, seen), seen => this.pim.keepOnly('task', this.id, seen));
   }
 
   // ---- changes made here ------------------------------------------------------------------------------
-  /** Whole days are sent in the mailbox's own time zone, or Outlook shows them running from mid-morning to mid-morning. */
+  /** Whole days are sent in the mailbox's own time zone, or Outlook shows them running from mid-morning to mid-morning. Nobody but its owner may ask for that, so for a shared one it is the person's. */
   async mailboxZone(): Promise<string> {
-    return this.zone ??= await this.http.get('/me/mailboxSettings/timeZone').then(r => r.value as string || 'UTC', e => { if (e instanceof MailError && ['rejected', 'gone'].includes(e.kind)) return 'UTC'; throw e; });
+    return this.zone ??= await this.http.get('/me/mailboxSettings/timeZone', { own: true }).then(r => r.value as string || 'UTC', e => { if (e instanceof MailError && ['rejected', 'gone'].includes(e.kind)) return 'UTC'; throw e; });
   }
   async execute(op: Op) {
     try { await this.perform(op); }
     catch (e) {
       // It won't be sent, so read everything again and show what the server has.
       if (e instanceof MailError && e.kind === 'rejected' && op.kind === 'event-save') this.pim.giveUp(op.payload.id);
+      if (e instanceof GraphError && this.http.mailbox && e.status === 403 && /AccessDenied/i.test(e.code)) { this.write('calendar', null); throw new GraphError('rejected', `You can look at the calendar of ${this.http.mailbox}, but not change it. Ask your IT admin if you should be able to.`, { status: 403, code: e.code }); }
       if (e instanceof MailError && e.kind === 'rejected') this.write(op.kind.startsWith('event') ? 'calendar' : op.kind.startsWith('contact') ? 'contacts' : 'tasks', null);
       throw e;
     }

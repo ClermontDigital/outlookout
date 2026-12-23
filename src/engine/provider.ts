@@ -4,8 +4,9 @@ import type { FolderRec, MailStore, MessageRec, Op, Secret } from './store/mails
 /**
  * offline: no connection, try later. retry: the server is busy. auth: sign-in needed.
  * gone: the item no longer exists there. rejected: the server refused and will refuse again.
+ * closed: a shared mailbox can't be opened any more. Everything is kept as it is, and tried again now and then.
  */
-export type ErrorKind = 'offline' | 'retry' | 'auth' | 'gone' | 'rejected';
+export type ErrorKind = 'offline' | 'retry' | 'auth' | 'gone' | 'rejected' | 'closed';
 export class MailError extends Error {
   kind: ErrorKind; retryAfter?: number;
   /** Something else has to finish first, however long that takes. Not a failed attempt. */ queued?: boolean;

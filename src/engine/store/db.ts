@@ -2,6 +2,8 @@ import { statfsSync } from 'node:fs';
 import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlite';
 
 export type Param = SQLInputValue;
+/** For questions about accounts a: only somebody's own, not the shared mailboxes. See isShared in shared/accounts.ts. */
+export const OWN = "json_extract(a.config,'$.sharedFrom') IS NULL";
 export type Row = Record<string, any>;
 
 /**

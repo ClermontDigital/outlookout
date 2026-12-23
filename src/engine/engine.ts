@@ -1,5 +1,6 @@
 import type { EngineApi, Handlers } from '../shared/api.ts';
-import type { HealthStatus, OutlookoutEvent, MessageDetail, MessageQuery } from '../shared/types.ts';
+import { isShared } from '../shared/accounts.ts';
+import type { Account, HealthStatus, OutlookoutEvent, MessageDetail, MessageQuery } from '../shared/types.ts';
 import { canOpen } from '../shared/unsafe.ts';
 import { Composer } from './compose.ts';
 import { Jobs } from './importers/index.ts';
@@ -8,12 +9,13 @@ import { Invites, type Invitation } from './invites.ts';
 import { Manager } from './manager.ts';
 import { bodyDocument, esc, hasRemoteImages, parseMail, previewOf, summarize, together, textOf, type Parsed } from './mime.ts';
 import { Reminders } from './reminders.ts';
+import { mayOpen, openShared } from './shared.ts';
 import { isDamage, isStorage, trouble, type Row } from './store/db.ts';
 import { ContentAway, sha256 } from './store/content.ts';
 import { MailStore, type Change, type Secret } from './store/mailstore.ts';
 import { Pim } from './store/pim.ts';
 import { checkLogin, detect } from './sync/detect.ts';
-import { GraphProvider } from './sync/graph.ts';
+import { GraphProvider, type GraphOptions } from './sync/graph.ts';
 import { GraphHttp } from './sync/graph-http.ts';
 import { ImapProvider } from './sync/imap.ts';
 import { pause } from './sync/imap-line.ts';
@@ -28,6 +30,8 @@ export interface EngineOptions {
   hung?: boolean;
   /** The app itself has just started, so nothing is open in any window yet. */
   fresh?: boolean;
+  /** For tests: a stand-in for Microsoft. */
+  graph?: Pick<GraphOptions, 'baseUrl' | 'endpoints'>;
 }
 const HOUR = 3_600_000;
 const BLOCKED = { test: (name: string) => !canOpen(name) };
@@ -69,13 +73,13 @@ export function createEngine(o: EngineOptions) {
   const oauth = (provider: 'microsoft' | 'google') => {
     const s = store.settings(), clientId = appId(provider);
     if (!clientId) throw new Error(`Signing in with ${provider === 'microsoft' ? 'Microsoft' : 'Google'} needs to be set up once for this copy of Outlookout. Add the application ID under Options, Advanced.`);
-    return { provider, clientId, clientSecret: provider === 'google' ? s.googleClientSecret || undefined : undefined };
+    return { provider, clientId, clientSecret: provider === 'google' ? s.googleClientSecret || undefined : undefined, endpoints: provider === 'microsoft' ? o.graph?.endpoints : undefined };
   };
   const manager = new Manager({
     store, emit: o.emit, encrypt: o.encrypt, decrypt: o.decrypt, onFatal: fatal,
     makeProvider: async ctx => {
       const a = store.account(ctx.accountId);
-      if (a.kind === 'graph') return new GraphProvider(ctx, { clientId: oauth('microsoft').clientId, mailbox: a.config.sharedFrom ? a.email : undefined });
+      if (a.kind === 'graph') return new GraphProvider(ctx, { ...o.graph, clientId: oauth('microsoft').clientId, mailbox: isShared(a) ? a.email : undefined });
       const auth = a.config.auth;
       return new ImapProvider(ctx, auth && auth !== 'password' ? { token: () => freshToken(ctx, { ...oauth(auth), scopes: auth === 'google' ? GOOGLE_SCOPES : MICROSOFT_MAIL_SCOPES }) } : {});
     },
@@ -86,7 +90,7 @@ export function createEngine(o: EngineOptions) {
   const graph = (id: string): GraphHttp => {
     const a = store.account(id); if (a.kind !== 'graph') throw new Error('Only Microsoft 365 accounts can do that.');
     const { clientId } = oauth('microsoft'), key = `${id} ${clientId}`;
-    let g = graphs.get(key); if (!g) graphs.set(key, g = new GraphHttp({ ...manager.secrets(id), signal: halt.signal }, { clientId, mailbox: a.config.sharedFrom ? a.email : undefined }));
+    let g = graphs.get(key); if (!g) graphs.set(key, g = new GraphHttp({ ...manager.secrets(id), signal: halt.signal }, { ...o.graph, clientId, mailbox: isShared(a) ? a.email : undefined }));
     return g;
   };
   const microsoft = () => ({ ...oauth('microsoft'), scopes: GRAPH_SCOPES_BEFORE });
@@ -222,11 +226,18 @@ export function createEngine(o: EngineOptions) {
   /** One at a time: starting again gives up on the one before. */
   const signingIn = () => { browser.abort(new Error('Signing in was started again.')); browser = new AbortController(); return AbortSignal.any([browser.signal, AbortSignal.timeout(5 * 60_000)]); };
 
-  /** What to ask for when somebody signs in again: everything they have allowed before too, or it would be lost. */
-  const wanted = async (id: string) => [...new Set([...graphScopes(store.account(id).email).split(' '), ...((await manager.secrets(id).secret().catch(() => ({} as Secret))).scopes ?? '').split(' ').filter(Boolean)])].join(' ');
+  /** What to ask for when somebody signs in again: everything they have allowed before too, or it would be lost. The shared mailboxes they have open say so themselves, should the sign-in have been lost. */
+  const wanted = async (id: string) => [...new Set([...graphScopes(store.account(id).email).split(' '), ...(store.accounts().some(a => a.config.sharedFrom === id) ? PERMISSIONS.shared : []), ...((await manager.secrets(id).secret().catch(() => ({} as Secret))).scopes ?? '').split(' ').filter(Boolean)])].join(' ');
+
+  const shown = (a: Omit<Account, 'status'>): Account => { const calendar = store.calendarOf(a); return { ...a, status: manager.status(a.id), ...(calendar ? { calendar } : {}) }; };
+  /** The address of a new account mustn't be here already. */
+  const unused = (email: string) => {
+    const had = store.accounts().find(a => a.email.toLowerCase() === email.toLowerCase());
+    if (had) throw new Error(isShared(had) ? `${had.email} is open already as a shared mailbox. Remove that first if you want to sign in to it.` : 'That account is already set up.');
+  };
 
   const api: Handlers<EngineApi> = {
-    'accounts.list': () => store.accounts().map(a => ({ ...a, status: manager.status(a.id) })),
+    'accounts.list': () => store.accounts().map(shown),
     'accounts.detect': async email => {
       const d = await detect(email);
       if ((d.kind !== 'microsoft' && d.kind !== 'google') || appId(d.kind)) return d;
@@ -235,21 +246,21 @@ export function createEngine(o: EngineOptions) {
     },
     'accounts.addImap': async input => {
       const email = input.email.trim();
-      if (store.accounts().some(a => a.email.toLowerCase() === email.toLowerCase())) throw new Error('That account is already set up.');
+      unused(email);
       await checkLogin(input.config, input.password);
       const id = store.addAccount({ kind: 'imap', email, name: input.name.trim() || email, config: { ...input.config, auth: 'password' }, secret: await o.encrypt(JSON.stringify({ password: input.password } satisfies Secret)) });
       manager.add(id);
-      return { ...store.account(id), status: manager.status(id) };
+      return shown(store.account(id));
     },
     'accounts.addOAuth': async ({ provider, email, name }) => {
       const app = oauth(provider);
       const r = await signIn({ ...app, scopes: provider === 'microsoft' ? graphScopes(email) : GOOGLE_SCOPES, loginHint: email, openUrl: o.openUrl, signal: signingIn() });
-      if (store.accounts().some(a => a.email.toLowerCase() === r.email.toLowerCase())) throw new Error('That account is already set up.');
+      unused(r.email);
       const secret = await o.encrypt(JSON.stringify(r.secret));
       const google = { auth: 'google' as const, imap: { host: 'imap.gmail.com', port: 993, security: 'tls' as const, username: r.email }, smtp: { host: 'smtp.gmail.com', port: 465, security: 'tls' as const, username: r.email } };
       const id = store.addAccount({ kind: provider === 'microsoft' ? 'graph' : 'imap', email: r.email, name: name || r.name || r.email, config: provider === 'microsoft' ? { auth: 'microsoft' } : google, secret });
       manager.add(id);
-      return { ...store.account(id), status: manager.status(id) };
+      return shown(store.account(id));
     },
     'accounts.reauth': async (id, password) => {
       const a = store.account(store.account(id).config.sharedFrom ?? id); id = a.id; // a shared mailbox is opened with somebody's own sign-in
@@ -266,7 +277,8 @@ export function createEngine(o: EngineOptions) {
       manager.signedIn(id);
     },
     'accounts.can': async (id, what) => {
-      const a = store.account(id); if (a.kind !== 'graph' || (what !== 'replies' && isPersonal(a.email)) || (what !== 'directory' && a.config.sharedFrom)) return 'no'; // Microsoft lets nobody but an administrator set another mailbox's replies
+      const a = store.account(id); if (o.demo && what === 'shared') return !isShared(a) && a.email.endsWith('@harrowfinch.example') ? 'yes' : 'no';
+      if (a.kind !== 'graph' || (what !== 'replies' && isPersonal(a.email)) || (what !== 'directory' && isShared(a))) return 'no'; // Microsoft lets nobody but an administrator set another mailbox's replies
       return await widen(manager.secrets(id), microsoft(), PERMISSIONS[what]) ? 'yes' : 'ask';
     },
     'accounts.allow': async (id, what) => {
@@ -277,10 +289,25 @@ export function createEngine(o: EngineOptions) {
       manager.signedIn(a.id);
       if (!covers(r.secret, microsoft(), PERMISSIONS[what])) throw new Error('Microsoft didn\'t give Outlookout that permission. Your organisation may not allow it. Ask your IT admin.');
     },
-    'accounts.addShared': () => { throw new Error('Not here yet.'); },
+    'accounts.addShared': async (id, address, name) => {
+      const typed = address.trim(), check = (email: string) => mayOpen(store.account(id), email, store.accounts()), add = (kind: 'graph' | 'local', m: { email: string; name: string }) => store.addAccount({ kind, email: m.email, name: name?.trim() || m.name, config: { sharedFrom: id } });
+      check(typed);
+      if (o.demo) return shown(store.account(await (await import('./demo.ts')).openSample(store, typed, m => add('local', m))));
+      const signal = signingIn();
+      if (!await widen(manager.secrets(id), microsoft(), PERMISSIONS.shared)) throw new Error('Microsoft needs your permission first before Outlookout can open shared mailboxes.');
+      const m = await openShared(mailbox => new GraphHttp({ ...manager.secrets(id), signal: AbortSignal.any([halt.signal, signal]) }, { ...o.graph, clientId: oauth('microsoft').clientId, mailbox }), typed);
+      signal.throwIfAborted(); check(m.email); // a lot can have happened meanwhile
+      const made = add('graph', m); manager.add(made);
+      return shown(store.account(made));
+    },
     'accounts.cancelSignIn': () => browser.abort(new Error('Signing in was cancelled.')),
     'accounts.update': (id, p) => store.updateAccount(id, { name: p.name?.trim() || undefined, position: p.position }),
-    'accounts.remove': async id => { if (store.account(id).kind === 'local') throw new Error('Mail stored on this computer can\'t be removed as an account.'); await manager.remove(id); await store.removeAccount(id); void forget().catch(fatal); },
+    'accounts.remove': async id => {
+      const a = store.account(id); if (a.kind === 'local' && !isShared(a)) throw new Error('Mail stored on this computer can\'t be removed as an account.');
+      const all = [id, ...store.accounts().filter(x => x.config.sharedFrom === id).map(x => x.id)]; // nothing else can open those
+      await Promise.all(all.map(x => manager.remove(x))); for (const k of graphs.keys()) if (all.includes(k.split(' ')[0]!)) graphs.delete(k);
+      await store.removeAccount(id); void forget().catch(fatal);
+    },
 
     'folders.list': () => store.folders().map(({ id, accountId, parentId, name, role, total, unread, favorite, position }) => ({ id, accountId, parentId, name, role, total, unread, favorite, position, ...(role === 'trash' && store.flatTrash(accountId) ? { flat: true } : {}) })),
     'folders.create': (a, p, n) => store.createFolder(a, p, n), 'folders.rename': (id, n) => store.renameFolder(id, n), 'folders.move': (id, p) => store.moveFolder(id, p), 'folders.delete': id => store.deleteFolder(id),
