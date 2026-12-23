@@ -72,11 +72,11 @@ export function change(event: CalendarEvent, next: CalendarEvent) {
 }
 export async function remove(event: CalendarEvent) {
   cal.set({ peek: null });
-  const name = event.subject || 'this event';
+  const name = event.subject || 'this event', account = app().accounts.find(a => a.id === event.accountId);
   if (event.isMeeting || event.recurring) {
     const ok = await attempt(call('host.confirm', {
       message: `Delete ${event.subject ? `“${event.subject}”` : name}?`, ok: 'Delete', danger: true,
-      detail: event.recurring ? 'This event repeats. Only this one will be deleted; the others stay in your calendar.' : 'It will be removed from your calendar.',
+      detail: [event.recurring ? 'This event repeats. Only this one will be deleted; the others stay in your calendar.' : 'It will be removed from your calendar.', event.isMeeting && account?.kind === 'graph' && isMine(event, account) && 'Everyone invited will be told it is cancelled.'].filter(Boolean).join(' '),
     }));
     if (!ok) return;
   }
@@ -116,6 +116,10 @@ export function useEventColor() {
   const accounts = useStore(s => s.accounts), categories = useStore(s => s.categories);
   return (e: Pick<CalendarEvent, 'category' | 'accountId'>) => eventColor(e, accounts, categories);
 }
+
+export const isMine = (e: CalendarEvent, account?: Account) => Boolean(account?.email && e.organizer.toLowerCase().includes(account.email.toLowerCase()));
+/** The organizer as a person would say it. */
+export const organizerName = (e: CalendarEvent, account?: Account) => isMine(e, account) ? 'You' : e.attendees.find(a => a.address.toLowerCase() === e.organizer.toLowerCase())?.name || e.organizer;
 
 export const SHOW_AS: Record<CalendarEvent['showAs'], string> = { free: 'Free', tentative: 'Tentative', busy: 'Busy', oof: 'Out of office', elsewhere: 'Working elsewhere' };
 export const REMINDERS: [number | null, string][] = [[null, 'None'], [0, 'At start time'], [5, '5 minutes before'], [10, '10 minutes before'], [15, '15 minutes before'], [30, '30 minutes before'], [60, '1 hour before'], [120, '2 hours before'], [1080, '18 hours before'], [1440, '1 day before'], [2880, '2 days before'], [10080, '1 week before']];

@@ -24,11 +24,11 @@ export function ContactForm({ initial }: { initial: ContactInput }) {
     setSaving(true);
     try {
       const saved = await call('contacts.save', { ...c, name: c.name.trim(), company: c.company.trim(), title: c.title.trim(), emails: emails.filter(Boolean), phones: c.phones.filter(p => p.number.trim()).map(p => ({ ...p, number: p.number.trim() })), address: c.address.trim(), notes: c.notes.trim() });
-      form.dirty = false; contacts.put(saved); people.set({ editing: null, selected: saved.id });
+      form.dirty = false; contacts.put(saved, initial.id); people.set({ editing: null, selected: saved.id });
     } catch (err) { setFailed((err as Error).message); setSaving(false); }
   }
   const at = <T,>(list: T[], i: number, v: T) => list.map((x, n) => n === i ? v : x);
-  return <form className="person person-form" aria-label={initial.id ? 'Edit contact' : 'New contact'} onSubmit={e => void save(e)} onKeyDown={e => {
+  return <form className="person person-form" aria-label={initial.id ? 'Edit contact' : 'New contact'} noValidate onSubmit={e => void save(e)} onKeyDown={e => {
     if (e.key === 'Escape') { e.stopPropagation(); void leaveForm(); } else if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); void save(); }
   }}>
     <header className="person-head">
@@ -51,7 +51,7 @@ export function ContactForm({ initial }: { initial: ContactInput }) {
         <Button icon="add" onClick={() => put({ phones: [...c.phones, { label: c.phones.some(p => p.label === 'Work') ? 'Home' : 'Work', number: '' }] })}>Add phone</Button></fieldset>
       <Field label="Address"><textarea rows={3} value={c.address} onChange={e => put({ address: e.target.value })} /></Field>
       <Field label="Notes"><textarea rows={3} value={c.notes} onChange={e => put({ notes: e.target.value })} /></Field>
-      {!initial.id && accounts.length > 1 && <Field label="Keep in"><select value={c.accountId} onChange={e => put({ accountId: e.target.value })}>{accounts.map(a => <option key={a.id} value={a.id}>{a.name && a.name !== a.email ? `${a.name} (${a.email})` : a.email}</option>)}</select></Field>}
+      {accounts.length > 1 && <Field label="Keep in"><select value={c.accountId} onChange={e => put({ accountId: e.target.value })}>{accounts.map(a => <option key={a.id} value={a.id}>{a.name && a.name !== a.email ? `${a.name} (${a.email})` : a.email}</option>)}</select></Field>}
     </div>
     <footer className="person-foot">{failed && <span className="field-error" role="alert">{failed}</span>}<Button primary type="submit" icon="save" disabled={saving}>{saving ? 'Saving…' : 'Save'}</Button><Button onClick={() => void leaveForm()}>Cancel</Button></footer>
   </form>;

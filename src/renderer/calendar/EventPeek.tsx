@@ -4,7 +4,7 @@ import { Icon } from '../lib/icons.tsx';
 import { attempt, useStore } from '../lib/store.ts';
 import { Avatar, Button } from '../lib/ui.tsx';
 import { Popup, responseText } from './pickers.tsx';
-import { SHOW_AS, cal, edit, events, reminderText, remove, useEventColor, whenText } from './store.ts';
+import { SHOW_AS, cal, edit, events, organizerName, reminderText, remove, useEventColor, whenText } from './store.ts';
 
 const MEETING = /https:\/\/(?:[\w-]+\.)*(?:teams\.microsoft\.com|teams\.live\.com|zoom\.us|meet\.google\.com|webex\.com)\/[^\s<>"')]+/i;
 const MARK = { accepted: 'checkmark', tentative: 'question_circle', declined: 'dismiss', organizer: 'star', none: '' };
@@ -29,7 +29,7 @@ function Card({ event: e, anchor, focus }: { event: CalendarEvent; anchor: Eleme
     <div className="peek-body">
       <p className="peek-row"><Icon name="clock" size={16} /><span className="selectable">{whenText(e)}{e.recurring && <small><Icon name="arrow_repeat_all" size={12} /> Repeats</small>}</span></p>
       {e.location && <p className="peek-row"><Icon name="location" size={16} /><span className="selectable">{e.location}</span></p>}
-      {e.organizer && e.isMeeting && <p className="peek-row"><Icon name="person" size={16} /><span className="selectable">{e.organizer}<small>Organizer</small></span></p>}
+      {e.organizer && e.isMeeting && <p className="peek-row"><Icon name="person" size={16} /><span className="selectable">{organizerName(e, account)}<small>Organizer</small></span></p>}
       {people.length > 0 && <div className="peek-row"><Icon name="people" size={16} /><ul className="peek-people">
         {people.slice(0, 6).map(a => <li key={a.address}><Avatar name={a.name} address={a.address} size={24} /><span className="selectable" title={a.address}>{a.name || a.address}</span><small className={a.response}>{MARK[a.response] && <Icon name={MARK[a.response]} size={12} />}{responseText(a.response)}</small></li>)}
         {people.length > 6 && <li className="quiet">and {people.length - 6} more</li>}

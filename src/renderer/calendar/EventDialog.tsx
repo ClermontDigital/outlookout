@@ -22,6 +22,7 @@ function Form({ event, draft }: Editor) {
   // After the dialog has opened, or it would put the focus on its Close button.
   useEffect(() => { form.current!.querySelector<HTMLElement>('.ed-title')!.focus(); }, []);
   const put = (patch: Partial<EventInput>) => { setE(v => ({ ...v, ...patch })); setFailed(''); };
+  const fixed = Boolean(event && (event.isMeeting || event.recurring));
   const dirty = JSON.stringify(e) !== JSON.stringify(draft);
 
   // Moving the start carries the end with it, so the length stays the same.
@@ -39,18 +40,20 @@ function Form({ event, draft }: Editor) {
     setTried(true);
     if (wrongEnd || wrongPeople) { form.current!.querySelector<HTMLElement>(wrongEnd ? '.end-row input' : `[id="${id}people"]`)?.focus(); return; }
     setSaving(true);
-    try { const saved = await call('events.save', { ...e, subject: e.subject.trim(), location: e.location.trim() }); events.put(saved); cal.set({ editor: null, slot: null, selected: saved.id }); }
+    try { const saved = await call('events.save', { ...e, subject: e.subject.trim(), location: e.location.trim() }); events.put(saved, event?.id); cal.set({ editor: null, slot: null, selected: saved.id }); }
     catch (err) { setFailed((err as Error).message); setSaving(false); }
   }
   async function close() {
     if (dirty && !await attempt(call('host.confirm', { message: 'Discard your changes?', detail: 'This event has changes that haven’t been saved.', ok: 'Discard', cancel: 'Keep editing', danger: true }))) return;
     cal.set({ editor: null });
   }
+  // Only Microsoft 365 sends invitations itself; elsewhere the list of people is just a note.
+  const account = accounts.find(a => a.id === e.accountId), sends = e.attendees.length > 0 && account?.kind === 'graph';
   const kind = e.attendees.length ? 'Meeting' : e.allDay ? 'Event' : 'Appointment';
   return <Dialog title={`${e.subject.trim() || 'Untitled'} – ${kind}`} onClose={() => void close()} width={800} className="event-dialog">
     <form ref={form} onSubmit={ev => void save(ev)} onKeyDown={ev => { if ((ev.ctrlKey || ev.metaKey) && (ev.key === 's' || ev.key === 'Enter')) { ev.preventDefault(); void save(); } }}>
       <div className="ed-tools" role="toolbar" aria-label="Event">
-        <Button primary icon="save" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save & Close'}</Button>
+        <Button primary icon="save" type="submit" disabled={saving}>{saving ? 'Saving…' : sends ? 'Save & Send' : 'Save & Close'}</Button>
         {event && <Button icon="delete" onClick={() => { cal.set({ editor: null }); void remove(event); }}>Delete</Button>}
         <label className="ed-tool"><span>Show as</span><select value={e.showAs} onChange={ev => put({ showAs: ev.target.value as EventInput['showAs'] })}>{Object.entries(SHOW_AS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
         <label className="ed-tool"><span>Reminder</span><select value={String(e.reminderMinutes)} onChange={ev => put({ reminderMinutes: ev.target.value === 'null' ? null : Number(ev.target.value) })}>{reminders.map(([m, text]) => <option key={String(m)} value={String(m)}>{text}</option>)}</select></label>
@@ -63,7 +66,8 @@ function Form({ event, draft }: Editor) {
         <input id={`${id}title`} className="ed-title" value={e.subject} maxLength={255} placeholder="Add a title" onChange={ev => put({ subject: ev.target.value })} />
         <label htmlFor={`${id}people`}>Invite</label>
         <div><AttendeeField id={`${id}people`} value={e.attendees} onChange={attendees => put({ attendees })} describedBy={`${id}people-error`} />
-          <span id={`${id}people-error`} role="alert" className="field-error">{tried && wrongPeople && `${bad.map(b => b.address).join(', ')} ${bad.length > 1 ? 'aren’t email addresses' : 'isn’t an email address'}.`}</span></div>
+          <span id={`${id}people-error`} role="alert" className="field-error">{tried && wrongPeople && `${bad.map(b => b.address).join(', ')} ${bad.length > 1 ? 'aren’t email addresses' : 'isn’t an email address'}.`}</span>
+          {e.attendees.length > 0 && !sends && <span className="field-hint">Invitations aren’t sent from this calendar. The people here are listed for you only.</span>}</div>
         <span className="ed-label">Starts</span>
         <div className="ed-when"><DateField label="Start date" value={L.startOfDay(e.start)} onChange={d => setStart(e.allDay ? d : L.at(d, L.minuteOf(e.start)))} />
           {!e.allDay && <TimeField label="Start time" day={e.start} value={e.start} onChange={setStart} />}
@@ -76,7 +80,7 @@ function Form({ event, draft }: Editor) {
         <label htmlFor={`${id}place`}>Location</label>
         <input id={`${id}place`} value={e.location} placeholder="Add a room, an address or a link" onChange={ev => put({ location: ev.target.value })} />
         {accounts.length > 1 && <><label htmlFor={`${id}cal`}>Calendar</label>
-          <select id={`${id}cal`} value={e.accountId} disabled={Boolean(event)} title={event ? 'An event stays in the calendar it was made in.' : undefined} onChange={ev => put({ accountId: ev.target.value })}>{accounts.map(a => <option key={a.id} value={a.id}>{a.name && a.name !== a.email ? `${a.name} (${a.email})` : a.email}</option>)}</select></>}
+          <select id={`${id}cal`} value={e.accountId} disabled={fixed} title={fixed ? 'Meetings and repeating events stay in the calendar they were made in.' : undefined} onChange={ev => put({ accountId: ev.target.value })}>{accounts.map(a => <option key={a.id} value={a.id}>{a.name && a.name !== a.email ? `${a.name} (${a.email})` : a.email}</option>)}</select></>}
         <label htmlFor={`${id}notes`} className="top">Notes</label>
         <textarea id={`${id}notes`} rows={6} value={e.notes} onChange={ev => put({ notes: ev.target.value })} />
       </div>

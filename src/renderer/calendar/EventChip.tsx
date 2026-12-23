@@ -4,7 +4,7 @@ import { Icon } from '../lib/icons.tsx';
 import { get as app } from '../lib/store.ts';
 import { openMenu, type MenuItem } from '../lib/ui.tsx';
 import * as L from './layout.ts';
-import { SHOW_AS, cal, change, describe, edit, remove, time } from './store.ts';
+import { SHOW_AS, cal, change, describe, edit, goTo, remove, time } from './store.ts';
 
 export interface ChipProps {
   event: CalendarEvent; kind: 'block' | 'bar' | 'agenda';
@@ -35,6 +35,14 @@ function nudge(e: CalendarEvent, key: string, resize: boolean): CalendarEvent | 
   return right ? { ...e, end: Math.max(L.addDays(e.end, right), e.start + L.SNAP * L.MINUTE) } : { ...e, end: Math.max(e.end + down * L.SNAP * L.MINUTE, e.start + L.SNAP * L.MINUTE) };
 }
 
+/** Moving an event to another day draws it somewhere new; keep the focus on it, and bring it into view if it left the screen. */
+function follow(e: CalendarEvent, again = true) {
+  requestAnimationFrame(() => {
+    const el = document.querySelector<HTMLElement>(`.cal-view [data-event="${e.id}"]:not(.ghost)`);
+    if (el) el.focus(); else if (again) { goTo(e.start); follow(e, false); }
+  });
+}
+
 export function EventChip({ event, kind, color, style, before, after, short, slim, dimmed, ghost, onGrab }: ChipProps) {
   const selected = cal.use(s => s.selected === event.id);
   const timed = !event.allDay, name = event.subject || '(No subject)';
@@ -49,7 +57,7 @@ export function EventChip({ event, kind, color, style, before, after, short, sli
     onFocus={() => { if (cal.get().selected !== event.id) cal.set({ selected: event.id }); }}
     onKeyDown={e => {
       const next = e.altKey ? nudge(event, e.key, e.shiftKey) : null;
-      if (next) { e.preventDefault(); e.stopPropagation(); change(event, next); }
+      if (next) { e.preventDefault(); e.stopPropagation(); change(event, next); follow(next); }
       else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); e.stopPropagation(); void remove(event); }
       else if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) { e.preventDefault(); e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); openMenu({ x: r.left + 8, y: r.top + 8 }, eventMenu(event)); }
       else if (e.key.startsWith('Arrow') && !e.altKey) { e.preventDefault(); e.stopPropagation(); focusNear(e.currentTarget, e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1); }
