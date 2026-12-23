@@ -61,12 +61,21 @@ function mainKey(p: Press): boolean {
   return mail && messageKey(p, act.selected());
 }
 
-/** F6 moves between the main areas, as in every Office program. */
-function cyclePane(d: 1 | -1) {
-  const panes = [...document.querySelectorAll<HTMLElement>('[data-pane]')].filter(p => p.offsetParent), i = panes.findIndex(p => p.contains(document.activeElement));
-  const next = panes[(i + d + panes.length) % panes.length];
-  (next?.matches('[tabindex="0"]') ? next : next?.querySelector<HTMLElement>('[tabindex="0"], input, button:not([tabindex="-1"])'))?.focus();
+/** Where the keyboard goes in each area: the area itself, its one stop for the Tab key, what is current, or else its first field or button. */
+const STOPS = ['[tabindex="0"]', '[aria-current]', 'input', 'button:not([tabindex="-1"])'];
+/** F6 moves between the main areas, as in every Office program. Areas that are hidden, or have nothing to use, are skipped. */
+export function cyclePane(d: 1 | -1) {
+  const usable = (e: HTMLElement) => !e.matches(':disabled') && e.checkVisibility({ visibilityProperty: true });
+  // The search box belongs to Mail and opens it, so from another module F6 passes it by.
+  const areas = [...document.querySelectorAll<HTMLElement>(get().module === 'mail' ? '[data-pane]' : '[data-pane]:not([data-pane=search])')].flatMap(pane => {
+    const all = [pane, ...pane.querySelectorAll<HTMLElement>(STOPS.join())].filter(usable), stop = STOPS.map(s => all.find(e => e.matches(s))).find(Boolean);
+    return stop ? [{ pane, stop }] : [];
+  });
+  const i = areas.findIndex(a => a.pane.contains(document.activeElement));
+  areas[i < 0 ? (d > 0 ? 0 : areas.length - 1) : (i + d + areas.length) % areas.length]?.stop.focus();
 }
+/** Put the keyboard in the message list, unless it is already somewhere useful. */
+export function focusList() { if (document.activeElement === document.body && !document.querySelector('dialog[open]')) document.querySelector<HTMLElement>('.mw-list-scroll')?.focus({ preventScroll: true }); }
 
 /** Listen for keys pressed in this window, wherever the focus is, except while someone is typing. */
 export function useKeys(handle: (p: Press) => boolean) {

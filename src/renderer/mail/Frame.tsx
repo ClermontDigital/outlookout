@@ -34,7 +34,7 @@ export function StatusBar() {
   const shown = bad?.status.state === 'auth' || !busy ? bad : busy, p = shown?.status.progress;
   const text = !accounts.length ? '' : !shown ? 'All folders are up to date.' : shown.status.message ?? { auth: `${shown.email} needs you to sign in.`, offline: 'Working offline', error: `${shown.email} couldn't be updated.`, syncing: 'Updating folders…', idle: '' }[shown.status.state];
   const zoomTo = (n: number) => { const z = Math.max(50, Math.min(200, n)); setZoom(z); void saveSettings({ zoom: z }); };
-  return <footer className="mw-status-bar">
+  return <footer className="mw-status-bar" data-pane="status">
     {module === 'mail' && <span className="mw-num">{l.q.search ? `Results: ${count(l.total)}` : <>Items: {count(l.total)}<i />Unread: {count(unread)}</>}</span>}
     <span className="mw-status-link">{link}</span>
     {shown?.status.state === 'auth' ? <button type="button" className="mw-status-alert" onClick={() => openDialog('reauth', { accountId: shown.id })}><Icon name="warning" size={14} />{text}</button>

@@ -5,7 +5,7 @@ import { boot, useStore } from '../lib/store.ts';
 import * as act from './actions.ts';
 import { subjectOf } from './format.ts';
 import { TitleBar } from './Frame.tsx';
-import { messageKey, useKeys, type Press } from './keys.ts';
+import { cyclePane, messageKey, useKeys, type Press } from './keys.ts';
 import { MailDialogs } from './MailDialogs.tsx';
 import { Message, useDetail } from './ReadingPane.tsx';
 import { Ribbon } from './Ribbon.tsx';
@@ -24,7 +24,7 @@ export default function MessageWindow({ id }: { id: number }) {
   const unread = detail ? !detail.isRead : false;
   useEffect(() => { if (unread) void call('messages.setRead', [id], true, true).catch(() => {}); /* Only when it opens: marking it unread from here must stick. */ }, [detail === null]);
   const target = useMemo<act.Target>(() => ({ ids: [id], rows: detail ? [detail] : [], gone: close }), [id, detail]);
-  const keys = useCallback((p: Press) => { if (p.key === 'Escape') { close(); return true; } return messageKey(p, target); }, [target]);
+  const keys = useCallback((p: Press) => { if (p.key === 'Escape') { close(); return true; } if (p.key === 'F6') { cyclePane(p.shift ? -1 : 1); return true; } return messageKey(p, target); }, [target]);
   useKeys(keys);
   useEffect(() => on('command', e => { if (e.command === 'print') act.print(target); else if (e.command === 'new-mail') act.compose('new'); }), [target]);
   const tabs = useMemo(() => {
