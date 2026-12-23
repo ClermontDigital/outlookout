@@ -150,8 +150,9 @@ if (win) steps.push(
     spawn(app, [], { detached: true, stdio: 'ignore' }).on('error', () => {}).unref(); await until('the new version to have started', () => !busy() && installed() === NEW && running().length && kept()?.ran === NEW, 180); await kill();
   }],
   ['an installer that is ended halfway leaves the old version as it was, and the next closing does it', async () => {
-    await publish(path.join(work, NEW)); await install(OLD); const c = await start(); await c.call('groups.save', GROUP); await ready(c); await quit(c);
-    const [half] = await until('it to unpack', () => { const u = unpacking(); return u.length ? u : null; }, 90); await run('taskkill', ['/F', '/T', '/IM', NAME]); await until('the installer to end', () => !busy()); rmSync(path.dirname(half!), { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+    await publish(path.join(work, NEW)); await install(OLD); const c = await start(); await c.call('groups.save', GROUP); await ready(c);
+    // Looking starts while it closes: by the time that has been noticed, the installer can be done.
+    const closed = quit(c); closed.catch(() => {}); const [half] = await until('it to unpack', () => { const u = unpacking(); return u.length ? u : null; }, 90); await run('taskkill', ['/F', '/T', '/IM', NAME]); await until('the installer to end', () => !busy()); await closed; rmSync(path.dirname(half!), { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
     const d = await asBefore(1); await quit(d); await replaced(); equal(listed(), true, 'In the list of apps'); equal(groups(), 1, 'Groups'); equal(running().length, 0, 'Running');
   }],
   ['without room for all of it nothing is installed, and an installer that runs out of it stops before it replaces anything', async () => {

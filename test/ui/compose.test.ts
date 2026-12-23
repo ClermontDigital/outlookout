@@ -410,7 +410,8 @@ async function pretend(answers: Record<string, unknown>) {
   await app.evaluate(({ ipcMain }, answers) => {
     const map = (ipcMain as unknown as { _invokeHandlers: Map<string, (...a: unknown[]) => unknown> })._invokeHandlers, real = map.get('call')!;
     (globalThis as { realCall?: unknown }).realCall = real; ipcMain.removeHandler('call');
-    ipcMain.handle('call', (e, m: string, a: unknown[]) => { if (!(m in answers)) return real(e, m, a); const v = (answers as Record<string, unknown>)[m]; if (v === 'never') return new Promise(() => {}); if (typeof v === 'string' && v.startsWith('fail:')) throw new Error(v.slice(5)); return v; });
+    const kept: unknown[] = []; (globalThis as { kept?: unknown }).kept = kept; // Electron refuses a call as soon as nothing holds on to its answer any more
+    ipcMain.handle('call', (e, m: string, a: unknown[]) => { if (!(m in answers)) return real(e, m, a); const v = (answers as Record<string, unknown>)[m]; if (v === 'never') return new Promise(answer => kept.push(answer)); if (typeof v === 'string' && v.startsWith('fail:')) throw new Error(v.slice(5)); return v; });
   }, answers);
   return () => app.evaluate(({ ipcMain }) => { ipcMain.removeHandler('call'); ipcMain.handle('call', (globalThis as unknown as { realCall: (...a: unknown[]) => unknown }).realCall); });
 }

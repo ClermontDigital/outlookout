@@ -18,11 +18,11 @@ const settings = async () => { await page.getByRole('button', { name: 'Settings'
 const shot = async (name: string, p = page) => { if (process.env.OUTLOOKOUT_SHOTS) await p.screenshot({ path: `${process.env.OUTLOOKOUT_SHOTS}/${name}.png` }); };
 const add = async () => { if (!await account()) await call('accounts.addShared', (await account(WORK))!.id, SHARED); await root('Enquiries').waitFor(); };
 const close = async () => { const a = await account(); if (a) await call('accounts.remove', a.id); await root('Enquiries').waitFor({ state: 'detached' }); };
-/** Answer in place of the engine from now on. "wait" never answers. */
+/** Answer in place of the engine from now on. "wait" never answers. That has to be kept: Electron refuses the call as soon as nothing holds on to its answer any more. */
 const instead = (method: string, reply: unknown) => app.evaluate(async ({ ipcMain }, [method, reply]) => {
-  type Handler = (e: unknown, method: string, args: unknown[]) => unknown; const g = globalThis as { instead?: Map<string, unknown>; asked?: string[] };
+  type Handler = (e: unknown, method: string, args: unknown[]) => unknown; const g = globalThis as { instead?: Map<string, unknown>; asked?: string[]; kept?: unknown[] };
   if (!g.instead) { const all = (ipcMain as unknown as { _invokeHandlers: Map<string, Handler> })._invokeHandlers, real = all.get('call')!; g.instead = new Map(); g.asked = []; ipcMain.removeHandler('call');
-    ipcMain.handle('call', (e, m: string, args: unknown[]) => { if (m.startsWith('accounts.')) g.asked!.push(m); const r = g.instead!.get(m); return r === undefined ? real(e, m, args) : r === 'wait' ? new Promise(() => {}) : typeof r === 'string' && r.startsWith('error:') ? Promise.reject(new Error(r.slice(6))) : r; }); }
+    ipcMain.handle('call', (e, m: string, args: unknown[]) => { if (m.startsWith('accounts.')) g.asked!.push(m); const r = g.instead!.get(m); return r === undefined ? real(e, m, args) : r === 'wait' ? new Promise(answer => (g.kept ??= []).push(answer)) : typeof r === 'string' && r.startsWith('error:') ? Promise.reject(new Error(r.slice(6))) : r; }); }
   if (reply === null) g.instead.delete(method as string); else g.instead.set(method as string, reply);
 }, [method, reply] as const), asked = () => app.evaluate(() => (globalThis as { asked?: string[] }).asked ?? []);
 
