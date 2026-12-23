@@ -137,7 +137,7 @@ export function Message({ id, row, onGone }: { id: number; row?: MessageRow; onG
   const respond = [['Reply', 'arrow_reply', 'reply'], ['Reply All', 'arrow_reply_all', 'replyAll'], ['Forward', 'arrow_forward', 'forward']] as const;
   return <article className="reading" data-pane="reading" tabIndex={0} aria-label={`${subjectOf(m)}, from ${senderOf(m)}`}>
     <header className="msg-head">
-      <div className="msg-title"><h1 className="selectable">{subjectOf(m)}</h1>{m.importance === 2 && <span className="is-high" title="High importance"><Icon name="important" filled /></span>}</div>
+      <div className="msg-title"><h1 className="selectable" title={subjectOf(m)}>{subjectOf(m)}</h1>{m.importance === 2 && <span className="is-high" title="High importance"><Icon name="important" filled /></span>}</div>
       {m.categories.length > 0 && <div className="msg-cats">{m.categories.map(n => <Chip key={n} name={n} c={cats.find(c => c.name === n)} />)}</div>}
       <div className="msg-who">
         <Avatar name={senderOf(m)} address={m.fromAddr} size={40} />

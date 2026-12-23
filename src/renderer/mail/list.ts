@@ -52,11 +52,11 @@ class MailList {
   private clamp() { this.top = Math.max(0, Math.min(this.top, this.geo.height - this.viewH)); }
   resize(viewH: number, rowH: number, headH: number) {
     if (viewH === this.viewH && rowH === this.rowH && headH === this.headH) return;
-    const at = this.geo.at(this.top), into = at ? (this.top - this.geo.yOfStop(at)) / this.rowH : 0;
-    const same = rowH === this.rowH && headH === this.headH;
+    const at = this.top > 0 ? this.geo.at(this.top) : null, into = at ? this.top - this.geo.yOfStop(at) : 0;
+    const same = rowH === this.rowH && headH === this.headH, grow = into < 0 ? headH / this.headH : rowH / this.rowH;
     this.viewH = viewH; this.rowH = rowH; this.headH = headH;
     this.measure();
-    if (!same && at) { this.top = this.geo.yOfStop(at) + into * rowH; this.jump++; }
+    if (!same && at) { this.top = this.geo.yOfStop(at) + into * grow; this.jump++; }
     this.clamp(); this.ensure(); this.emit();
   }
 

@@ -42,8 +42,8 @@ const Row = memo(function Row({ m, index, total, y, h, wide, selected, cursor, a
   return <div id={`m-${m.id}`} data-index={index} role="option" aria-selected={selected} aria-posinset={index + 1} aria-setsize={total} aria-label={label}
     className={`row${wide ? ' wide' : ''}${m.isRead ? '' : ' unread'}${selected ? ' sel' : ''}${cursor ? ' cursor' : ''}`} style={{ top: y, height: h }} draggable>
     {wide ? <>
-      <span className="c-marks">{marks}</span><span className="c-from">{who}</span><span className="c-subject"><b>{subjectOf(m)}</b> <span className="preview">{m.preview}</span></span>
-      <span className="c-cats">{chips}</span><span className="c-date num">{wideTime(m.received)}</span><span className="c-size num">{bytes(m.size)}</span><span className="c-flag">{flag}</span>
+      <span className="c-marks">{marks}</span><span className="c-from">{who}</span><span className="c-subject"><span><b>{subjectOf(m)}</b> <span className="preview">{m.preview}</span></span><span className="c-cats">{chips}</span></span>
+      <span className="c-date num">{wideTime(m.received)}</span><span className="c-size num">{bytes(m.size)}</span><span className="c-flag">{flag}</span>
     </> : <>
       {avatar && <Avatar name={who} address={toMe ? m.to : m.fromAddr} size={34} />}
       <span className="lines">
@@ -148,7 +148,7 @@ export function MessageList() {
       </div>
       <button type="button" className="list-sort" aria-haspopup="menu" onClick={e => openMenu(e.currentTarget, sortItems())}><span>By {sort.label}</span> <Icon name={query.desc ? 'arrow_down' : 'arrow_up'} size={14} /></button>
     </div>
-    {wide && <div className="cols" aria-hidden={!l.total}><span className="c-marks" />{col('from', 'c-from')}{col('subject', 'c-subject')}<span className="c-cats">Categories</span>{col('date', 'c-date', 'Received')}{col('size', 'c-size')}<span className="c-flag"><Icon name="flag" size={12} /></span></div>}
+    {wide && <div className="cols" aria-hidden={!l.total}><span className="c-marks" />{col('from', 'c-from')}{col('subject', 'c-subject')}{col('date', 'c-date', 'Received')}{col('size', 'c-size')}<span className="c-flag"><Icon name="flag" size={12} /></span></div>}
     <div className="list-scroll" ref={box} data-pane="list" role="listbox" aria-multiselectable tabIndex={0} aria-label={query.search ? 'Search results' : `Messages in ${folder?.name ?? 'All Inboxes'}`} aria-activedescendant={curId !== undefined ? `m-${curId}` : cur && 'head' in cur ? `g-${cur.head}` : undefined} aria-busy={!l.layout}
       onKeyDown={e => { if (listKey(e)) e.stopPropagation(); }} onPointerDown={down} onClick={click} onDoubleClick={e => { const m = l.row(hit(e)); if (m) act.openInWindow(m); }} onContextMenu={menu} onDragStart={drag}>
       <div className="list-inner" style={{ height: map.height }}>
