@@ -97,7 +97,8 @@ export interface EngineApi {
   'contacts.save': (c: T.ContactInput) => T.Contact;
   'contacts.delete': (id: number) => void;
   'contacts.suggest': (prefix: string) => T.Address[];
-  /** People in the organisation's directory whose name or address starts with this, best first. Empty when no account has one. */
+  /** People in the organisation's directory whose names or address start with this, best first. Without an account: from all that have a directory,
+   *  and empty when it can't be asked. With one: rejects with the reason, and no text gives the first of everyone, by name. */
   'directory.search': (text: string, accountId?: string) => Promise<T.DirectoryPerson[]>;
   /** The one with this address, or null. */
   'directory.person': (address: string) => Promise<T.DirectoryPerson | null>;

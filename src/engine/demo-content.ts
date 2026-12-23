@@ -1,6 +1,8 @@
 // Words for the sample mailbox. Everyone and everything here is invented, and every address is under .example.
 // {a|b} picks one; $site, $job, $first (the other person's first name) and $n (a small number) are filled in.
 
+import type { DirectoryPerson } from '../shared/types.ts';
+
 export interface Person { name: string; address: string; role: string; company: string; phone: string }
 const team = (name: string, user: string, role: string, phone: string): Person => ({ name, address: `${user}@harrowfinch.example`, role, company: 'Harrow & Finch Surveyors', phone });
 const other = (name: string, address: string, role: string, company: string, phone: string): Person => ({ name, address, role, company, phone });
@@ -32,6 +34,21 @@ export const PEOPLE = {
   sal: other('Salote Vainikolo', 'salote@corrigalprimary.example', 'Principal', 'Corrigal Primary School', '(02) 5550 0115'),
 } satisfies Record<string, Person>;
 export type Who = keyof typeof PEOPLE;
+
+type Colleague = Omit<DirectoryPerson, 'accountId'>;
+const listed = (name: string, user: string, title: string, department: string, office: string, ...phones: string[]): Colleague => ({ id: user, name, address: `${user}@harrowfinch.example`, title, department, office, company: 'Harrow & Finch Surveyors', phones: phones.map(number => ({ label: number.startsWith('(') ? 'Work' : 'Mobile', number })) });
+const DESKS: Partial<Record<Who, [department: string, office: string]>> = { me: ['Partners', 'Corrigal, upstairs'], marg: ['Partners', 'Corrigal, upstairs'], tobias: ['Cadastral', 'Corrigal, front room'], priya: ['Operations', 'Corrigal, upstairs'], callum: ['Field', 'Corrigal, the shed'], noor: ['Drafting', 'Corrigal, front room'], bettina: ['Office', 'Corrigal, front desk'], wes: ['Field', 'Corrigal, the shed'] };
+/** Everyone at the surveying firm, for its directory. Most of these people are only there, not among the contacts. */
+export const COLLEAGUES: Colleague[] = [
+  ...Object.entries(DESKS).map(([who, [department, office]]) => { const p = PEOPLE[who as Who]; return listed(p.name, p.address.split('@')[0]!, p.role, department, office, p.phone); }),
+  listed('Adelaide Brisco', 'adelaide', 'Accounts and Payroll', 'Office', 'Corrigal, upstairs', '(02) 5550 0141'),
+  listed('Jonah Petrakis', 'jonah', 'Hydrographic Surveyor', 'Field', 'Port Merrin', '0491 575 789', '(02) 5550 0152'),
+  // Two people with the same name, as happens.
+  listed('Kit Lambourne', 'kit', 'Field Technician', 'Field', 'Corrigal, the shed', '0491 576 398'), listed('Kit Lambourne', 'kit.lambourne', 'Contracts Lawyer', 'Office', 'Port Merrin', '(02) 5550 0153'),
+  listed('ليلى منصور (Layla Mansour)', 'layla', 'Remote Sensing Analyst', 'Drafting', 'Port Merrin', '0491 576 801'),
+  listed('Zoltán Kerekes', 'zoltan', 'Acting Regional Manager, Coastal and Estuarine Surveys, Pipelines, Easements and Native Vegetation', 'Coastal Surveys and Environmental Compliance', 'Port Merrin', '0491 577 426'),
+  listed('Meeting room, Port Merrin', 'room.merrin', '', '', 'Port Merrin, ground floor'),
+];
 
 export interface Job { job: string; site: string; client: Who }
 export const JOBS: Job[] = [
