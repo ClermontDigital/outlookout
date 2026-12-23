@@ -23,7 +23,7 @@ export default function MessageWindow({ id }: { id: number }) {
   useEffect(() => { document.title = detail ? subjectOf(detail) : 'Message'; }, [detail]);
   const unread = detail ? !detail.isRead : false;
   useEffect(() => { if (unread) void call('messages.setRead', [id], true, true).catch(() => {}); /* Only when it opens: marking it unread from here must stick. */ }, [detail === null]);
-  const target = useMemo<act.Target>(() => ({ ids: [id], rows: detail ? [detail] : [], gone: close }), [id, detail]);
+  const target = useMemo<act.Target>(() => ({ ids: [id], rows: detail ? [detail] : [], one: id, gone: close }), [id, detail]);
   const keys = useCallback((p: Press) => { if (p.key === 'Escape') { close(); return true; } if (p.key === 'F6') { cyclePane(p.shift ? -1 : 1); return true; } if (p.key === ' ' && !p.mod && !p.alt) { void turnPage(id, p.shift ? -1 : 1); return true; } if (p.mod && p.shift && !p.alt && CREATE[p.key]) { void attempt(call('host.inMain', `create-${CREATE[p.key]}`)); return true; } return messageKey(p, target); }, [id, target]);
   useKeys(keys);
   useEffect(() => on('command', e => { if (e.command === 'print') void act.print(target); else if (e.command === 'new-mail') act.compose('new'); }), [target]);

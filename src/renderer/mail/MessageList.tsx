@@ -11,13 +11,13 @@ import { Avatar, openMenu, type MenuItem } from '../lib/ui.tsx';
 import * as act from './actions.ts';
 import { badge, folderById, isMailbox } from './folders.ts';
 import { dueText, isOverdue } from './followup.ts';
-import { bytes, count, fullTime, listTime, plural, senderOf, subjectOf, whenText, wideTime } from './format.ts';
+import { bytes, count, fullTime, listTime, plural, senderOf, subjectOf, topicOf, whenText, wideTime } from './format.ts';
 import { ScrollMap } from './geometry.ts';
 import { listKey } from './keys.ts';
 import { leaveSearch, list, setQuery, useMailList } from './list.ts';
-import { filterItems } from './tabs.ts';
+import { conversations, filterItems } from './tabs.ts';
 
-const ROW = { compact: 50, normal: 62, roomy: 76 }, LINE = { compact: 26, normal: 32, roomy: 40 };
+const ROW = { compact: 50, normal: 62, roomy: 76 }, LINE = { compact: 26, normal: 32, roomy: 40 }, WITHIN = { compact: 22, normal: 26, roomy: 32 };
 const WIDE = 760;
 const SORTS: { id: MessageSort; label: string; down: string; up: string }[] = [
   { id: 'date', label: 'Date', down: 'Newest on top', up: 'Oldest on top' }, { id: 'from', label: 'From', down: 'Z to A', up: 'A to Z' },
@@ -25,8 +25,8 @@ const SORTS: { id: MessageSort; label: string; down: string; up: string }[] = [
 export const Chip = ({ c, name }: { c?: Category; name: string }) => <span className="mw-chip" title={name} style={{ '--chip': c?.color ?? 'var(--text3)' } as React.CSSProperties}>{name}</span>;
 
 function sortItems(): MenuItem[] {
-  const q = get().query, now = SORTS.find(s => s.id === q.sort)!;
-  return [...SORTS.map(s => ({ label: s.label, checked: s.id === q.sort, run: () => setQuery({ sort: s.id, desc: s.id === 'date' || s.id === 'size' }) })), 'separator',
+  const q = get().query, now = SORTS.find(s => s.id === q.sort)!, c = conversations();
+  return [{ label: q.search ? `${c.label} (not in search results)` : q.sort === 'date' ? c.label : `${c.label} (sorted by date)`, icon: c.icon, checked: c.active, disabled: c.disabled, run: c.run }, 'separator', ...SORTS.map(s => ({ label: s.label, checked: s.id === q.sort, run: () => setQuery({ sort: s.id, desc: s.id === 'date' || s.id === 'size' }) })), 'separator',
     { label: now.down, checked: q.desc, run: () => setQuery({ desc: true }) }, { label: now.up, checked: !q.desc, run: () => setQuery({ desc: false }) }, 'separator', { label: 'Filter', icon: 'filter', items: filterItems() }];
 }
 
@@ -45,53 +45,65 @@ function marked(text: string, find?: Marks['who']) {
 }
 const pathOf = (id: number) => { const names: string[] = []; for (let f = folderById(id); f && names.length < 50; f = folderById(f.parentId)) names.unshift(f.name); return names.join(' / '); };
 
-const Row = memo(function Row({ m, index, total, y, h, wide, selected, cursor, avatar, toMe, cats, marks: k, place }: { m: MessageRow; index: number; total: number; y: number; h: number; wide: boolean; selected: boolean; cursor: boolean; avatar: boolean; toMe: boolean; cats: Category[]; marks?: Marks; /** The folder it's in, when that isn't clear from the list. */ place?: string }) {
-  const t = act.only(m), who = toMe ? m.to || '(No recipient)' : senderOf(m), goes = m.sendAt && m.sendAt > Date.now() ? `Goes ${whenText(m.sendAt)}` : '';
+/** The element of a row. The newest message of an open conversation is on two of them. */
+const domId = (m: MessageRow) => `${m.within ? 'w' : 'm'}-${m.id}`;
+
+const Row = memo(function Row({ m, index, total, y, h, wide, selected, cursor, avatar, toMe, cats, marks: k, place, open }: { m: MessageRow; index: number; total: number; y: number; h: number; wide: boolean; selected: boolean; cursor: boolean; avatar: boolean; toMe: boolean; cats: Category[]; marks?: Marks; /** The folder it's in, when that isn't clear from the list. */ place?: string; /** For a conversation. */ open?: boolean }) {
+  // One row for a whole conversation tells about all of it, and otherwise about its newest message.
+  const c = m.conversation, t = act.only(m), sender = toMe && !m.within?.elsewhere ? m.to || '(No recipient)' : senderOf(m), who = c?.people.join('; ') || sender, goes = m.sendAt && m.sendAt > Date.now() ? `Goes ${whenText(m.sendAt)}` : '';
+  const all = c ? c.ids.length + c.others : 0, unread = c ? c.unread : m.isRead ? 0 : 1, flagged = c ? c.flagged.length > 0 : m.flag === 1, done = !flagged && (c ? c.done.length > 0 : m.flag === 2), important = c ? c.important > 0 : m.importance === 2, attached = c ? c.attachments > 0 : m.hasAttachments, categories = c ? Object.keys(c.categories) : m.categories;
+  const subject = c ? topicOf(m) || '(No subject)' : subjectOf(m);
   const line = goes ? <span className="mw-goes"><Icon name="mail_clock" size={14} /><span>{goes}</span></span> : marked(m.preview, k?.preview);
   const marks = <>
-    {m.importance === 2 && <Icon name="important" filled size={14} className="mw-is-high" />}{m.importance === 0 && <Icon name="arrow_down" size={14} className="mw-is-low" />}
+    {important && <Icon name="important" filled size={14} className="mw-is-high" />}{!c && m.importance === 0 && <Icon name="arrow_down" size={14} className="mw-is-low" />}
     {(m.isAnswered || m.isForwarded) && <Icon name={m.isForwarded && !m.isAnswered ? 'arrow_forward' : 'arrow_reply'} size={14} className="mw-is-replied" />}
-    {m.hasAttachments && <Icon name="attach" size={14} />}
+    {attached && <Icon name="attach" size={14} />}
   </>;
   const now = Date.now(), late = isOverdue(m, now), due = m.flag === 1 && m.flagDue !== null ? dueText(m.flagDue, now) : '';
-  const flag = m.flag === 1 ? <Icon name="flag" filled size={14} className="mw-is-flag" /> : m.flag === 2 ? <Icon name="checkmark" size={14} className="mw-is-done" /> : null;
-  const chips = m.categories.slice(0, wide ? 2 : 3).map(n => wide ? <Chip key={n} name={n} c={cats.find(c => c.name === n)} /> : <i key={n} className="mw-dot" title={n} style={{ background: cats.find(c => c.name === n)?.color ?? 'var(--text3)' }} />);
-  const label = [m.isRead ? '' : 'Unread', m.flag === 1 ? due ? `Flagged, ${late ? 'overdue' : 'due'}: ${due}` : 'Flagged' : m.flag === 2 ? 'Follow-up complete' : '', m.importance === 2 ? 'High importance' : '', who, subjectOf(m), goes, m.hasAttachments ? 'Has attachments' : '', m.isAnswered ? 'Replied' : m.isForwarded ? 'Forwarded' : '', fullTime(m.received), place && `in ${place}`, ...m.categories].filter(Boolean).join(', ');
+  const flag = flagged ? <Icon name="flag" filled size={14} className="mw-is-flag" /> : done ? <Icon name="checkmark" size={14} className="mw-is-done" /> : null;
+  const chips = categories.slice(0, wide ? 2 : 3).map(n => wide ? <Chip key={n} name={n} c={cats.find(c => c.name === n)} /> : <i key={n} className="mw-dot" title={n} style={{ background: cats.find(c => c.name === n)?.color ?? 'var(--text3)' }} />);
+  const label = [c ? `Conversation, ${plural(all, 'message')}` : '', c ? unread ? `${count(unread)} unread` : '' : unread ? 'Unread' : '', flagged ? due ? `Flagged, ${late ? 'overdue' : 'due'}: ${due}` : 'Flagged' : done ? 'Follow-up complete' : '', important ? 'High importance' : '', who, subject, goes, attached ? 'Has attachments' : '', m.isAnswered ? 'Replied' : m.isForwarded ? 'Forwarded' : '', fullTime(m.received), place && `in ${place}`, c?.others ? `${count(c.others)} in other folders` : '', ...categories].filter(Boolean).join(', ');
   const where = place && <span className="mw-in" title={pathOf(m.folderId)}>{place}</span>;
-  return <div id={`m-${m.id}`} data-index={index} role="option" aria-selected={selected} aria-posinset={index + 1} aria-setsize={total} aria-label={label}
-    className={`mw-row${wide ? ' mw-wide' : ''}${m.isRead ? '' : ' mw-unread'}${selected ? ' mw-sel' : ''}${cursor ? ' mw-cursor' : ''}`} style={{ top: y, height: h }} draggable>
+  const size = c && <span className="mw-size mw-num" title={c.others ? `${plural(all, 'message')}, ${count(c.others)} of them in other folders` : plural(all, 'message')}>{count(all)}</span>, news = c && unread > 0 && <span className="mw-news mw-num" title={`${count(unread)} unread`}>({count(unread)})</span>;
+  const dues = due && <span className={late ? 'mw-due mw-late' : 'mw-due'} title={late ? `Overdue since ${due}` : `Due: ${due}`}>{due}</span>;
+  return <div id={domId(m)} data-index={index} role="option" aria-selected={selected} aria-posinset={index + 1} aria-setsize={total} aria-label={label} aria-expanded={c ? open : undefined}
+    className={`mw-row${wide ? ' mw-wide' : ''}${m.within ? ' mw-within' : ''}${unread ? ' mw-unread' : ''}${selected ? ' mw-sel' : ''}${cursor ? ' mw-cursor' : ''}`} style={{ top: y, height: h }} draggable>
+    {c && <span className="mw-twist" title={open ? 'Close this conversation' : 'Show all messages in this conversation'}><Icon name="chevron_right" size={12} /></span>}
     {wide ? <>
-      <span className="mw-c-marks">{marks}</span><span className="mw-c-from" dir={direction(who)}>{marked(who, k?.who)}</span><span className="mw-c-subject"><span dir={direction(m.subject)}><b>{marked(subjectOf(m), k?.subject)}</b> <bdi className="mw-preview">{line}</bdi></span><span className="mw-c-cats">{due && <span className={late ? 'mw-due mw-late' : 'mw-due'}>{late ? `Overdue: ${due}` : `Due: ${due}`}</span>}{chips}</span>{where}</span>
+      <span className="mw-c-marks">{marks}</span>{c ? <span className="mw-c-from mw-c-all"><span dir={direction(who)}>{who}</span>{size}</span> : <span className="mw-c-from" dir={direction(who)}>{marked(who, k?.who)}</span>}<span className="mw-c-subject"><span dir={direction(m.within ? m.preview : m.subject)}>{!m.within && <><b>{marked(subject, k?.subject)}</b> {news && <>{news} </>}</>}<bdi className="mw-preview">{line}</bdi></span><span className="mw-c-cats">{due && <span className={late ? 'mw-due mw-late' : 'mw-due'}>{late ? `Overdue: ${due}` : `Due: ${due}`}</span>}{chips}</span>{where}</span>
       <span className="mw-c-date mw-num">{wideTime(m.received)}</span><span className="mw-c-size mw-num">{bytes(m.size)}</span><span className="mw-c-flag">{flag}</span>
+    </> : m.within ? <>
+      <span className="mw-from" dir={direction(who)}>{who}</span><span className="mw-preview" dir={direction(goes ? '' : m.preview)}>{m.isDraft && <em>[Draft] </em>}{line}</span>
+      {chips.length > 0 && <span className="mw-dots">{chips}</span>}<span className="mw-marks">{marks}{dues}{flag}</span>{where}<time className="mw-num" title={fullTime(m.received)}>{listTime(m.received)}</time>
     </> : <>
-      {avatar && <Avatar name={who} address={toMe ? m.to : m.fromAddr} size={34} />}
+      {avatar && <Avatar name={sender} address={toMe ? m.to : m.fromAddr} size={34} />}
       <span className="mw-lines">
-        <span className="mw-l1"><span className="mw-from" dir={direction(who)}>{marked(who, k?.who)}</span><span className="mw-marks">{marks}{due && <span className={late ? 'mw-due mw-late' : 'mw-due'} title={late ? `Overdue since ${due}` : `Due: ${due}`}>{due}</span>}{flag}</span></span>
-        <span className="mw-l2"><span className="mw-subject" dir={direction(m.subject)}>{m.isDraft && <em>[Draft] </em>}{marked(subjectOf(m), k?.subject)}</span>{chips.length > 0 && <span className="mw-dots">{chips}</span>}<time className="mw-num" title={fullTime(m.received)}>{listTime(m.received)}</time></span>
+        <span className="mw-l1"><span className="mw-from" dir={direction(who)}>{marked(who, k?.who)}</span>{size}<span className="mw-marks">{marks}{dues}{flag}</span></span>
+        <span className="mw-l2"><span className="mw-subject" dir={direction(subject)}>{m.isDraft && <em>[Draft] </em>}{marked(subject, k?.subject)}</span>{news}{chips.length > 0 && <span className="mw-dots">{chips}</span>}<time className="mw-num" title={fullTime(m.received)}>{listTime(m.received)}</time></span>
         {where ? <span className="mw-l3 mw-l3-in"><span className="mw-preview" dir={direction(goes ? '' : m.preview)}>{line}</span>{where}</span> : <span className="mw-l3 mw-preview" dir={direction(goes ? '' : m.preview)}>{line || <>&nbsp;</>}</span>}
       </span></>}
-    <span className="mw-quick">{quick(m.isRead ? 'Mark as unread' : 'Mark as read', m.isRead ? 'mail_unread' : 'mail_read', () => act.setRead(t, !m.isRead))}
-      {quick(m.flag === 1 ? 'Mark complete' : 'Flag this message', 'flag', () => act.cycleFlag(t), m.flag === 1, m.flag === 1 ? 'mw-is-flag' : '')}{quick('Delete', 'delete', () => void act.remove(t))}</span>
+    <span className="mw-quick">{quick(unread ? 'Mark as read' : 'Mark as unread', unread ? 'mail_read' : 'mail_unread', () => act.setRead(t, unread > 0))}
+      {quick(flagged ? 'Mark complete' : c ? 'Flag the newest message' : 'Flag this message', 'flag', () => act.cycleFlag(t), flagged, flagged ? 'mw-is-flag' : '')}{quick(c && c.ids.length > 1 ? `Delete ${plural(c.ids.length, 'message')}` : 'Delete', 'delete', () => void act.remove(t))}</span>
   </div>;
 });
 
 export function MessageList() {
   const l = useMailList();
-  const query = useStore(s => s.query), selection = useStore(s => s.selection), density = useStore(s => s.settings.density), cats = useStore(s => s.categories), folders = useStore(s => s.folders), accounts = useStore(s => s.accounts);
+  const query = useStore(s => s.query), selection = useStore(s => s.selection), density = useStore(s => s.settings.density), cats = useStore(s => s.categories), grouped = useStore(s => s.settings.conversations), elsewhere = useStore(s => s.settings.conversationsElsewhere), folders = useStore(s => s.folders), accounts = useStore(s => s.accounts);
   const box = useRef<HTMLDivElement>(null), pane = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 330, h: 600 });
   const [, redraw] = useState(0);
-  const wide = size.w >= WIDE, rowH = (wide ? LINE : ROW)[density], headH = wide ? 28 : 30;
+  const wide = size.w >= WIDE, rowH = (wide ? LINE : ROW)[density], headH = wide ? 28 : 30, lineH = (wide ? LINE : WITHIN)[density];
   const view = l.viewH, map = useMemo(() => new ScrollMap(l.geo.height, view), [l.geo, view]);
   // `last` is where the scrollbar is; `shift` turns list positions into positions inside the scrolled element.
   const at = useRef({ last: 0, shift: 0, idle: 0, first: -1, end: -1 });
 
-  useEffect(() => { void list.open(query); }, [query]);
+  useEffect(() => { void list.open(query); }, [query, grouped, elsewhere]);
   useLayoutEffect(() => {
     const o = new ResizeObserver(() => { const el = box.current!; if (el.clientHeight) setSize(s => { const n = { w: pane.current!.clientWidth, h: el.clientHeight }; return n.w === s.w && n.h === s.h ? s : n; }); });
     o.observe(box.current!); return () => o.disconnect();
   }, []);
-  useLayoutEffect(() => { list.resize(size.h, rowH, headH); }, [size.h, rowH, headH]);
+  useLayoutEffect(() => { list.resize(size.h, rowH, headH, lineH); }, [size.h, rowH, headH, lineH]);
 
   const place = useCallback(() => {
     const el = box.current!, to = map.toScroll(list.top), a = at.current;
@@ -128,33 +140,39 @@ export function MessageList() {
   const folder = folders.find(f => f.id === query.folder), role = folder?.role, toMe = role === 'sent' || role === 'drafts' || role === 'outbox';
   const found = l.q.search ? l.layout?.found : undefined, words = found?.words.length ? JSON.stringify(found.words) : '';
   const marks = useMemo(() => words ? marksFor(JSON.parse(words) as SearchWord[], toMe) : undefined, [words, toMe]);
-  const placeOf = (m: MessageRow) => l.q.search && ((l.q.scope ?? 'folder') !== 'folder' || (l.q.folder !== 'inboxes' && m.folderId !== l.q.folder)) ? folders.find(f => f.id === m.folderId)?.name : undefined;
+  const placeOf = (m: MessageRow) => m.within?.elsewhere || l.q.search && ((l.q.scope ?? 'folder') !== 'folder' || (l.q.folder !== 'inboxes' && m.folderId !== l.q.folder)) ? folders.find(f => f.id === m.folderId)?.name : undefined;
   const spots = l.geo.spots(l.top - 240, l.top + l.viewH + 240), shift = at.current.shift;
   useArrive(box, `${query.folder} ${query.filter} ${query.sort} ${query.desc}`, el => [el.firstElementChild!]);
-  useGlide(spots.flatMap(s => { const m = s.kind === 'head' ? undefined : l.row(s.index); return m ? [{ id: `m-${m.id}`, y: s.y + shift }] : []; }), `${l.top} ${l.viewH} ${rowH} ${JSON.stringify(query)}`);
-  const cur = l.cursor, curId = cur && 'row' in cur ? l.row(cur.row)?.id : undefined;
+  useGlide(spots.flatMap(s => { const m = s.kind === 'head' ? undefined : l.row(s.index); return m ? [{ id: domId(m), y: s.y + shift }] : []; }), `${l.top} ${l.viewH} ${rowH} ${!!l.q.conversations} ${JSON.stringify(query)}`);
+  const cur = l.cursor, curRow = cur && 'row' in cur ? l.row(cur.row) : undefined;
+  // A conversation is selected once all its messages are. Of an open one with a single message here, that message can be selected by itself.
+  const chosen = (m: MessageRow) => { const c = m.conversation; return !c ? picked.has(m.id) : c.ids.every(i => picked.has(i)) && !(c.ids.length === 1 && curRow?.within?.id === c.id); };
 
   const hit = (e: { target: EventTarget }) => { const el = (e.target as HTMLElement).closest<HTMLElement>('[data-index]'); return el ? Number(el.dataset.index) : -1; };
+  const arrow = (e: { target: EventTarget }) => (e.target as HTMLElement).closest('.mw-twist') ? l.row(hit(e))?.conversation : undefined;
   const down = (e: React.PointerEvent) => {
-    const i = hit(e); if (i < 0) return;
-    const id = l.row(i)?.id;
+    const i = hit(e); if (i < 0 || e.button === 0 && arrow(e)) return;
+    const m = l.row(i), id = m?.id;
     // A plain press on something already selected waits for the click, so a group of messages can be dragged.
-    if (id !== undefined && picked.has(id) && !mod(e) && !e.shiftKey) { void l.pick({ row: i }, picked.size > 1 ? 'focus' : 'only', id); return; }
+    if (m && chosen(m) && !mod(e) && !e.shiftKey) { void l.pick({ row: i }, picked.size > 1 ? 'focus' : 'only', id); return; }
     if (e.button === 2) { void l.pick({ row: i }, 'only', id); return; }
     if (e.button === 0) void l.pick({ row: i }, e.shiftKey ? (mod(e) ? 'add' : 'range') : mod(e) ? 'toggle' : 'only', id).then(() => l.reveal());
   };
-  const click = (e: React.MouseEvent) => { const i = hit(e), id = i < 0 ? undefined : l.row(i)?.id; if (id !== undefined && picked.size > 1 && picked.has(id) && !mod(e) && !e.shiftKey) void l.pick({ row: i }, 'only', id); };
+  const click = (e: React.MouseEvent) => {
+    const i = hit(e), m = i < 0 ? undefined : l.row(i), c = arrow(e); if (c) { l.expand(c.id, !l.isOpen(c.id)); return; }
+    if (m && picked.size > 1 && chosen(m) && !mod(e) && !e.shiftKey) void l.pick({ row: i }, 'only', m.id);
+  };
   const menu = (e: React.MouseEvent) => {
     e.preventDefault();
     if (e.type === 'contextmenu' && hit(e) < 0 && !(e.target as HTMLElement).matches('[role=listbox]')) return;
     const t = act.selected(); if (!t.ids.length) return;
     let point = { x: e.clientX, y: e.clientY };
-    if (hit(e) < 0) { const r = document.getElementById(`m-${get().focused}`)?.getBoundingClientRect(); if (r) point = { x: r.left + 24, y: r.top + r.height / 2 }; }
+    if (hit(e) < 0) { const r = document.getElementById(curRow ? domId(curRow) : `m-${get().focused}`)?.getBoundingClientRect(); if (r) point = { x: r.left + 24, y: r.top + r.height / 2 }; }
     openMenu(point, act.messageMenu(t));
   };
   const drag = (e: React.DragEvent) => {
     const i = hit(e), m = i < 0 ? undefined : l.row(i); if (!m) { e.preventDefault(); return; }
-    const t = picked.has(m.id) ? act.selected() : act.only(m);
+    const t = chosen(m) ? act.selected() : act.only(m);
     e.dataTransfer.effectAllowed = 'copyMove'; e.dataTransfer.setData('application/x-outlookout-messages', JSON.stringify(t.ids));
     const ghost = document.createElement('div'); ghost.className = 'mw-drag-ghost'; ghost.textContent = t.ids.length === 1 ? subjectOf(m) : `${count(t.ids.length)} messages`;
     document.body.append(ghost); e.dataTransfer.setDragImage(ghost, 12, 12); setTimeout(() => ghost.remove());
@@ -172,18 +190,18 @@ export function MessageList() {
       </div>
       <button type="button" className="mw-list-sort" aria-haspopup="menu" onClick={e => openMenu(e.currentTarget, sortItems())}><span>By {sort.label}</span> <Icon name={query.desc ? 'arrow_down' : 'arrow_up'} size={14} /></button>
     </div>
-    {wide && <div className="mw-cols" aria-hidden={!l.total}><span className="mw-c-marks" />{col('from', 'mw-c-from')}{col('subject', 'mw-c-subject')}{col('date', 'mw-c-date', 'Received')}{col('size', 'mw-c-size')}<span className="mw-c-flag"><Icon name="flag" size={12} /></span></div>}
+    {wide && <div className={`mw-cols${l.q.conversations ? ' mw-grouped' : ''}`} aria-hidden={!l.total}><span className="mw-c-marks" />{col('from', 'mw-c-from')}{col('subject', 'mw-c-subject')}{col('date', 'mw-c-date', 'Received')}{col('size', 'mw-c-size')}<span className="mw-c-flag"><Icon name="flag" size={12} /></span></div>}
     {found && l.total > 0 && (found.notes.length > 0 || found.aside > 0) && <div className="mw-list-note">{found.notes.map(n => <p key={n}><Icon name="info" size={14} /><span>{n}</span></p>)}
       {found.aside > 0 && <p><span>{plural(found.aside, 'more result')} in Junk Email and Deleted Items.</span> <button type="button" className="mw-link" onClick={() => setQuery({ everywhere: true })}>Show</button></p>}</div>}
-    <div className="mw-list-scroll" ref={box} data-pane="list" role="listbox" aria-multiselectable tabIndex={0} aria-label={query.search ? 'Search results' : `Messages in ${folder?.name ?? 'All Inboxes'}`} aria-activedescendant={curId !== undefined ? `m-${curId}` : cur && 'head' in cur ? `g-${cur.head}` : undefined} aria-busy={!l.layout}
-      onKeyDown={e => { if (e.key === 'Escape' && query.search) { e.preventDefault(); e.stopPropagation(); leaveSearch(); } else if (listKey(e)) e.stopPropagation(); }} onPointerDown={down} onClick={click} onDoubleClick={e => { const m = l.row(hit(e)); if (m) act.openInWindow(m); }} onContextMenu={menu} onDragStart={drag}>
+    <div className={`mw-list-scroll${l.q.conversations ? ' mw-grouped' : ''}`} ref={box} data-pane="list" role="listbox" aria-multiselectable tabIndex={0} aria-label={query.search ? 'Search results' : `Messages in ${folder?.name ?? 'All Inboxes'}`} aria-activedescendant={curRow ? domId(curRow) : cur && 'head' in cur ? `g-${cur.head}` : undefined} aria-busy={!l.layout}
+      onKeyDown={e => { if (e.key === 'Escape' && query.search) { e.preventDefault(); e.stopPropagation(); leaveSearch(); } else if (listKey(e)) e.stopPropagation(); }} onPointerDown={down} onClick={click} onDoubleClick={e => { const m = l.row(hit(e)); if (m && !arrow(e)) act.openInWindow(m); }} onContextMenu={menu} onDragStart={drag}>
       <div className="mw-list-inner" style={{ height: map.height }}>
         {spots.map(s => {
-          if (s.kind === 'head') { const b = l.geo.blocks[s.group]!; return <div key={`g${b.key}`} id={`g-${s.group}`} role="option" aria-selected={!!cur && 'head' in cur && cur.head === s.group} aria-expanded={b.open} aria-label={`${b.label}, ${count(b.count)}`} className={`mw-group${cur && 'head' in cur && cur.head === s.group ? ' mw-cursor' : ''}`} style={{ top: s.y + shift, height: headH }} onClick={() => l.toggleGroup(s.group)}>
-            <Icon name="chevron_right" size={12} /><span>{b.label}</span>{!b.open && <span className="mw-num"> ({count(b.count)})</span>}</div>; }
+          if (s.kind === 'head') { const b = l.geo.blocks[s.group]!; return <div key={`g${b.key}`} id={`g-${s.group}`} role="option" aria-selected={!!cur && 'head' in cur && cur.head === s.group} aria-expanded={b.open} aria-label={`${b.label}, ${count(b.shown)}`} className={`mw-group${cur && 'head' in cur && cur.head === s.group ? ' mw-cursor' : ''}`} style={{ top: s.y + shift, height: headH }} onClick={() => l.toggleGroup(s.group)}>
+            <Icon name="chevron_right" size={12} /><span>{b.label}</span>{!b.open && <span className="mw-num"> ({count(b.shown)})</span>}</div>; }
           const m = l.row(s.index), y = s.y + shift;
-          return m ? <Row key={m.id} m={m} index={s.index} total={l.total} y={y} h={rowH} wide={wide} selected={picked.has(m.id)} cursor={m.id === curId} avatar={density === 'roomy' && !wide} toMe={toMe} cats={cats} marks={marks} place={placeOf(m)} />
-            : <div key={`s${s.index}`} className="mw-row mw-skeleton" style={{ top: y, height: rowH }} aria-hidden="true"><i /><i /><i /></div>;
+          return m ? <Row key={domId(m)} m={m} index={s.index} total={l.total} y={y} h={l.geo.heightOf(s.index)} wide={wide} open={m.conversation && l.isOpen(m.conversation.id)} selected={chosen(m) || !!m.conversation && !m.conversation.open && m.conversation.ids.some(i => picked.has(i))} cursor={m === curRow} avatar={density === 'roomy' && !wide} toMe={toMe} cats={cats} marks={marks} place={placeOf(m)} />
+            : <div key={`s${s.index}`} className="mw-row mw-skeleton" style={{ top: y, height: l.geo.heightOf(s.index) }} aria-hidden="true"><i /><i /><i /></div>;
         })}
         {!l.layout && Array.from({ length: Math.ceil(l.viewH / rowH) }, (_, i) => <div key={i} className="mw-row mw-skeleton" style={{ top: headH + i * rowH, height: rowH }} aria-hidden="true"><i /><i /><i /></div>)}
       </div>

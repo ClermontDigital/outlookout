@@ -5,14 +5,21 @@ import type { MenuItem } from '../lib/ui.tsx';
 import { offerUndo, undo, undoName } from '../lib/undo.ts';
 import { byRole, folderById, inTrash, isMailbox, moveItems, noteRecent } from './folders.ts';
 import { followUps } from './followup.ts';
-import { plural, senderOf } from './format.ts';
+import { plural, senderOf, topicOf } from './format.ts';
 import { list, setQuery } from './list.ts';
 import { setUi } from './ui-state.ts';
 
 /** What a command acts on: the list's selection, or the one message in its own window. */
-export interface Target { ids: number[]; rows: MessageRow[]; /** Runs once the messages have left the folder. */ gone?: () => void }
-export const selected = (): Target => { const ids = get().selection; return { ids, rows: ids.map(i => list.byId(i)).filter((r): r is MessageRow => !!r) }; };
-export const only = (row: MessageRow): Target => ({ ids: [row.id], rows: [row] });
+export interface Target {
+  ids: number[]; /** What is at hand of them. A conversation that is among them as a whole is one row. */ rows: MessageRow[];
+  /** The one message that is meant where there can only be one, as for a reply: the only one, or the newest of the conversation. */ one?: number;
+  /** Runs once the messages have left the folder. */ gone?: () => void;
+}
+export const selected = (): Target => { const ids = get().selection; return { ids, rows: list.known(ids), one: list.shown(ids) ?? undefined }; };
+export const only = (row: MessageRow): Target => ({ ids: row.conversation?.ids ?? [row.id], rows: [row], one: row.id });
+const single = (t: Target) => t.one === undefined ? undefined : t.rows.find(r => r.id === t.one) ?? list.byId(t.one);
+/** Whether the rows tell about every one of the messages. */
+const complete = (t: Target) => t.rows.reduce((n, r) => n + (r.conversation?.ids.length ?? 1), 0) === t.ids.length;
 
 const items = (t: Target) => plural(t.ids.length, 'message');
 const folderOf = (t: Target): Folder | undefined => folderById(t.rows[0]?.folderId ?? get().query.folder);
@@ -34,7 +41,7 @@ async function leave(t: Target, work: () => Promise<number | null>, done: string
 export async function remove(t: Target, permanent = false) {
   if (!t.ids.length) return;
   // Where they are decides what to ask. The list may not have all of them at hand, and may be showing another folder by now, so then the engine is asked.
-  const places = t.rows.length === t.ids.length ? t.rows.map(r => r.folderId) : await attempt(call('messages.folders', t.ids)); if (!places?.length) return;
+  const places = complete(t) ? t.rows.map(r => r.folderId) : await attempt(call('messages.folders', t.ids)); if (!places?.length) return;
   // From the Outbox it's for good as well. Search results can hold some of each.
   const roleOf = (id: number | 'inboxes' | undefined) => inTrash(id) ? 'trash' : folderById(id ?? null)?.role;
   const roles = places.map(roleOf), unsent = roles.includes('outbox'), some = permanent || unsent || roles.includes('trash'), forGood = permanent || some && roles.every(r => r === 'trash' || r === 'outbox');
@@ -51,34 +58,38 @@ export async function copy(t: Target, folderId: number) {
   const undo = t.ids.length ? await attempt(call('messages.copy', t.ids, folderId)) : undefined;
   if (undo !== undefined) offerUndo(`${items(t)} copied to ${folderById(folderId)?.name ?? 'the folder'}`, undo);
 }
-export const pickCopy = (t: Target) => { const from = new Set(t.rows.map(r => r.folderId)); if (t.ids.length) setUi({ picker: { title: t.ids.length === 1 ? 'Copy message' : `Copy ${items(t)}`, ok: 'Copy', accountId: accountOf(t), exclude: from.size === 1 && t.rows.length === t.ids.length ? [...from] : [], pick: id => { noteRecent(id); void copy(t, id); } } }); };
+export const pickCopy = (t: Target) => { const from = new Set(t.rows.map(r => r.folderId)); if (t.ids.length) setUi({ picker: { title: t.ids.length === 1 ? 'Copy message' : `Copy ${items(t)}`, ok: 'Copy', accountId: accountOf(t), exclude: from.size === 1 && complete(t) ? [...from] : [], pick: id => { noteRecent(id); void copy(t, id); } } }); };
 export const pickMove = (t: Target) => { if (t.ids.length) setUi({ picker: { title: t.ids.length === 1 ? 'Move message' : `Move ${items(t)}`, ok: 'Move', accountId: accountOf(t), pick: id => void move(t, id) } }); };
 
-export function setRead(t: Target, isRead: boolean) { if (t.ids.length) { if (!isRead && t.ids.length === 1) list.keepUnread = t.ids[0]!; list.patch(t.ids, { isRead }); void attempt(call('messages.setRead', t.ids, isRead)); } }
-export const anyUnread = (t: Target) => t.rows.some(r => !r.isRead);
+export function setRead(t: Target, isRead: boolean) { if (t.ids.length) { if (!isRead && t.one !== undefined) list.keepUnread = t.one; list.patch(t.ids, { isRead }); void attempt(call('messages.setRead', t.ids, isRead)); } }
+export const anyUnread = (t: Target) => t.rows.some(r => r.conversation ? r.conversation.unread > 0 : !r.isRead);
 export const toggleRead = (t: Target) => setRead(t, anyUnread(t));
+/** As Outlook does it: a flag on a conversation goes on its newest message, and what is done to that flag is done to the message that has it. */
+function flagged(t: Target, flag: FlagState) {
+  const all = t.rows.flatMap(r => r.conversation ?? []), inOne = new Set(all.flatMap(c => c.ids));
+  return [...t.ids.filter(i => !inOne.has(i)), ...all.flatMap(c => { const has = flag === 0 ? [...c.flagged, ...c.done] : c.flagged; return has.length ? has : [c.ids[0]!]; })];
+}
 export function setFlag(t: Target, flag: FlagState, when?: Partial<FollowUp>) {
-  if (!t.ids.length) return;
-  list.patch(t.ids, { flag, ...(flag === 0 ? { flagStart: null, flagDue: null, remindAt: null } : flag === 2 ? { remindAt: null } : when) });
-  void attempt(call('messages.setFlag', t.ids, flag, when));
+  const ids = flagged(t, flag); if (!ids.length) return;
+  list.patch(ids, { flag, ...(flag === 0 ? { flagStart: null, flagDue: null, remindAt: null } : flag === 2 ? { remindAt: null } : when) });
+  void attempt(call('messages.setFlag', ids, flag, when));
 }
 /** One click flags; the next marks it done; the next flags it again. */
-export const cycleFlag = (t: Target) => setFlag(t, t.rows.some(r => r.flag !== 1) ? 1 : 2);
+export const cycleFlag = (t: Target) => setFlag(t, t.rows.some(r => r.conversation ? !r.conversation.flagged.length : r.flag !== 1) ? 1 : 2);
 
+const isAll = (r: MessageRow, name: string) => r.conversation ? r.conversation.categories[name] === r.conversation.ids.length : r.categories.includes(name);
+const hasAny = (r: MessageRow) => r.conversation ? Object.keys(r.conversation.categories).length > 0 : r.categories.length > 0;
 export async function categorize(t: Target, name: string | null) {
   if (!t.ids.length) return;
   // Shown straight away if everything it takes to know the outcome is here.
-  if (t.rows.length === t.ids.length) {
-    const on = t.rows.some(r => name !== null && !r.categories.includes(name));
-    for (const r of t.rows) list.patch([r.id], { categories: name === null ? [] : on ? [...new Set([...r.categories, name])] : r.categories.filter(c => c !== name) });
-  }
+  if (complete(t)) list.patch(t.ids, {}, { name, on: name !== null && t.rows.some(r => !isAll(r, name)) });
   await attempt(call('messages.categorize', t.ids, name));
 }
 
 export function compose(mode: ComposeMode, t?: Target) {
   const from = (id?: string) => get().accounts.find(a => a.id === id && isMailbox(a))?.id;
   if (mode === 'new') void attempt(call('host.compose', { mode, accountId: from(folderById(get().query.folder)?.accountId) }));
-  else if (t?.ids.length === 1) void attempt(call('host.compose', { mode, sourceId: t.ids[0]! }));
+  else if (t?.one !== undefined) void attempt(call('host.compose', { mode, sourceId: t.one }));
   else if (mode === 'forward' && t?.ids.length) {
     const slow = setTimeout(() => toast('Downloading these messages first. The new message opens when they’re here.'), 1500);
     void attempt(call('host.compose', { mode, attach: t.ids, accountId: from(accountOf(t)) })).finally(() => clearTimeout(slow));
@@ -86,10 +97,10 @@ export function compose(mode: ComposeMode, t?: Target) {
 }
 export function openInWindow(row: MessageRow) { void attempt(call(row.isDraft ? 'host.openCompose' : 'host.openMessage', row.id)); }
 export async function print(t: Target) {
-  const n = t.ids.length; if (!n) return;
+  const ids = t.one !== undefined ? [t.one] : t.ids, n = ids.length; if (!n) return;
   if (n > 200) { toast('That’s a lot of paper. Choose up to 200 messages to print at a time.'); return; }
   if (n > 20 && !await call('host.confirm', { message: `Print ${n} messages?`, detail: 'Each one starts on a new sheet of paper.', ok: 'Print' })) return;
-  void attempt(call('host.print', t.ids));
+  void attempt(call('host.print', ids));
 }
 export async function saveAs(row: MessageRow) {
   const text = await attempt(call('messages.source', row.id));
@@ -110,8 +121,8 @@ export function ruleFor(t: Target) {
 // ---- menus --------------------------------------------------------------------------------------
 export function categoryItems(t: Target): MenuItem[] {
   const none = !t.ids.length;
-  return [{ label: 'Clear all categories', icon: 'dismiss', disabled: none || !t.rows.some(r => r.categories.length), run: () => void categorize(t, null) }, 'separator',
-    ...get().categories.map(c => ({ label: c.name, swatch: c.color, disabled: none, checked: t.rows.length && t.rows.every(r => r.categories.includes(c.name)) ? true : undefined, run: () => void categorize(t, c.name) })),
+  return [{ label: 'Clear all categories', icon: 'dismiss', disabled: none || !t.rows.some(hasAny), run: () => void categorize(t, null) }, 'separator',
+    ...get().categories.map(c => ({ label: c.name, swatch: c.color, disabled: none, checked: t.rows.length && t.rows.every(r => isAll(r, c.name)) ? true : undefined, run: () => void categorize(t, c.name) })),
     'separator', { label: 'Manage categories…', icon: 'tag', run: () => openDialog('categories') }];
 }
 /** The follow-up menu, for messages here and in Tasks. now: the days a flagged one has. */
@@ -122,7 +133,10 @@ export function followItems(set: (flag: FlagState, when?: Partial<FollowUp>) => 
     { label: 'Custom…', icon: 'calendar_month', disabled: none, run: () => void own(false) }, 'separator', { label: 'Add reminder…', icon: 'alert', disabled: none, run: () => void own(true) },
     { label: 'Mark complete', icon: 'checkmark', disabled: none, run: () => set(2) }, { label: 'Clear flag', icon: 'flag_off', disabled: none || !flagged, run: () => set(0) }];
 }
-export function flagItems(t: Target): MenuItem[] { const m = t.rows.find(r => r.flag); return followItems((flag, when) => setFlag(t, flag, when), () => m ?? null, Boolean(m), !t.ids.length); }
+export function flagItems(t: Target): MenuItem[] {
+  const id = t.rows.flatMap(r => r.conversation ? [...r.conversation.flagged, ...r.conversation.done] : r.flag ? r.id : [])[0];
+  return followItems((flag, when) => setFlag(t, flag, when), () => id === undefined ? null : t.rows.find(r => r.id === id) ?? list.byId(id) ?? call('messages.get', id), id !== undefined, !t.ids.length);
+}
 export const inJunk = (t: Target) => folderOf(t)?.role === 'junk';
 export function junkItems(t: Target): MenuItem[] {
   const none = !t.ids.length, j = inJunk(t);
@@ -136,7 +150,7 @@ export const moveMenu = (t: Target): MenuItem[] => t.ids.length ? [...moveItems(
 
 /** The message list's right-click menu, in Outlook's order. */
 export function messageMenu(t: Target): MenuItem[] {
-  const one = t.ids.length === 1 ? t.rows[0] : undefined, unread = anyUnread(t), several = t.ids.length > 1;
+  const one = single(t), unread = anyUnread(t), several = t.ids.length > 1 && t.one === undefined;
   return [
     ...(one ? [{ label: 'Open', icon: 'mail_read', run: () => openInWindow(one) }, { label: 'Quick print', icon: 'print', shortcut: shortcut('Ctrl+P'), run: () => void print(t) },
       ...(document.querySelector('.mw-msg-body > iframe') ? [{ label: 'Find in this message', icon: 'search', shortcut: 'F4', run: () => command('find') }] : []), 'separator' as const,
@@ -146,7 +160,7 @@ export function messageMenu(t: Target): MenuItem[] {
     { label: unread ? 'Mark as read' : 'Mark as unread', icon: unread ? 'mail_read' : 'mail_unread', run: () => setRead(t, unread) },
     { label: 'Categorize', icon: 'tag', items: categoryItems(t) }, { label: 'Follow up', icon: 'flag', items: flagItems(t) }, 'separator',
     ...(one ? [{ label: 'Find related', icon: 'search', items: [
-      { label: 'Messages in this conversation', run: () => setQuery({ search: `subject:"${one.subject.replace(/^((re|fw|fwd|aw|sv):\s*)+/i, '').replace(/"/g, '')}"`, scope: 'account' }) },
+      { label: 'Messages in this conversation', run: () => setQuery({ search: `subject:"${topicOf(one).replace(/"/g, '')}"`, scope: 'account' }) },
       { label: 'Messages from this sender', run: () => setQuery({ search: `from:${one.fromAddr}`, scope: 'account' }) }] as MenuItem[] }] : []),
     { label: 'Rules', icon: 'mail_settings', items: ruleItems(t) }, { label: 'Move', icon: 'folder_arrow_right', items: moveMenu(t) }, { label: 'Junk', icon: 'mail_prohibited', items: junkItems(t) }, 'separator',
     ...(one ? [{ label: 'Save as…', icon: 'save', run: () => void saveAs(one) }] : []),

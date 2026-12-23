@@ -52,7 +52,7 @@ function useSettled(id: number | null) {
 
 export function ReadingPane() {
   const l = useMailList(), selection = useStore(s => s.selection), seconds = useStore(s => s.settings.markReadSeconds);
-  const id = selection.length === 1 ? selection[0]! : null, shown = useSettled(id), auto = l.auto;
+  const id = l.shown(selection), shown = useSettled(id), auto = l.auto;
   useEffect(() => {
     if (id === null || auto || seconds < 0) return;
     const t = setTimeout(() => {
@@ -63,7 +63,7 @@ export function ReadingPane() {
     }, seconds * 1000);
     return () => clearTimeout(t);
   }, [id, auto, seconds]);
-  if (selection.length > 1) return <Many n={selection.length} />;
+  if (selection.length > 1 && id === null) return <Many n={selection.length} />;
   if (id === null || shown === null) return <div className="mw-reading mw-none"><Icon name="mail" size={56} /><p>{l.total ? 'Select an item to read' : 'Nothing to read here'}</p></div>;
   return <Message id={shown} row={l.byId(shown)} />;
 }
@@ -79,7 +79,7 @@ function Many({ n }: { n: number }) {
       <Button icon={unread ? 'mail_read' : 'mail_unread'} onClick={() => act.setRead(t, unread)}>{unread ? 'Mark as read' : 'Mark as unread'}</Button>
       <Button icon="flag" onClick={e => openMenu(e.currentTarget, act.flagItems(t))}>Follow up</Button><Button icon="tag" onClick={e => openMenu(e.currentTarget, act.categoryItems(t))}>Categorize</Button>
     </div>
-    <button type="button" className="mw-link" onClick={() => { const f = get().focused; if (f !== null) set({ selection: [f] }); }}>Cancel selection</button>
+    <button type="button" className="mw-link" onClick={() => { const f = get().focused; if (list.q.conversations && list.cursor) void list.pick(list.cursor); else if (f !== null) set({ selection: [f] }); }}>Cancel selection</button>
   </div>;
 }
 

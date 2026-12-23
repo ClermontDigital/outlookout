@@ -36,7 +36,7 @@ export function messageKey({ key: k, mod, shift, alt, ctrl }: Press, t: act.Targ
   else if (k === 'q' && !isMac) act.setRead(t, true);
   else if (k === 'u') act.setRead(t, false);
   else if (k === 'p') void act.print(t);
-  else if (k === 'o' && t.rows[0]) act.openInWindow(t.rows[0]);
+  else if (k === 'o' && t.rows[0]) act.openInWindow(t.rows.find(r => r.id === t.one) ?? t.rows[0]);
   else return false;
   return true;
 }
@@ -80,8 +80,8 @@ async function inTurn(work: () => Promise<unknown>) {
 export const turnPage = (id: number, pages: number) => inTurn(() => call('host.turnPage', id, pages));
 /** The space bar: down the open message a page at a time, and from its end on to the next message. With Shift, back up. */
 const readOn = (d: 1 | -1) => inTurn(async () => {
-  const { selection } = get(), nothing = !document.querySelector('.mw-reading') || document.querySelector('.mw-body-note');
-  if (selection.length === 1 && (nothing || await call('host.turnPage', selection[0]!, d) === 'end')) await list.go(d > 0 ? 'down' : 'up');
+  const id = list.shown(get().selection), nothing = !document.querySelector('.mw-reading') || document.querySelector('.mw-body-note');
+  if (id !== null && (nothing || await call('host.turnPage', id, d) === 'end')) await list.go(d > 0 ? 'down' : 'up');
 });
 const MOVES: Record<string, number> = { PageDown: 1, PageUp: -1, ArrowDown: .1, ArrowUp: -.1, End: 1e6, Home: -1e6 };
 /** The keys that scroll, while the reading pane itself has the keyboard. In the message's text they work by themselves. */
@@ -136,6 +136,14 @@ export function useMainKeys() {
   }), []);
 }
 
+/** Right opens a conversation and then goes to its first message. Left goes back to the conversation and then closes it. */
+function inConversation(row: number, right: boolean): boolean {
+  const m = list.row(row), id = m?.conversation?.id, to = right ? id !== undefined && m!.conversation!.open ? row + 1 : -1 : list.headAbove(row);
+  if (to >= 0 && (right || m?.within)) { void list.pick({ row: to }); list.reveal(); return true; }
+  if (id === undefined || !right && !list.isOpen(id)) return false;
+  list.expand(id, right); return true;
+}
+
 /** Keys while the message list has the focus. */
 export function listKey(e: React.KeyboardEvent): boolean {
   const how = e.shiftKey ? (mod(e) ? 'add' : 'range') : mod(e) ? 'focus' : 'only', c = list.cursor;
@@ -145,7 +153,8 @@ export function listKey(e: React.KeyboardEvent): boolean {
   else if (e.key === ' ' && mod(e) && c && 'row' in c) void list.pick(c, 'toggle');
   else if (e.key === ' ' && !mod(e) && !e.altKey && !(c && 'head' in c)) void readOn(e.shiftKey ? -1 : 1);
   else if (c && 'head' in c && (e.key === 'Enter' || e.key === 'ArrowRight' || e.key === ' ')) { list.toggleGroup(c.head, true); void list.pick({ row: list.geo.blocks[c.head]!.start }).then(() => list.reveal()); }
-  else if (c && 'row' in c && e.key === 'ArrowLeft') { const g = list.geo.groupOf(c.row); if (!list.geo.blocks[g]?.head) return false; list.toggleGroup(g, false); void list.pick({ head: g }); list.reveal(); }
+  else if (c && 'row' in c && (e.key === 'ArrowRight' || e.key === 'ArrowLeft') && inConversation(c.row, e.key === 'ArrowRight')) { /* done */ }
+  else if (c && 'row' in c && e.key === 'ArrowLeft') { const g = list.geo.headOf(c.row); if (g < 0) return false; list.toggleGroup(g, false); void list.pick({ head: g }); list.reveal(); }
   else if (c && 'row' in c && e.key === 'Enter' && !mod(e)) { const r = list.row(c.row); if (r) act.openInWindow(r); }
   else return false;
   e.preventDefault();
