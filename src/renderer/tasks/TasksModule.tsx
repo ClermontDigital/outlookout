@@ -105,7 +105,7 @@ export default function TasksModule() {
                   : <button tabIndex={tab} className={'icon-btn star' + (t.importance === 2 ? ' on' : '')} aria-pressed={t.importance === 2} aria-label="High importance" title="High importance" onClick={e => { e.stopPropagation(); void change(t, { importance: t.importance === 2 ? 1 : 2 }); }}><Icon name="star" filled={t.importance === 2} size={16} /></button>}</span>
               </div>;
             })}
-            {unfolded && rest > 0 && <div role="row"><div role="gridcell" aria-colspan={4}><button className="task-more" onClick={() => setMost(n => n + STEP)}>Show {Math.min(rest, STEP).toLocaleString()} more<span className="mod-count">{rest.toLocaleString()} not shown</span></button></div></div>}
+            {unfolded && rest > 0 && <div role="row"><div role="gridcell" aria-colspan={4}><button className="task-more" onClick={() => setMost(n => n + STEP)}>Show {Math.min(rest, STEP).toLocaleString()} more{rest > STEP && <span className="mod-count">{rest.toLocaleString()} not shown</span>}</button></div></div>}
           </div>;
         })}</div>}
     </section>
