@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { Worker } from 'node:worker_threads';
 import { buildReply, expand, parseIcs, readEvents, readInvite, writeIcs } from '../../src/engine/ics.ts';
 import { zone, zoneFromCities, zoneName } from '../../src/engine/timezones.ts';
 
@@ -137,4 +138,34 @@ test('cancellations, odd input and things that are not invitations', () => {
   assert.equal(readInvite(cal(`${base}\nRRULE:FREQ=WEEKLY`))!.recurring, true);
   const c = parseIcs(cal('DTSTART:20260701T000000Z\nX-A;P="a:b;c":v:1')).children[0]!;
   assert.deepEqual(parseIcs(writeIcs(c)).children[0], c);
+});
+
+/** Reads an invitation in a thread that is stopped when its time is up: an endless loop can't be timed from the inside. */
+const quickly = (ics: string, seconds = 6) => new Promise<ReturnType<typeof readInvite>>((ok, no) => {
+  const w = new Worker(`const { workerData: d, parentPort: p } = require('node:worker_threads'); import(d.url).then(m => p.postMessage(m.readInvite(d.ics)))`, { eval: true, workerData: { url: new URL('../../src/engine/ics.ts', import.meta.url).href, ics } });
+  const t = setTimeout(() => { void w.terminate(); no(new Error(`still running after ${seconds} seconds`)); }, seconds * 1000);
+  w.on('message', v => { clearTimeout(t); void w.terminate(); ok(v); }); w.on('error', e => { clearTimeout(t); no(e); });
+});
+const odd = (rule: string, start = '20200101', parts = 1) => `BEGIN:VTIMEZONE\r\nTZID:Odd\r\n${`BEGIN:STANDARD\r\nDTSTART:${start}T000000\r\nTZOFFSETFROM:+0000\r\nTZOFFSETTO:+0100\r\nRRULE:${rule}\r\nEND:STANDARD\r\n`.repeat(parts)}END:VTIMEZONE\r\n`;
+const everyDay = Array.from({ length: 107 }, (_, i) => ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'].map(d => `${i - 53 || ''}${d}`)).flat().join(',');
+for (const [what, ics] of Object.entries({
+  'a time zone whose rule never comes round': cal('DTSTART;TZID=Odd:20261224T100000', 'REQUEST', odd('FREQ=WEEKLY;BYDAY=MO;INTERVAL=1286742750677286')),
+  'thousands of skipped dates in a zone that changes every day': cal(`DTSTART;TZID=Odd:20261224T100000\nEXDATE;TZID=Odd:${'20261225T100000,'.repeat(5000)}`, 'REQUEST', odd('FREQ=DAILY;COUNT=99999999', '00010101')),
+  'a zone with every rule there is': cal('DTSTART;TZID=Odd:20261224T100000', 'REQUEST', odd(`FREQ=YEARLY;COUNT=99999;BYMONTHDAY=31;BYMONTH=2;BYDAY=${everyDay}`, '00010101', 190)),
+  'a line of nothing but spaces': cal('DTSTART;TZID=Odd:20261224T100000', 'REQUEST', odd('FREQ=DAILY')).replace('UID', `X;A=${' '.repeat(1e6)}\r\nUID`),
+  'parts inside parts without end': cal('DTSTART;TZID=Odd:20261224T100000', 'REQUEST', odd('FREQ=DAILY')).replace('END:VEVENT', `${'BEGIN:A\r\n'.repeat(60_000)}${'END:B\r\n'.repeat(80_000)}END:VEVENT`),
+  'a new time zone for every date': cal(`DTSTART:20261224T100000Z\n${Array.from({ length: 60_000 }, (_, i) => `EXDATE;TZID=Nowhere ${i}, b, c:20261224T100000`).join('\n')}`),
+})) test(`made to be slow: ${what}`, async () => { const i = await quickly(ics); assert.equal(i?.uid, 'abc'); assert.equal(new Date(i.start).getUTCMonth(), 11); });
+
+test('numbers no calendar could hold do not stop a message being read', () => {
+  assert.equal(readInvite(cal('DTSTART;TZID=Australia/Sydney:20261224T100000\nDURATION:P99999999999999W'))!.start, Date.parse('2026-12-23T23:00:00Z'));
+  assert.deepEqual(starts('DTSTART:20260101T100000Z\nRRULE:FREQ=DAILY;INTERVAL=1286742750677286'), ['2026-01-01T10:00:00Z']);
+  assert.deepEqual(starts('DTSTART:20260101T100000Z\nRRULE:FREQ=YEARLY;INTERVAL=30', undefined, '2090-01-01'), ['2026-01-01T10:00:00Z', '2056-01-01T10:00:00Z', '2086-01-01T10:00:00Z']);
+});
+
+test('a zone described in the file keeps its last setting after its rules run out, and names may be followed by a space', () => {
+  const zone = (k: string, month: number, from: string, to: string) => `BEGIN:${k}\r\nDTSTART:19700301T020000\r\nTZOFFSETFROM:${from}\r\nTZOFFSETTO:${to}\r\nRRULE:FREQ=YEARLY;BYDAY=1SU;BYMONTH=${month};UNTIL=20280401T000000Z\r\nEND:${k}\r\n`;
+  const own = `BEGIN:VTIMEZONE\r\nTZID:Own\r\n${zone('STANDARD', 4, '+1100', '+1000')}${zone('DAYLIGHT', 10, '+1000', '+1100')}END:VTIMEZONE\r\n`;
+  assert.equal(iso(readEvents(cal('DTSTART;TZID=Own:20350601T100000', 'REQUEST', own)).events[0]!.start), '2035-05-31T23:00:00Z');
+  assert.equal(readInvite(cal('ORGANIZER;CN="Harrow, Marguerite" :mailto:m@example.com\nDTSTART:20260701T000000Z'))!.organizer, 'm@example.com');
 });

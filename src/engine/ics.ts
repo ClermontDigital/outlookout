@@ -5,6 +5,10 @@ import { LOCAL, UTC, zone, zoneFromCities, zoneName, type Zone } from './timezon
 // so a weekly 9 am meeting stays at 9 am when daylight saving starts.
 const DAY = 86_400_000;
 const DAYS = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+// An invitation is written by a stranger, and is read as soon as its message is shown. These are far more than a real
+// one needs, and keep one that was made to be slow from holding everything up.
+const MOST = { depth: 20, events: 1000, dates: 10_000, zones: 50, zoneParts: 200, zoneName: 200 };
+const LAST_DAY = Date.UTC(9999, 11, 31) / DAY;
 
 // ---- text to components and back ------------------------------------------------------------------
 export interface Prop { name: string; params: Record<string, string>; value: string }
@@ -13,13 +17,13 @@ export interface Component { name: string; props: Prop[]; children: Component[] 
 export function parseIcs(text: string): Component {
   const root: Component = { name: '', props: [], children: [] }, stack = [root];
   for (const line of text.replace(/^\ufeff/, '').replace(/\r\n?/g, '\n').replace(/\n[ \t]/g, '').split('\n')) {
-    const m = /^([\w-]+)((?:;[^=:;]+=(?:"[^"]*"|[^":;,]*)(?:,(?:"[^"]*"|[^":;,]*))*)*)\s*:(.*)$/s.exec(line);
+    const m = /^([\w-]+)\s*((?:;[^=:;]+=(?:"[^"]*"\s*|[^":;,]*)(?:,(?:"[^"]*"\s*|[^":;,]*))*)*):(.*)$/s.exec(line);
     if (!m) continue;
     const name = m[1]!.toUpperCase(), value = m[3]!, top = stack.at(-1)!;
-    if (name === 'BEGIN') { const c = { name: value.trim().toUpperCase(), props: [], children: [] }; top.children.push(c); stack.push(c); continue; }
+    if (name === 'BEGIN') { const c = { name: value.trim().toUpperCase(), props: [], children: [] }; top.children.push(c); if (stack.length < MOST.depth) stack.push(c); continue; }
     if (name === 'END') { const i = stack.findLastIndex(c => c.name === value.trim().toUpperCase()); if (i > 0) stack.length = i; continue; }
     const params: Record<string, string> = {};
-    for (const p of m[2]!.matchAll(/;([^=]+)=((?:"[^"]*"|[^";])*)/g)) params[p[1]!.toUpperCase()] = p[2]!.replace(/"/g, '').replace(/\^([n'^])/g, (_, c: string) => c === 'n' ? '\n' : c === "'" ? '"' : '^');
+    for (const p of m[2]!.matchAll(/;([^=]+)=((?:"[^"]*"|[^";])*)/g)) params[p[1]!.toUpperCase()] = p[2]!.replace(/"/g, '').replace(/\^([n'^])/g, (_, c: string) => c === 'n' ? '\n' : c === "'" ? '"' : '^').trimEnd();
     top.props.push({ name, params, value });
   }
   return root;
@@ -50,10 +54,10 @@ export interface Rule {
 export function parseRule(value: string): Rule | null {
   const p = Object.fromEntries(value.toUpperCase().split(';').map(x => x.split('=').map(y => y.trim()))) as Record<string, string | undefined>;
   if (!/^(DAILY|WEEKLY|MONTHLY|YEARLY)$/.test(p.FREQ ?? '') || p.BYYEARDAY || p.BYWEEKNO || p.BYHOUR?.includes(',') || p.BYMINUTE?.includes(',')) return null;
-  const numbers = (s?: string) => s?.split(',').map(Number).filter(Number.isInteger), until = p.UNTIL && stamp(p.UNTIL);
+  const numbers = (s: string | undefined, most: number) => s === undefined ? s : [...new Set(s.split(',').map(Number))].filter(n => Number.isInteger(n) && Math.abs(n) <= most), until = p.UNTIL && stamp(p.UNTIL);
   return {
     freq: p.FREQ as Rule['freq'], interval: Math.max(1, parseInt(p.INTERVAL ?? '1') || 1), count: p.COUNT ? parseInt(p.COUNT) || undefined : undefined, weekStart: Math.max(0, DAYS.indexOf(p.WKST ?? 'MO')),
-    until: until ? { at: until.date ? until.wall + DAY - 1000 : until.wall, wall: !until.utc } : undefined, byMonthDay: numbers(p.BYMONTHDAY), byMonth: numbers(p.BYMONTH), bySetPos: numbers(p.BYSETPOS),
+    until: until ? { at: until.date ? until.wall + DAY - 1000 : until.wall, wall: !until.utc } : undefined, byMonthDay: numbers(p.BYMONTHDAY, 31), byMonth: numbers(p.BYMONTH, 12), bySetPos: numbers(p.BYSETPOS, 366),
     byDay: p.BYDAY?.split(',').flatMap(d => { const m = /^([+-]?\d+)?(SU|MO|TU|WE|TH|FR|SA)$/.exec(d.trim()); return m ? [{ n: Number(m[1] ?? 0), day: DAYS.indexOf(m[2]!) }] : []; }),
   };
 }
@@ -64,11 +68,13 @@ const weekday = (day: number) => ((day + 4) % 7 + 7) % 7;
 /** Start times from a rule, as wall readings in order, beginning near `from`. The first start always counts. */
 export function* repeats(rule: Rule, start: number, from = start): Generator<number> {
   const first = Math.floor(start / DAY), time = start - first * DAY, [y0, m0, d0] = ymd(first), week0 = first - (weekday(first) - rule.weekStart + 7) % 7;
+  const wanted = rule.byDay && new Set(rule.byDay.map(x => x.n * 7 + x.day));
   /** Days in [a, b) that fit BYDAY (counted within that span), BYMONTHDAY and BYMONTH. */
   const within = (a: number, b: number): number[] => {
     const out: number[] = [];
     for (let d = a; d < b; d++) {
-      if (rule.byDay && !rule.byDay.some(x => x.day === weekday(d) && (!x.n || (x.n > 0 ? Math.floor((d - a) / 7) + 1 === x.n : Math.floor((b - 1 - d) / 7) + 1 === -x.n)))) continue;
+      const w = weekday(d); // any such day, the nth from the start, or the nth from the end
+      if (wanted && !wanted.has(w) && !wanted.has((Math.floor((d - a) / 7) + 1) * 7 + w) && !wanted.has(w - (Math.floor((b - 1 - d) / 7) + 1) * 7)) continue;
       const [y, m, n] = rule.byMonthDay || rule.byMonth ? ymd(d) : [0, 0, 0];
       if (rule.byMonth && !rule.byMonth.includes(m + 1)) continue;
       if (rule.byMonthDay && !rule.byMonthDay.includes(n) && !rule.byMonthDay.includes(n - (dayOf(y, m + 1, 1) - dayOf(y, m, 1)) - 1)) continue;
@@ -86,11 +92,12 @@ export function* repeats(rule: Rule, start: number, from = start): Generator<num
     if (rule.byDay || rule.byMonthDay) return within(dayOf(y0 + k, 0, 1), dayOf(y0 + k + 1, 0, 1));
     return dayOf(y0 + k, m0 + 1, 1) - dayOf(y0 + k, m0, 1) >= d0 ? [dayOf(y0 + k, m0, d0)] : [];
   };
-  const length = { DAILY: 1, WEEKLY: 7, MONTHLY: 31, YEARLY: 366 }[rule.freq] * rule.interval;
-  let left = (rule.count ?? Infinity) - 1;
+  const length = { DAILY: 1, WEEKLY: 7, MONTHLY: 31, YEARLY: 366 }[rule.freq] * rule.interval, last = (LAST_DAY - first) / length;
+  // The calendar itself repeats every 400 years, so a date not found by then never comes.
+  let left = (rule.count ?? Infinity) - 1; const giveUp = rule.freq === 'YEARLY' ? 400 : 3000;
   yield start;
   // Without a count there is no need to step through the years before the part being looked at.
-  for (let k = rule.count ? 0 : Math.max(0, Math.floor((from / DAY - first) / length) - 1), empty = 0; empty < 3000 && left > 0; k++) {
+  for (let k = rule.count ? 0 : Math.max(0, Math.floor((from / DAY - first) / length) - 1), empty = 0; k <= last && empty < giveUp && left > 0; k++) {
     let days = period(k);
     if (rule.bySetPos) days = [...new Set(rule.bySetPos.map(p => days[p > 0 ? p - 1 : days.length + p]).filter(d => d !== undefined))].sort((a, b) => a - b);
     empty = days.length ? 0 : empty + 1;
@@ -117,21 +124,27 @@ function embedded(tz: Component): Zone | null {
     return [{ start: start.wall, rule: rule ? parseRule(rule.value) : null, extra: c.props.filter(p => p.name === 'RDATE').flatMap(p => p.value.split(',')).flatMap(v => stamp(v)?.wall ?? []), from: offset(text(c, 'TZOFFSETFROM')), to: offset(text(c, 'TZOFFSETTO')) }];
   });
   if (!parts.length) return null;
+  // Every change of the clocks, worked out once: a series can name thousands of dates.
+  const changes = new Map<number, number>(), late = Date.UTC(2150, 0, 1);
+  for (const p of parts) {
+    for (const w of [p.start, ...p.extra]) if (!changes.has(w)) changes.set(w, p.to);
+    if (p.rule?.freq === 'YEARLY') for (const w of repeats({ ...p.rule, byMonth: [p.rule.byMonth?.[0] ?? new Date(p.start).getUTCMonth() + 1] }, p.start, Date.UTC(1900, 0, 1))) { const u = p.rule.until; if (w > late || (u && (u.wall ? w : w - p.from) > u.at)) break; if (!changes.has(w)) changes.set(w, p.to); }
+  }
+  const all = [...changes].sort((a, b) => a[0] - b[0]), before = parts.reduce((a, b) => b.start < a.start ? b : a).from;
   return wall => {
-    let best = -Infinity, use = parts.toSorted((a, b) => a.start - b.start)[0]!.from;
-    for (const p of parts) {
-      const onsets = [p.start, ...p.extra];
-      if (p.rule) for (const w of repeats(p.rule, p.start, wall - 800 * DAY)) { const u = p.rule.until; if (w > wall || (u && (u.wall ? w : w - p.from) > u.at)) break; onsets.push(w); }
-      for (const w of onsets) if (w <= wall && w > best) { best = w; use = p.to; }
-    }
-    return wall - use;
+    let from = 0, to = all.length;
+    while (from < to) { const mid = (from + to) >> 1; if (all[mid]![0] <= wall) from = mid + 1; else to = mid; }
+    return wall - (from ? all[from - 1]![1] : before);
   };
 }
 function zones(cal: Component) {
-  const known = new Map<string, Zone>();
+  const known = new Map<string, Zone>(), own = new Map<string, Component>();
+  let room = MOST.zoneParts;
+  for (const c of cal.children) if (c.name === 'VTIMEZONE' && (room -= c.children.length) >= 0) { const id = get(c, 'TZID')?.value.trim() ?? ''; if (!own.has(id)) own.set(id, c); }
   const find = (id: string): Zone => {
+    if (id.length > MOST.zoneName || known.size > MOST.zones) return LOCAL;
     const name = zoneName(id); if (name) return zone(name);
-    const own = cal.children.find(c => c.name === 'VTIMEZONE' && get(c, 'TZID')?.value.trim() === id.trim()), described = own && embedded(own); if (described) return described;
+    const inside = own.get(id.trim()), described = inside && embedded(inside); if (described) return described;
     const city = zoneFromCities(id); return city ? zone(city) : LOCAL;
   };
   return (id: string | undefined): Zone => { if (!id) return LOCAL; let z = known.get(id); if (!z) known.set(id, z = find(id)); return z; };
@@ -172,7 +185,8 @@ export function expand(event: Repeating, from: number, to: number, limit = 1000)
 
 export function readEvents(ics: string): { method: string; events: IcsEvent[] } {
   const root = parseIcs(ics), cal = root.children.find(c => c.name === 'VCALENDAR') ?? root, zoneFor = zones(cal);
-  const events = root.children.flatMap(c => c.name === 'VCALENDAR' ? c.children : [c]).filter(c => c.name === 'VEVENT').flatMap((e): IcsEvent[] => {
+  let room = MOST.dates;
+  const events = root.children.flatMap(c => c.name === 'VCALENDAR' ? c.children : [c]).filter(c => c.name === 'VEVENT').slice(0, MOST.events).flatMap((e): IcsEvent[] => {
     const time = (p?: Prop) => { const s = p && stamp(p.value); return s ? { ...s, zone: s.date ? LOCAL : s.utc ? UTC : zoneFor(p.params.TZID), id: s.utc ? 'Z' : p.params.TZID ?? '' } : null; };
     const start = time(get(e, 'DTSTART')); if (!start) return [];
     const end = time(get(e, 'DTEND')), long = get(e, 'DURATION'), midnight = (w: number) => w % DAY === 0;
@@ -181,7 +195,8 @@ export function readEvents(ics: string): { method: string; events: IcsEvent[] } 
     const exact = Boolean(end && !allDay && end.id !== start.id);
     let length = Math.max(0, end ? exact ? end.zone(end.wall) - start.zone(start.wall) : end.wall - start.wall : long ? duration(long.value) : 0);
     if (allDay) length = Math.max(DAY, Math.ceil(length / DAY) * DAY);
-    const many = (name: string) => e.props.filter(p => p.name === name).flatMap(p => p.value.split(',').flatMap(v => time({ ...p, value: v }) ?? []));
+    length = Math.min(length, 36_525 * DAY);
+    const many = (name: string) => { const all = e.props.filter(p => p.name === name).flatMap(p => p.value.split(',').map(value => ({ ...p, value }))).slice(0, room); room -= all.length; return all.flatMap(p => time(p) ?? []); };
     const rule = get(e, 'RRULE'), extra = many('RDATE').map(x => x.wall), skipped = many('EXDATE'), alarm = e.children.find(c => c.name === 'VALARM'), trigger = alarm && get(alarm, 'TRIGGER');
     const busy = (text(e, 'X-MICROSOFT-CDO-INTENDEDSTATUS') || text(e, 'X-MICROSOFT-CDO-BUSYSTATUS')).toUpperCase(), organizer = get(e, 'ORGANIZER'), replaces = time(get(e, 'RECURRENCE-ID'));
     const repeating: Repeating = { wall: start.wall, zone: allDay ? LOCAL : start.zone, length, exact, rule: rule ? parseRule(rule.value) : null, extra, skip: new Set(skipped.filter(x => !x.date && !allDay).map(x => x.zone(x.wall))), skipDays: new Set(skipped.filter(x => x.date || allDay).map(x => Math.floor(x.wall / DAY))) };
