@@ -72,9 +72,11 @@ export default function CalendarModule() {
     <section ref={main} className="mod-card calendar-main" data-pane aria-label="Calendar" aria-busy={loading}>
       <header className="cal-head">
         <button className="icon-btn" aria-label={paneOpen ? 'Hide the calendar pane' : 'Show the calendar pane'} aria-pressed={paneOpen} onClick={() => void saveSettings({ folderPaneOpen: !paneOpen })}><Icon name="panel_left" /></button>
-        <Button onClick={() => goTo(Date.now())} disabled={L.sameDay(date, now)}>Today</Button>
-        <button className="icon-btn" aria-label={`Back one ${next}`} onClick={() => goTo(L.step(view, day, -1))}><Icon name="chevron_left" /></button>
-        <button className="icon-btn" aria-label={`Forward one ${next}`} onClick={() => goTo(L.step(view, day, 1))}><Icon name="chevron_right" /></button>
+        {!searching && <>
+          <Button onClick={() => goTo(Date.now())} disabled={L.sameDay(date, now)}>Today</Button>
+          <button className="icon-btn" aria-label={`Back one ${next}`} onClick={() => goTo(L.step(view, day, -1))}><Icon name="chevron_left" /></button>
+          <button className="icon-btn" aria-label={`Forward one ${next}`} onClick={() => goTo(L.step(view, day, 1))}><Icon name="chevron_right" /></button>
+        </>}
         {searching ? <h1 className="cal-title found"><span>Search results</span><Button icon="dismiss" onClick={() => focusAfter(() => search.set({ text: '' }), () => main.current?.querySelector<HTMLElement>('[data-cell][tabindex="0"], .cal-title button'))}>Close search</Button></h1> : <h1 className="cal-title"><button aria-haspopup="dialog" title="Go to a date" onClick={e => setPicking(e.currentTarget)}><span className="wide">{rangeTitle(view, days, day)}</span><span className="narrow">{rangeTitle(view, days, day, true)}</span><Icon name="chevron_down" size={16} /></button></h1>}
         <div className="cal-views" role="radiogroup" aria-label="View" onKeyDown={e => {
           const by = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;

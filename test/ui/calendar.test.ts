@@ -110,6 +110,10 @@ test('the calendar has its own search, and Ctrl+E stays in it', async () => {
   const box = page.getByLabel('Search the calendar', { exact: true }); await page.keyboard.press(`${key}+e`);
   assert.ok(await box.evaluate(e => e === document.activeElement)); await page.locator('.mod.calendar').waitFor();
   for (const words of ['blue folder', 'UPPER quarterly']) { await box.fill(words); await until(words, async () => await chip('').count() === 1 && await chip('Quarterly review').count()); }
+  const resize = (w: number, h: number) => app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0]!.setContentSize(w!, h!), [w, h]);
+  await resize(820, 520); await until('the small window', () => page.evaluate(() => innerWidth === 820));
+  assert.deepEqual(await page.locator('.cal-title').evaluate(e => [...e.querySelectorAll<HTMLElement>('span, button')].filter(x => x.offsetParent && (x.scrollWidth > x.clientWidth || x.offsetHeight > 30)).map(x => x.textContent)), [], 'nothing is cut off in the smallest window');
+  await resize(1440, 900);
   await box.fill('nothing like this'); await page.getByText('Nothing found').waitFor();
   await box.press('Escape'); await page.locator('.time-grid').waitFor(); assert.equal(await box.inputValue(), ''); await until('the grid', async () => await focused() === 'grid');
   await module('Mail'); assert.equal(await box.count(), 0);
