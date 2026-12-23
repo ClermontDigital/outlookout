@@ -27,6 +27,7 @@ test('the sample mailbox is full, tidy and never in the future', async () => {
     assert.match(top[0]!.subject, /which side of the creek/);
     assert.ok(s.db.get('SELECT COUNT(*) n FROM events WHERE start>?', now)!.n > 15);
     assert.ok(s.db.get('SELECT COUNT(*) n FROM contacts')!.n >= 25);
+    assert.deepEqual(s.db.all<{ name: string }>('SELECT f.name FROM folders f JOIN folders p ON p.id=f.parent_id WHERE p.account_id<>f.account_id UNION SELECT f.name FROM messages m JOIN folders f ON f.id=m.folder_id WHERE f.account_id<>m.account_id').map(f => f.name), [], 'folders and mail in another account than what they are in');
     s.close();
   }
 });

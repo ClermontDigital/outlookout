@@ -140,7 +140,7 @@ export async function seedDemo(store: MailStore, now = Date.now()): Promise<void
   store.updateAccount(work, { position: 0 }); store.updateAccount(home, { position: 1 });
   const box = (role: 'inbox' | 'sent' | 'drafts' | 'archive' | 'junk' | 'trash', account = work) => store.role(account, role).id, sub = (name: string, parent: number | null, account = work) => store.createFolder(account, parent, name).id;
   const jobs = sub('Jobs', box('inbox')), jobFolder = new Map(C.JOBS.slice(0, 8).map(j => [j.job, sub(`${j.job} ${j.site}`, jobs)]));
-  const F = { inbox: box('inbox'), sent: box('sent'), drafts: box('drafts'), archive: box('archive'), trash: box('trash'), junk: box('junk'), council: sub('Council', box('inbox')), suppliers: sub('Suppliers', box('inbox')), news: sub('Newsletters', null), accounts: sub('Accounts payable', null), team: sub('Team', box('inbox')), home: box('inbox', home), homeSent: box('sent', home), family: sub('Family', box('inbox', home)) };
+  const F = { inbox: box('inbox'), sent: box('sent'), drafts: box('drafts'), archive: box('archive'), trash: box('trash'), junk: box('junk'), council: sub('Council', box('inbox')), suppliers: sub('Suppliers', box('inbox')), news: sub('Newsletters', null), accounts: sub('Accounts payable', null), team: sub('Team', box('inbox')), home: box('inbox', home), homeSent: box('sent', home), family: sub('Family', box('inbox', home), home) };
   for (const id of [F.inbox, F.sent, jobFolder.get('2614')!, jobFolder.get('2609')!]) store.setFavorite(id, true);
 
   const fog = hills(560, 240, 1.3, [[120, 160, 190], [246, 214, 178]], [[150, 168, 172], [38, 66, 60]]), drawing = contours(560, 320), masthead = hills(600, 180, 4.2, [[92, 140, 130], [236, 222, 178]], [[122, 158, 138], [24, 74, 60]]);
