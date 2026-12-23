@@ -3,7 +3,7 @@ import { call, isMac, isWindows, shortcut } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { get, openDialog, saveSettings, set, useStore, type Module } from '../lib/store.ts';
 import * as act from './actions.ts';
-import { isMailbox } from './folders.ts';
+import { isMailbox, isOwnInbox } from './folders.ts';
 import { count } from './format.ts';
 import { useMailList } from './list.ts';
 import { CalendarSearch } from '../calendar/SearchBox.tsx';
@@ -31,7 +31,7 @@ export function AppBar() {
 export function StatusBar() {
   const l = useMailList(), module = useStore(s => s.module), q = useStore(s => s.query), folders = useStore(s => s.folders), accounts = useStore(s => s.accounts), link = useStore(s => s.linkHover), saved = useStore(s => s.settings.zoom);
   const [zoom, setZoom] = useState(saved); useEffect(() => setZoom(saved), [saved]);
-  const mine = q.folder === 'inboxes' ? folders.filter(f => f.role === 'inbox') : folders.filter(f => f.id === q.folder), unread = mine.reduce((n, f) => n + f.unread, 0);
+  const mine = q.folder === 'inboxes' ? folders.filter(isOwnInbox) : folders.filter(f => f.id === q.folder), unread = mine.reduce((n, f) => n + f.unread, 0);
   const bad = accounts.find(a => a.status.state === 'auth') ?? accounts.find(a => a.status.state === 'error') ?? accounts.find(a => a.status.state === 'offline'), busy = accounts.find(a => a.status.state === 'syncing');
   const shown = bad?.status.state === 'auth' || !busy ? bad : busy, p = shown?.status.progress;
   const text = !accounts.some(isMailbox) ? '' : !shown ? 'All folders are up to date.' : shown.status.message ?? { auth: `${shown.email} needs you to sign in.`, offline: 'Working offline', error: `${shown.email} couldn't be updated.`, syncing: 'Updating folders…', idle: '' }[shown.status.state];
@@ -75,6 +75,6 @@ export function Splitter({ name, label, min, max, or, upright = true }: { name: 
 }
 
 export function useBadge() {
-  const unread = useStore(s => s.folders.reduce((n, f) => n + (f.role === 'inbox' ? f.unread : 0), 0));
+  const unread = useStore(s => s.folders.reduce((n, f) => n + (isOwnInbox(f) ? f.unread : 0), 0));
   useEffect(() => { void call('host.setBadge', unread).catch(() => {}); }, [unread]);
 }

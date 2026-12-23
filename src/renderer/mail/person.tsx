@@ -21,7 +21,7 @@ export function personCommand(c: string): boolean {
 async function items(a: Address, accountId: string): Promise<MenuItem[]> {
   const same = (x: string) => x.toLowerCase() === a.address.toLowerCase(), have = (await call('contacts.list', a.address).catch(() => [])).find(c => c.emails.some(same));
   const add = async () => {
-    const c = await attempt(call('contacts.save', { accountId, name: a.name || a.address, company: '', title: '', emails: [a.address], phones: [], address: '', notes: '' }));
+    const c = await attempt(call('contacts.save', { accountId: get().accounts.find(x => x.id === accountId)?.config.sharedFrom ?? accountId, name: a.name || a.address, company: '', title: '', emails: [a.address], phones: [], address: '', notes: '' }));
     if (c) toast(`${nameOf(a)} is in your contacts now.`, { action: { label: 'Open', run: () => inMain(`contact ${c.id}`) }, ms: 7000 });
   };
   const mine = get().accounts.find(x => x.id === accountId && isMailbox(x));

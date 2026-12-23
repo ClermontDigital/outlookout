@@ -1,5 +1,5 @@
 import type { EngineApi, Handlers } from '../shared/api.ts';
-import { isShared } from '../shared/accounts.ts';
+import { isShared, opensShared } from '../shared/accounts.ts';
 import type { Account, HealthStatus, OutlookoutEvent, MessageDetail, MessageQuery } from '../shared/types.ts';
 import { canOpen } from '../shared/unsafe.ts';
 import { Composer } from './compose.ts';
@@ -9,7 +9,7 @@ import { Invites, type Invitation } from './invites.ts';
 import { Manager } from './manager.ts';
 import { bodyDocument, esc, hasRemoteImages, parseMail, previewOf, summarize, together, textOf, type Parsed } from './mime.ts';
 import { Reminders } from './reminders.ts';
-import { mayOpen, openShared, opensShared } from './shared.ts';
+import { mayOpen, openShared } from './shared.ts';
 import { isDamage, isStorage, trouble, type Row } from './store/db.ts';
 import { ContentAway, sha256 } from './store/content.ts';
 import { MailStore, type Change, type Secret } from './store/mailstore.ts';
@@ -277,7 +277,7 @@ export function createEngine(o: EngineOptions) {
       manager.signedIn(id);
     },
     'accounts.can': async (id, what) => {
-      const a = store.account(id); if (o.demo && what === 'shared') return opensShared(a, true) ? 'yes' : 'no';
+      const a = store.account(id); if (o.demo && what === 'shared') return opensShared(a) ? 'yes' : 'no';
       if (a.kind !== 'graph' || (what !== 'replies' && isPersonal(a.email)) || (what !== 'directory' && isShared(a))) return 'no'; // Microsoft lets nobody but an administrator set another mailbox's replies
       return await widen(manager.secrets(id), microsoft(), PERMISSIONS[what]) ? 'yes' : 'ask';
     },
@@ -290,7 +290,7 @@ export function createEngine(o: EngineOptions) {
       if (!covers(r.secret, microsoft(), PERMISSIONS[what])) throw new Error('Microsoft didn\'t give Outlookout that permission. Your organisation may not allow it. Ask your IT admin.');
     },
     'accounts.addShared': async (id, address, name) => {
-      const typed = address.trim(), check = (email: string) => mayOpen(store.account(id), email, store.accounts(), o.demo), add = (kind: 'graph' | 'local', m: { email: string; name: string }) => store.addAccount({ kind, email: m.email, name: name?.trim() || m.name, config: { sharedFrom: id } });
+      const typed = address.trim(), check = (email: string) => mayOpen(store.account(id), email, store.accounts()), add = (kind: 'graph' | 'local', m: { email: string; name: string }) => store.addAccount({ kind, email: m.email, name: name?.trim() || m.name, config: { sharedFrom: id } });
       check(typed);
       if (o.demo) return shown(store.account(await (await import('./demo.ts')).openSample(store, typed, m => add('local', m))));
       const signal = signingIn();
@@ -308,6 +308,7 @@ export function createEngine(o: EngineOptions) {
       await Promise.all(all.map(x => manager.remove(x))); for (const k of graphs.keys()) if (all.includes(k.split(' ')[0]!)) graphs.delete(k);
       await store.removeAccount(id); void forget().catch(fatal);
     },
+    'accounts.unsaved': async id => { await composer.queued(); return store.unsaved(id); },
 
     'folders.list': () => store.folders().map(({ id, accountId, parentId, name, role, total, unread, favorite, position }) => ({ id, accountId, parentId, name, role, total, unread, favorite, position, ...(role === 'trash' && store.flatTrash(accountId) ? { flat: true } : {}) })),
     'folders.create': (a, p, n) => store.createFolder(a, p, n), 'folders.rename': (id, n) => store.renameFolder(id, n), 'folders.move': (id, p) => store.moveFolder(id, p), 'folders.delete': id => store.deleteFolder(id),

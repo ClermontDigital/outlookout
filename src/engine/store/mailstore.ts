@@ -1185,6 +1185,11 @@ export class MailStore {
     return o && isDue(o.next_at) ? { id: o.id, accountId: o.account_id, kind: o.kind, messageId: o.message_id, remoteKey: o.remote_key, payload: JSON.parse(o.payload), attempts: o.attempts, created: o.created } : null;
   }
   pendingOps(accountId: string): number { return this.db.get<{ n: number }>('SELECT COUNT(*) n FROM ops WHERE account_id=?', accountId)!.n; }
+  /** What only this computer knows about an account and the shared mailboxes it opens. */
+  unsaved(accountId: string) {
+    const count = (table: 'ops' | 'outbox') => this.db.get<{ n: number }>(`SELECT COUNT(*) n FROM ${table} WHERE account_id IN (SELECT id FROM accounts WHERE id=? OR json_extract(config,'$.sharedFrom')=?)`, accountId, accountId)!.n;
+    return { mail: count('outbox'), changes: count('ops') };
+  }
   opDone(id: number) { this.db.run('DELETE FROM ops WHERE id=?', id); }
   /** counts: false when it only had to wait for its turn, which says nothing about whether it will work. */
   opRetry(id: number, error: string, inMs: number, counts = true) { this.db.run('UPDATE ops SET attempts=attempts+?, error=?, next_at=? WHERE id=?', Number(counts), error, Date.now() + Math.min(inMs, LONGEST), id); }

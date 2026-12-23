@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { accountName, ownAccounts } from '../../shared/accounts.ts';
 import type { Folder, MessageFilter, Settings } from '../../shared/types.ts';
 import { SKINS, TEXT_SIZES, THEMES } from '../../shared/themes.ts';
 import { call, command, shortcut } from '../lib/api.ts';
@@ -65,7 +66,7 @@ export function useMailTabs(): RibbonTab[] {
         { label: 'Find', items: [{ id: 'filter', label: 'Filter Email', icon: 'filter', active: query.filter !== 'all' || undefined, menu: filterItems }, { id: 'address-book', label: 'Address Book', icon: 'book_contacts', run: () => set({ module: 'people' }) }, { id: 'search', label: 'Search', icon: 'search', tip: key('Search', 'Ctrl+E'), run: () => command('search') }] }] },
       { id: 'send', label: 'Send / Receive', groups: [
         { label: 'Send & Receive', items: [{ id: 'sync', label: 'Send/Receive All Folders', icon: 'arrow_sync', size, tone: 'blue', tip: 'Send/Receive All Folders (F9)', run: act.sync },
-          ...(accounts.filter(a => a.kind !== 'local').length > 1 ? [{ id: 'sync-one', label: 'One Account', icon: 'mail_inbox', size, menu: () => accounts.filter(a => a.kind !== 'local').map(a => ({ label: a.email || a.name, icon: 'arrow_sync', run: () => void attempt(call('sync.now', a.id)) })) } satisfies RibbonItem] : [])] },
+          ...(accounts.filter(a => a.kind !== 'local').length > 1 ? [{ id: 'sync-one', label: 'One Account', icon: 'mail_inbox', size, menu: () => accounts.filter(a => a.kind !== 'local').map(a => ({ label: accountName(a), icon: 'arrow_sync', run: () => void attempt(call('sync.now', a.id)) })) } satisfies RibbonItem] : [])] },
         { label: 'Accounts', items: [{ id: 'add-account', label: 'Add Account', icon: 'person_add', size, tone: 'green', run: () => openDialog('add-account') }, { id: 'health', label: 'Mailbox Health', icon: 'heart_pulse', size, tone: 'red', run: () => openDialog('health') }] }] },
       { id: 'folder', label: 'Folder', groups: [
         { label: 'New', items: [{ id: 'new-folder', label: 'New Folder', icon: 'folder_add', size, tone: 'orange', disabled: !accounts.length, run: () => newFolder(f?.accountId, f?.id ?? null) }] },
@@ -98,7 +99,7 @@ export const CREATE: Record<string, Module> = { a: 'calendar', c: 'people', k: '
 
 // ---- folder commands, shared by the ribbon and the folder pane's right-click menu --------------
 export function newFolder(accountId: string | undefined, parentId: number | null) {
-  const a = accountId ?? get().accounts.find(isMailbox)?.id ?? get().accounts[0]?.id;
+  const a = accountId ?? ownAccounts(get().accounts).find(isMailbox)?.id ?? get().accounts[0]?.id;
   if (!a) return;
   if (!get().settings.folderPaneOpen) void saveSettings({ folderPaneOpen: true });
   setUi({ naming: { kind: 'new', accountId: a, parentId } });

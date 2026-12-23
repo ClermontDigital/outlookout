@@ -37,7 +37,7 @@ export function FolderPicker({ value, onChange, onChoose, accountId, exclude = [
     <ul ref={list} id="folder-list" role="listbox" aria-label="Folders" className="pick-list">
       {groups.map(g => <li key={g.account.id} role="presentation">
         <div className="pick-head">{accountLabel(g.account)}</div>
-        <ul role="group" aria-label={g.account.email}>{g.nodes.map(({ folder: f, depth, path }) => <li key={f.id} id={`pick-${f.id}`} data-id={f.id} role="option" aria-selected={f.id === value} aria-disabled={exclude.includes(f.id)} title={path} style={{ paddingLeft: 10 + (q ? 0 : depth * 18) }}
+        <ul role="group" aria-label={accountLabel(g.account)}>{g.nodes.map(({ folder: f, depth, path }) => <li key={f.id} id={`pick-${f.id}`} data-id={f.id} role="option" aria-selected={f.id === value} aria-disabled={exclude.includes(f.id)} title={path} style={{ paddingLeft: 10 + (q ? 0 : depth * 18) }}
           onClick={() => { if (!exclude.includes(f.id)) onChange(f.id); }} onDoubleClick={() => { if (!exclude.includes(f.id)) onChoose?.(); }}><Icon name={folderIcon(f)} size={18} />{q ? path : f.name}</li>)}</ul>
       </li>)}
       {!groups.length && <li className="pick-none">No folder matches “{q}”.</li>}

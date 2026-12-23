@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { ownAccounts } from '../../shared/accounts.ts';
 import type { MessageDetail, Task } from '../../shared/types.ts';
 import { call } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
@@ -13,7 +14,7 @@ export function TaskDetail({ task, now }: { task: Task; now: number }) { return 
 
 /** Changes save by themselves: at once for choices, and after a pause or on leaving for typing. */
 function Own({ task }: { task: Task; now: number }) {
-  const accounts = useStore(s => s.accounts), account = accounts.find(a => a.id === task.accountId);
+  const accounts = ownAccounts(useStore(s => s.accounts)), account = accounts.find(a => a.id === task.accountId);
   const [subject, setSubject] = useState(task.subject), [notes, setNotes] = useState(task.notes);
   const latest = useRef({ task, subject, notes });
   latest.current = { task, subject, notes };

@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { isShared, ownAccounts, withCalendar } from '../../shared/accounts.ts';
 import type { RibbonTab } from '../mail/ribbon-types.ts';
 import '../styles/modules.css';
 import '../styles/calendar.css';
@@ -64,9 +65,9 @@ export default function CalendarModule() {
   return <div className="mod calendar">
     {paneOpen && <aside className="mod-pane calendar-pane" data-pane aria-label="Calendars">
       <MonthNavigator months={2} value={day} marked={view === 'week' || view === 'workweek' ? days : undefined} isBold={d => bold.has(d)} onPick={goTo} onWeek={d => { goTo(d); if (view !== 'week' && view !== 'workweek') setView('week'); }} />
-      <h2 className="mod-title">My calendars</h2>
-      <ul className="calendars">{accounts.map(a => <li key={a.id}><label className="calendar-row" style={calendarColor(accounts, a.id)} title={accountLabel(a)}>
-        <input type="checkbox" checked={!hidden.includes(a.id)} onChange={() => toggleCalendar(a.id)} /><span>{accountLabel(a)}</span></label></li>)}</ul>
+      {([['My calendars', ownAccounts(accounts)], ['Shared calendars', withCalendar(accounts.filter(isShared))]] as const).map(([title, all]) => all.length > 0 && <Fragment key={title}><h2 className="mod-title">{title}</h2>
+        <ul className="calendars">{all.map(a => <li key={a.id}><label className="calendar-row" style={calendarColor(accounts, a.id)} title={isShared(a) ? `${a.name} (${a.email})` : accountLabel(a)}>
+          <input type="checkbox" checked={!hidden.includes(a.id)} onChange={() => toggleCalendar(a.id)} /><span>{accountLabel(a)}</span></label></li>)}</ul></Fragment>)}
       {!accounts.length && <p className="mod-note">Add an account to see its calendar here.</p>}
     </aside>}
     <section ref={main} className="mod-card calendar-main" data-pane aria-label="Calendar" aria-busy={loading}>

@@ -27,6 +27,7 @@ function Info() {
 function OpenExport() {
   return <><h1>Open &amp; export</h1><div className="tiles">
     <Tile icon="database" title="Import an Outlook data file" text="Bring in mail from a .pst or .ost file, even a damaged one" run={() => openDialog('import', { kind: 'pst' })} />
+    <Tile icon="people_team" title="Open a shared mailbox" text="One you have been given access to, such as info@ or sales@, next to your own" run={() => openDialog('shared-mailbox')} />
     <Tile icon="arrow_import" title="Import other mail" text="From a mailbox file (.mbox) or single messages (.eml)" run={() => openDialog('import', { kind: 'mbox' })} />
     <Tile icon="arrow_export" title="Export a folder" text="Save a copy that other mail programs can open" run={() => openDialog('export', typeof get().query.folder === 'number' ? { folderId: get().query.folder } : undefined)} />
   </div></>;

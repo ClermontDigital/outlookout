@@ -1,3 +1,4 @@
+import { ownAccounts } from '../../shared/accounts.ts';
 import type { Address, Contact, ContactGroup, ContactInput } from '../../shared/types.ts';
 import { call } from '../lib/api.ts';
 import { attempt, get as app, toast } from '../lib/store.ts';
@@ -48,7 +49,7 @@ export const form = { dirty: false };
 
 export async function select(id: number | null) { if (id !== people.get().selected && await leaveForm()) people.set({ selected: id }); }
 export async function newContact() {
-  const account = app().accounts.find(a => a.id === people.get().account) ?? app().accounts[0];
+  const all = ownAccounts(app().accounts), account = all.find(a => a.id === people.get().account) ?? all[0];
   if (!account) { toast('Add an account first, so there is somewhere to keep the contact.', { error: true }); return; }
   if (await leaveForm()) people.set({ editing: { accountId: account.id, name: '', company: '', title: '', emails: [''], phones: [{ label: 'Mobile', number: '' }], address: '', notes: '' } });
 }

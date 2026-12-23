@@ -11,6 +11,7 @@ type Body = ComponentType<Record<string, unknown>>;
 const load = (get: () => Promise<object>, name: string) => lazy(async () => ({ default: (await get() as Record<string, Body>)[name]! }));
 const DIALOGS: Record<string, Body> = {
   'add-account': load(() => import('./AddAccount.tsx'), 'AddAccount'), 'reauth': load(() => import('./AddAccount.tsx'), 'SignInAgain'),
+  'shared-mailbox': load(() => import('./SharedMailbox.tsx'), 'SharedMailbox'),
   'options': load(() => import('./Options.tsx'), 'Options'),
   'rules': load(() => import('./Rules.tsx'), 'Rules'), 'categories': load(() => import('./Categories.tsx'), 'Categories'),
   'new-folder': load(() => import('./Folders.tsx'), 'NewFolder'), 'rename-folder': load(() => import('./Folders.tsx'), 'RenameFolder'), 'move-to': load(() => import('./Folders.tsx'), 'MoveTo'),

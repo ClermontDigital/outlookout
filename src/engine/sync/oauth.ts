@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { MailError } from '../provider.ts';
+import { isPersonal } from '../../shared/accounts.ts';
 import type { Permission } from '../../shared/types.ts';
 import type { Secret } from '../store/mailstore.ts';
 
@@ -20,9 +21,7 @@ export const PERMISSIONS: Record<Permission, string[]> = {
   /** Asked for only when somebody opens a shared mailbox, as it covers every mailbox they have been let into. Personal accounts can't have these. */
   shared: ['Mail.ReadWrite.Shared', 'Mail.Send.Shared', 'Calendars.ReadWrite.Shared'],
 };
-const PERSONAL = /@(outlook|hotmail|live|msn|passport)\.[a-z]{2,3}(\.[a-z]{2})?$/i;
-/** An address of Microsoft's own mail service for private people: no organisation, no shared mailboxes. */
-export const isPersonal = (email: string) => PERSONAL.test(email);
+export { isPersonal };
 /** What signing in asks for. There is no organisation to look people up in behind a personal address. */
 export const graphScopes = (email = '') => [IDENTITY, ...FIRST, ...PERMISSIONS.replies, ...(isPersonal(email) ? [] : PERMISSIONS.directory)].join(' ');
 export const GRAPH_SCOPES = graphScopes();
@@ -57,6 +56,7 @@ function explain(app: OAuthApp, error: string, description = ''): MailError {
   if (['700016', '7000218', '50011', '50194', '65005', '650056'].includes(code) || error === 'invalid_client' || error === 'unauthorized_client' || error === 'redirect_uri_mismatch' || error === 'deleted_client')
     return say(`The ${who} application ID in Settings isn't set up correctly for Outlookout. Check it with whoever set up Outlookout for you. (${code || error})`);
   if (['50105', '53000', '53001', '53002', '53003', '530003', '50097'].includes(code)) return say(`Your organisation's rules don't allow signing in to Outlookout from this computer. Ask your IT admin. (${code})`);
+  if (error === 'invalid_scope' || code === '70011') return say(`${who} doesn’t offer that for this kind of account. It may be a personal one, and this needs a work or school account.`);
   if (['50020', '50034'].includes(code)) return say('That account could not be found. Check the address and try again.');
   if (code === '50057') return say('That account has been turned off. Ask your IT admin.');
   if (code === '50053') return say('That account is locked for now after too many attempts. Wait a while and try again.');

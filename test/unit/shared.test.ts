@@ -4,12 +4,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext as T } from 'node:test';
 import { randomBytes } from 'node:crypto';
-import { keepsPeople, withCalendar, writableCalendars } from '../../src/shared/accounts.ts';
+import { ownAccounts, withCalendar, writableCalendars } from '../../src/shared/accounts.ts';
 import type { Account, CalendarEvent, Draft, Folder, OutlookoutEvent } from '../../src/shared/types.ts';
 import { createEngine } from '../../src/engine/engine.ts';
 import { buildMail, newMessageId } from '../../src/engine/mime.ts';
 import type { MailError } from '../../src/engine/provider.ts';
-import { GRAPH_SCOPES, PERMISSIONS } from '../../src/engine/sync/oauth.ts';
+import { adminConsentUrl, GRAPH_SCOPES, PERMISSIONS } from '../../src/engine/sync/oauth.ts';
 import { connect, GraphServer, type Rights } from '../support/graph-server.ts';
 
 const INFO = 'info@contoso.com', ANN = { name: 'Ann', address: 'ann@fabrikam.com' }, HOUR = 3_600_000, DAY = 24 * HOUR;
@@ -105,7 +105,7 @@ test('it stays out of All Inboxes, notifications, reminders, the to-do list and 
 
 test('contacts and tasks can’t be kept in it', async t => {
   const c = await start(t); c.server.share(INFO); const a = await c.call<Account>('accounts.addShared', c.me, INFO);
-  assert.deepEqual(keepsPeople(await c.call<Account[]>('accounts.list')).filter(x => x.kind === 'graph').map(x => x.id), [c.me]);
+  assert.deepEqual(ownAccounts(await c.call<Account[]>('accounts.list')).filter(x => x.kind === 'graph').map(x => x.id), [c.me]);
   await assert.rejects(c.call('tasks.save', { accountId: a.id, subject: 'Call back', notes: '', done: false, importance: 1, due: null }), refusal(/can’t be kept in a shared mailbox/));
   await assert.rejects(c.call('contacts.save', { accountId: a.id, name: 'Ann', company: '', title: '', emails: [], phones: [], address: '', notes: '' }), refusal(/can’t be kept in a shared mailbox/));
 });
@@ -164,6 +164,7 @@ test('access taken away: the mail and the changes stay, it says so, and it all g
   await until(() => c.outbox()[0]?.[0] === 'failed', 'the message'); assert.match(c.outbox()[0]![1]!, /no longer have access/); assert.ok(c.s.raw(sent));
   assert.equal(c.subjects(a.id, 'inbox').length, 2); assert.equal(c.subjects(a.id, 'trash').length, 1); assert.deepEqual(c.s.db.all<{ kind: string }>('SELECT kind FROM ops WHERE account_id=? ORDER BY id', a.id).map(o => o.kind).slice(0, 2), ['read', 'move']);
   assert.equal((await c.account('me@contoso.com')).status.state, 'idle', 'my own goes on as ever');
+  for (const id of [a.id, c.me]) { const lost = await c.call<{ mail: number; changes: number }>('accounts.unsaved', id); assert.equal(lost.mail, 1); assert.ok(lost.changes >= 2, 'closing it now would lose these'); }
   rights.open = 'full'; rights.calendar = 'write'; await c.call('sync.now'); await until(async () => (await c.account()).status.state === 'idle' && !c.s.nextOp(a.id), 'it to be back');
   assert.equal(box.in('deleteditems').length, 1); assert.equal(keys.filter(k => box.messages.get(k)!.props.isRead).length, 1); await c.call('compose.retry', sent); await until(() => c.server.delivered.length === 1, 'the message');
 });
@@ -239,6 +240,11 @@ for (const backup of [false, true]) test(`with the index lost ${backup ? 'and th
 test('removing an account closes its shared mailboxes in the same moment, so nothing in between can leave one behind', async t => {
   const c = await connect(t), s = c.shared(INFO); s.box.add('inbox'); await s.sync(); const going = c.store.removeAccount(c.account);
   assert.deepEqual(c.store.accounts().map(a => a.kind), ['local'], 'also if Outlookout is stopped here'); await going; assert.equal(c.store.db.get<{ n: number }>("SELECT COUNT(*) n FROM accounts WHERE kind='graph'")!.n, 0);
+});
+
+test('the instructions name every permission that is asked for, and their link asks for all of them', () => {
+  const text = readFileSync(path.join(import.meta.dirname, '../../docs/MICROSOFT-365.md'), 'utf8'); assert.ok(text.includes(`\n${adminConsentUrl('YOUR-CLIENT-ID')}\n`));
+  for (const p of [...GRAPH_SCOPES.split(' '), ...PERMISSIONS.shared]) assert.ok(text.includes(`\`${p}\``), p);
 });
 
 // ---- the sample -----------------------------------------------------------------------------------------------
