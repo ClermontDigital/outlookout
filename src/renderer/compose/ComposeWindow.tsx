@@ -18,7 +18,7 @@ import { EmojiPicker, LinkDialog, TablePicker } from './insert.tsx';
 import { listed, Pictures, serialise } from './pictures.ts';
 import { addresses, RecipientField, type FieldHandle, type FieldName } from './RecipientField.tsx';
 import { composeTabs, type RibbonActions } from './ribbon.ts';
-import { newCid, NO_FORMAT, RichText, type Format } from './richtext.ts';
+import { newCid, NO_FORMAT, RichText, signatureGist, type Format } from './richtext.ts';
 import '../styles/compose.css';
 
 const MB = 1024 * 1024, WARN = 20 * MB, MOST = 150 * MB;
@@ -97,6 +97,12 @@ function Compose({ draft, source }: { draft: Draft; source: MessageDetail | null
   const touch = () => {
     dirty.current = touched.current = true;
     clearTimeout(timer.current); timer.current = setTimeout(() => void flush().catch(() => {}), 1500);
+  };
+  /** Each account signs in its own way. A signature the person changed, took out or wrote themselves is left alone. */
+  const signFor = (from: string, to: string, quiet?: boolean) => {
+    const { signatures, signatureFor } = settings, of = (a: string) => signatures.find(s => s.id === signatureFor[a]?.[draft.mode === 'new' ? 'new' : 'reply'])?.html ?? null;
+    const was = of(from), next = of(to), now = text.current.signature(), is = (html: string | null) => html !== null && signatureGist(html) === now;
+    if (was !== next && (now === null ? was === null : is(was) || (next && signatures.some(s => is(s.html))))) text.current.setSignature(next, quiet);
   };
   const update = (patch: Partial<Fields>) => { now.current = { ...now.current, ...patch }; setFields(now.current); setNotice(''); touch(); };
 
@@ -233,7 +239,7 @@ function Compose({ draft, source }: { draft: Draft; source: MessageDetail | null
     const el = page.current!;
     el.style.fontFamily = settings.replyFont; el.style.fontSize = `${settings.replySize}pt`;
     const rt = new RichText(el, pictures, { change: () => act.current.touch(), format: setFormat, files: l => act.current.takeFiles(l, true), embed: (c, x) => act.current.embed(c, x), askLink: () => askLink() });
-    text.current = rt; rt.load(draft.html); touched.current = false; setFiles(draft);
+    text.current = rt; rt.load(draft.html); if (!draft.savedAt) signFor(draft.accountId, now.current.accountId, true); touched.current = false; setFiles(draft);
     if (draft.to.length || draft.mode === 'reply' || draft.mode === 'replyAll') rt.focusStart(); else fields.to.current?.focus();
     void call('messages.get', id).then(m => setFlagged(m?.flag === 1)).catch(() => {});
     return () => rt.destroy();
@@ -308,7 +314,7 @@ function Compose({ draft, source }: { draft: Draft; source: MessageDetail | null
       <div className="cw-head">
         <button type="button" className="cw-send" onClick={() => void send()} disabled={sending} title={`Send (${isMac ? '⌘↩' : 'Ctrl+Enter or Alt+S'})`}><Icon name="send" size={26} /><span>Send</span></button>
         <div className="cw-fields">
-          {manyFrom && <div className="cw-row"><span className="cw-label flat" id="from">From</span><select aria-labelledby="from" className="bare" value={f.accountId} onChange={e => update({ accountId: e.target.value })}>{senders.map(a => <option key={a.id} value={a.id}>{a.name && a.email && a.name !== a.email ? `${a.name} <${a.email}>` : a.email || a.name}</option>)}</select></div>}
+          {manyFrom && <div className="cw-row"><span className="cw-label flat" id="from">From</span><select aria-labelledby="from" className="bare" value={f.accountId} onChange={e => { signFor(f.accountId, e.target.value); update({ accountId: e.target.value }); }}>{senders.map(a => <option key={a.id} value={a.id}>{a.name && a.email && a.name !== a.email ? `${a.name} <${a.email}>` : a.email || a.name}</option>)}</select></div>}
           {field('to', () => fields.cc.current?.focus())}
           {field('cc', () => (showBcc ? fields.bcc.current?.focus() : subject.current?.focus()))}
           {showBcc && field('bcc', () => subject.current?.focus())}

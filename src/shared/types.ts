@@ -138,7 +138,9 @@ export interface Settings {
   markReadSeconds: number;
   undoSendSeconds: number;
   notifications: boolean;
-  signatures: Signature[]; signatureNew: string | null; signatureReply: string | null;
+  signatures: Signature[];
+  /** By account id: which signature new messages start with, and which one replies and forwards do. */
+  signatureFor: Record<string, { new: string | null; reply: string | null }>;
   replyFont: string; replySize: number;
   weekStart: 0 | 1; workStart: number; workEnd: number;
   microsoftClientId: string; googleClientId: string; googleClientSecret: string;

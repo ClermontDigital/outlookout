@@ -1,6 +1,6 @@
 import { call, isMac, mod } from '../lib/api.ts';
 import type { Pictures } from './pictures.ts';
-import { BLANK, BODY, QUOTE, SIGNATURE, clean, cleanPaste } from './sanitize.ts';
+import { BLANK, BODY, QUOTE, SIGNATURE, clean, cleanPaste, inert } from './sanitize.ts';
 
 export interface Format { bold: boolean; italic: boolean; underline: boolean; strike: boolean; bullets: boolean; numbers: boolean; align: 'left' | 'center' | 'right' | 'justify'; font: string; size: number; link: boolean }
 export const NO_FORMAT: Format = { bold: false, italic: false, underline: false, strike: false, bullets: false, numbers: false, align: 'left', font: '', size: 0, link: false };
@@ -157,15 +157,17 @@ export class RichText {
   }
   unlink() { const a = this.link(); if (!a) return; const r = document.createRange(); r.selectNodeContents(a); this.range = r; this.exec('unlink'); }
 
+  /** The signature in this message, in the form gist() gives, or null if it has none. */
+  signature() { const el = this.root.querySelector(`#${SIGNATURE}`); return el && gist(el); }
   /** Swap the signature block, or add one above the quoted message. */
-  setSignature(html: string | null) {
+  setSignature(html: string | null, quiet = false) {
     const old = this.root.querySelector(`#${SIGNATURE}`);
     const el = document.createElement('div');
     el.id = SIGNATURE;
     if (html) { el.innerHTML = clean(html); this.storeEmbedded(el); void this.pictures.show(el); }
     if (old) { if (html) old.replaceWith(el); else old.remove(); }
     else if (html) { const quote = this.root.querySelector(`#${QUOTE}`); if (quote) quote.before(el); else { this.root.insertAdjacentHTML('beforeend', EMPTY); this.root.append(el); } }
-    this.on.change();
+    if (!quiet) this.on.change();
   }
 
   /** What the person wrote themselves, without the signature or the quoted message. */
@@ -281,6 +283,15 @@ export class RichText {
     } else if (!e.shiftKey) { e.preventDefault(); this.exec('insertText', '\t'); }
   }
 }
+
+/** A signature however its pictures and links are kept at the moment, so that one nobody has changed is recognised. */
+function gist(el: Element) {
+  const copy = inert.importNode(el, true);
+  for (const i of copy.querySelectorAll('img')) for (const a of ['src', 'alt', 'data-cid']) i.removeAttribute(a);
+  for (const a of copy.querySelectorAll('a')) a.removeAttribute('title');
+  return copy.innerHTML.replace(/\s+/g, ' ').trim();
+}
+export function signatureGist(html: string) { const el = inert.createElement('div'); el.innerHTML = clean(html); return gist(el); }
 
 function rangeAt(n: Node, offset: number) { const r = document.createRange(); r.setStart(n, offset); r.collapse(true); return r; }
 export const SIZES = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 24, 28, 36, 48, 72];

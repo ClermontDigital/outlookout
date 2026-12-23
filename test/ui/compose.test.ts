@@ -377,6 +377,44 @@ test('people picked from the address book, dragged to Cc, and a new From are all
   await until('the draft to go', async () => !await exists(id));
 });
 
+test('the signature follows the From account, unless the person changed it or took it out', async () => {
+  const [a, b] = (await call<{ id: string; email: string }[]>(main, 'accounts.list')).filter(x => x.email) as [{ id: string; email: string }, { id: string; email: string }];
+  const signatures = [{ id: 'a', name: 'Studio', html: `<div>Robin, <a href="https://studio.example/">studio</a></div><div><img src="data:image/png;base64,${PNG}" alt="logo" width="10"></div>` }, { id: 'b', name: 'Home', html: '<div>Love,</div><div>Robin</div>' }];
+  await call(main, 'settings.set', { signatures, signatureFor: { [a.id]: { new: 'a', reply: null }, [b.id]: { new: 'b', reply: 'b' } } });
+  const signed = (w: Page) => w.locator('#lookout-signature').allInnerTexts().then(x => x.map(s => s.trim().replace(/\s+/g, ' '))), from = (w: Page) => w.getByRole('combobox', { name: 'From' });
+  let { w, id } = await open({ mode: 'new', accountId: a.id });
+  assert.deepEqual(await signed(w), ['Robin, studio']);
+  await from(w).selectOption(b.id); assert.deepEqual(await signed(w), ['Love, Robin']);
+  await from(w).selectOption(a.id); assert.deepEqual(await signed(w), ['Robin, studio']); assert.equal(await w.locator('#lookout-signature img').count(), 1);
+  await text(w).click(); await w.keyboard.press(`${MOD}+${process.platform === 'darwin' ? 'ArrowUp' : 'Home'}`); await w.keyboard.type('Above it');
+  await closeWindow(w); await gone(w);
+  // Its picture and links are kept in another way by now, and it still counts as the one that was put there.
+  w = await reopen(id); assert.deepEqual(await signed(w), ['Robin, studio']);
+  await from(w).selectOption(b.id); assert.deepEqual(await signed(w), ['Love, Robin']); assert.match(await text(w).innerText(), /Above it/);
+  await w.locator('#lookout-signature div').last().click(); await w.keyboard.press('End'); await w.keyboard.type(' and the dog');
+  await from(w).selectOption(a.id); assert.deepEqual(await signed(w), ['Love, Robin and the dog'], 'one they changed stays');
+  await call(main, 'compose.discard', id); await w.close({ runBeforeUnload: false });
+
+  ({ w, id } = await open({ mode: 'new', accountId: a.id }));
+  await w.locator('.ribbon').getByRole('button', { name: 'Signature' }).click(); await w.getByRole('menuitem', { name: 'No signature' }).click();
+  await from(w).selectOption(b.id); assert.deepEqual(await signed(w), [], 'taken out stays out');
+  await call(main, 'compose.discard', id); await w.close({ runBeforeUnload: false });
+
+  // A reply from an account without one gets the other account's when it is sent from there, above the quoted message.
+  const mail = (await call<MessageRow[]>(main, 'messages.page', { folder: (await folder('inbox')).find(f => f.accountId === a.id)!.id, filter: 'all', sort: 'date', desc: true }, 0, 1))[0]!;
+  ({ w, id } = await open({ mode: 'reply', sourceId: mail.id })); assert.deepEqual(await signed(w), []);
+  await from(w).selectOption(b.id); assert.deepEqual(await signed(w), ['Love, Robin']); assert.ok(await w.evaluate(() => document.querySelector('#lookout-signature')!.compareDocumentPosition(document.querySelector('#lookout-quote')!) & Node.DOCUMENT_POSITION_FOLLOWING));
+  await call(main, 'compose.discard', id); await w.close({ runBeforeUnload: false });
+
+  // Chosen under Options, for each account.
+  await app.evaluate(({ BrowserWindow }) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('event', { type: 'command', command: 'dialog:options {"page":"compose"}' }); });
+  await main.getByRole('combobox', { name: `Signature for replies and forwards from ${a.email}` }).selectOption({ label: 'Studio' });
+  await until('the choice', async () => (await call<{ signatureFor: Record<string, unknown> }>(main, 'settings.get')).signatureFor[a.id] && JSON.stringify((await call<{ signatureFor: Record<string, unknown> }>(main, 'settings.get')).signatureFor[a.id]) === '{"new":"a","reply":"a"}');
+  await main.getByRole('combobox', { name: 'Signature to edit' }).selectOption({ label: 'Studio' }); await main.locator('dialog[open]').getByRole('button', { name: 'Delete' }).click();
+  await until('it to be out of use', async () => JSON.stringify((await call<{ signatureFor: Record<string, unknown> }>(main, 'settings.get')).signatureFor[a.id]) === '{"new":null,"reply":null}');
+  await main.keyboard.press('Escape'); await call(main, 'settings.set', { signatures: [], signatureFor: {} });
+});
+
 test('replying to a crowd is checked first', async () => {
   const { w, id } = await open({ mode: 'replyAll', sourceId: (await firstMail()).id }), d = await call<Draft>(main, 'compose.load', id);
   await call(main, 'compose.save', { ...d, subject: 'Crowd', cc: Array.from({ length: 30 }, (_, i) => ({ name: '', address: `p${i}@example.com` })) });

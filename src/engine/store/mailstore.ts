@@ -54,7 +54,7 @@ const ORDER: Record<string, number> = { inbox: 0, drafts: 1, sent: 2, trash: 3, 
 export const DEFAULT_SETTINGS: T.Settings = {
   theme: 'colorful', customThemes: [], skin: 'modern', density: 'normal', animations: true, ribbon: 'classic', readingPane: 'right',
   folderPaneWidth: 230, listWidth: 380, listHeight: 320, zoom: 100, folderPaneOpen: true, remoteImages: 'ask', markReadSeconds: 0, undoSendSeconds: 10,
-  notifications: true, signatures: [], signatureNew: null, signatureReply: null, replyFont: 'Aptos, Calibri, "Segoe UI", sans-serif', replySize: 11,
+  notifications: true, signatures: [], signatureFor: {}, replyFont: 'Aptos, Calibri, "Segoe UI", sans-serif', replySize: 11,
   weekStart: 1, workStart: 8, workEnd: 17, microsoftClientId: '', googleClientId: '', googleClientSecret: '',
 };
 export const DEFAULT_CATEGORIES: T.Category[] = [['Blue', '#3A96DD'], ['Green', '#5FBE7D'], ['Orange', '#FF8C00'], ['Purple', '#8764B8'], ['Red', '#E74856'], ['Yellow', '#E8C500']].map(([n, color]) => ({ name: `${n} category`, color: color! }));
@@ -92,6 +92,7 @@ export class MailStore {
       if (this.kv('mail-files') === null) this.setKnown(this.vault.restored ? [] : this.content.list());
       if (this.vault.replaced) this.restoreProfile();
       this.ensureLocal();
+      this.carryOver();
     } catch (e) { if (isDamage(e)) this.vault.suspect(); this.db.close(); throw e; }
   }
 
@@ -109,6 +110,14 @@ export class MailStore {
     this.settingsCache = next;
     this.saveProfile();
     return next;
+  }
+  /** There used to be one choice of signature for all accounts. Also after a repair, which can bring that back from the copy. */
+  private carryOver() {
+    const { signatureNew, signatureReply, ...s } = JSON.parse(this.kv('settings') ?? '{}') as Partial<T.Settings> & { signatureNew?: string | null; signatureReply?: string | null };
+    if (signatureNew === undefined && signatureReply === undefined) return;
+    const use = { new: signatureNew ?? null, reply: signatureReply ?? null };
+    this.setKv('settings', JSON.stringify({ ...s, signatureFor: s.signatureFor ?? Object.fromEntries(use.new || use.reply ? this.accounts().map(a => [a.id, use]) : []) }));
+    this.saveProfile();
   }
   categories(): T.Category[] { return JSON.parse(this.kv('categories') ?? 'null') ?? DEFAULT_CATEGORIES; }
   setCategories(c: T.Category[]) { this.setKv('categories', JSON.stringify(c)); this.saveProfile(); }

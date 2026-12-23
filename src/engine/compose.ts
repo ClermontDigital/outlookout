@@ -39,7 +39,7 @@ export class Composer {
     const accountId = input.accountId ?? src?.m.accountId ?? (accounts.find(a => a.kind !== 'local') ?? accounts[0]!).id;
     const d: Data = { mode: input.mode, sourceId: input.sourceId ?? null, to: input.to ?? [], cc: [], bcc: [], subject: '', html: '', importance: 1, readReceipt: false, savedAt: 0 };
     if (input.mailto) Object.assign(d, readMailto(input.mailto));
-    const sigId = src ? s.signatureReply : s.signatureNew, sig = s.signatures.find(x => x.id === sigId)?.html;
+    const sigId = s.signatureFor[accountId]?.[input.mode === 'new' ? 'new' : 'reply'], sig = s.signatures.find(x => x.id === sigId)?.html;
     d.html = `${d.html || '<p><br></p>'}${sig ? `<div id="lookout-signature">${sig}</div>` : ''}`;
     if (src) {
       const p = tidy(src.p), mine = this.mine(), not = (a: Address) => !mine.has(a.address.toLowerCase());
@@ -158,7 +158,7 @@ export class Composer {
     const { store } = this, d = this.data(id), m = store.message(id);
     if (!d || !m || store.db.get('SELECT 1 FROM outbox WHERE message_id=?', id)) return;
     // Opened and closed without typing anything: there is nothing to keep.
-    const untouched = !d.savedAt || (!d.to.length && !d.cc.length && !d.bcc.length && !d.subject && !this.files(id).length && !previewOf({ html: d.html.replace(/<div id="lookout-signature">[\s\S]*?<\/div>/, '') } as Parsed));
+    const untouched = !d.savedAt || (!d.to.length && !d.cc.length && !d.bcc.length && !d.subject && !this.files(id).length && !previewOf({ html: unsigned(d.html) } as Parsed));
     if (untouched) { this.discard(id); return; }
     const before = this.stamp(id), raw = await this.build(id, d, false), p = await parseMail(raw);
     if (this.live.has(id) || this.stamp(id) !== before || store.db.get('SELECT 1 FROM outbox WHERE message_id=?', id)) return;
@@ -221,6 +221,14 @@ export class Composer {
 function tidy(p: Parsed): Parsed {
   const one = (a: Address) => ({ name: a.name.replace(/[\u202A-\u202E\u2066-\u2069]/g, '').trim(), address: a.address });
   return { ...p, from: one(p.from), to: p.to.map(one), cc: p.cc.map(one), replyTo: p.replyTo.map(one).filter(a => a.address) };
+}
+/** Without the signature block, which can have blocks of its own in it. */
+export function unsigned(html: string): string {
+  const from = html.indexOf('<div id="lookout-signature"'), div = /<(\/?)div\b[^>]*>/gi;
+  if (from < 0) return html;
+  div.lastIndex = from;
+  for (let m, depth = 0; (m = div.exec(html));) if (!(depth += m[1] ? -1 : 1)) return html.slice(0, from) + html.slice(div.lastIndex);
+  return html.slice(0, from);
 }
 const strip = (s: string) => s.replace(/^\s*((re|fw|fwd|aw|wg|sv|vs|tr|rv)\s*(\[\d+\])?:\s*)+/i, '');
 function quoteHead(p: Parsed) {
