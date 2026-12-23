@@ -447,8 +447,8 @@ export class MailStore {
 
   // ---- content ----------------------------------------------------------------------------------
   /** Next messages to download, newest first. */
-  wanted(accountId: string, limit = 25): MessageRec[] {
-    return this.db.all(`SELECT ${REC} FROM messages m WHERE m.account_id=? AND m.body_state=0 AND m.remote_id IS NOT NULL AND m.body_retry<? ORDER BY m.received DESC LIMIT ?`, accountId, Date.now(), limit).map(toRec);
+  wanted(accountId: string, limit = 25, exceptFolders: number[] = [], only?: number[]): MessageRec[] {
+    return this.db.all(`SELECT ${REC} FROM messages m WHERE m.account_id=? AND m.body_state=0 AND m.remote_id IS NOT NULL AND (m.body_retry<? OR m.body_retry>?) AND m.folder_id NOT IN (${marks(exceptFolders.length)})${only ? ` AND m.id IN (${marks(only.length)})` : ''} ORDER BY m.received DESC LIMIT ?`, accountId, Date.now(), Date.now() + 25 * 3_600_000, ...exceptFolders, ...only ?? [], limit).map(toRec);
   }
   /** Folder names from the top down. */
   folderPath(id: number): string[] {
@@ -470,11 +470,13 @@ export class MailStore {
     this.dropContent(rows.filter((r, i) => r.m.content_hash && (r.m.content_hash !== refs[i]!.hash || r.m.content_shard !== refs[i]!.shard)).map(r => ({ hash: r.m.content_hash, shard: r.m.content_shard })));
     for (const r of rows) this.onChange({ body: r.id });
   }
-  /** retryIn: try again after that many ms. Leave out when trying again can't help. */
-  bodyFailed(id: number, error: string, retryIn?: number) {
-    this.db.run('UPDATE messages SET body_state=?, body_error=?, body_retry=? WHERE id=?', retryIn === undefined ? 2 : 0, error, Date.now() + (retryIn ?? 0), id);
+  /** It will be tried again after this many ms, whatever the reason was. */
+  bodyFailed(id: number, error: string, retryIn: number) {
+    this.db.run('UPDATE messages SET body_error=?, body_retry=? WHERE id=? AND body_state<>1', error, Date.now() + retryIn, id);
     this.onChange({ body: id });
   }
+  /** Someone asked to try again, so nothing waits for its turn. */
+  retryBodies(accountId: string) { this.db.run('UPDATE messages SET body_retry=0 WHERE account_id=? AND body_state=0 AND body_retry>0', accountId); }
   setDerived(id: number, d: { preview?: string; hasAttachments?: boolean }) {
     this.db.run('UPDATE messages SET preview=CASE WHEN preview=\'\' THEN ? ELSE preview END, has_attachments=? WHERE id=?', d.preview ?? '', Number(d.hasAttachments ?? 0), id);
   }

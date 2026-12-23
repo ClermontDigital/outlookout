@@ -63,7 +63,7 @@ export class ImapProvider implements Provider {
   private hurt = new Map<string, number>();
   /** Folders found to be renumbered while sending a change. */
   private outdated = new Set<number>();
-  private wants: { m: MessageRec; ok: (b: Buffer) => void; no: (e: unknown) => void }[] = [];
+  private wants: { m: MessageRec; ok: (b: Buffer) => void; no: (e: unknown) => void; alone?: boolean }[] = [];
   private pumping = false;
   private listening: Promise<unknown> | null = null;
   private todo = { done: 0, total: 0 };
@@ -462,9 +462,10 @@ export class ImapProvider implements Provider {
     while (this.wants.length) {
       const first = this.wants[0]!, folder = first.m.folderId;
       let size = 0;
-      const group = this.wants.filter(w => w.m.folderId === folder).filter((w, i) => { size += w.m.size; return !i || i < 25 && size < 8e6; });
+      const group = first.alone ? [first] : this.wants.filter(w => w.m.folderId === folder && !w.alone).filter((w, i) => { size += w.m.size; return !i || i < 25 && size < 8e6; });
       this.wants = this.wants.filter(w => !group.includes(w));
       const open = new Map<number, (typeof group)>();
+      let asked = false;
       try {
         const f = this.ctx.store.folder(folder);
         for (const w of group) {
@@ -476,6 +477,7 @@ export class ImapProvider implements Provider {
         if (open.size) await this.steady(this.content, 1, async () => {
           const { c, box } = await this.content.open(f.remoteId!, { readOnly: true });
           if (String(box.uidValidity) !== f.uidvalidity) { this.content.drop(); throw new MailError('retry', 'The server reorganised this folder. Trying again in a moment.', 5000); }
+          asked = true;
           for await (const r of c.fetch(ranges([...open.keys()]), { uid: true, source: true }, { uid: true })) {
             if (!r.source?.length) continue;
             for (const w of open.get(r.uid) ?? []) w.ok(r.source);
@@ -483,7 +485,11 @@ export class ImapProvider implements Provider {
           }
         });
         for (const w of [...open.values()].flat()) w.no(new MailError('gone', 'That message is no longer on the server.'));
-      } catch (e) { let err = e; try { err = this.content.problem(e); } catch { /* not about the server */ } for (const w of group) w.no(err); }
+      } catch (e) { let err = e; try { err = this.content.problem(e); } catch { /* not about the server */ }
+        // One message the server can't hand over makes it refuse all that were asked for with it.
+        const left = [...open.values()].flat();
+        if (asked && left.length > 1 && (err as MailError).kind === 'rejected') this.wants.push(...left.map(w => ({ ...w, alone: true }))); else for (const w of group) w.no(err);
+      }
     }
     this.pumping = false;
   }

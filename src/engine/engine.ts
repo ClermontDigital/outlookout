@@ -14,6 +14,7 @@ import { Pim } from './store/pim.ts';
 import { checkLogin, detect } from './sync/detect.ts';
 import { GRAPH_SCOPES, GraphProvider } from './sync/graph.ts';
 import { ImapProvider } from './sync/imap.ts';
+import { pause } from './sync/imap-line.ts';
 import { freshToken, GOOGLE_SCOPES, MICROSOFT_MAIL_SCOPES, signIn } from './sync/oauth.ts';
 
 export interface EngineOptions {
@@ -76,7 +77,7 @@ export function createEngine(o: EngineOptions) {
   const jobs = new Jobs(store, job => o.emit({ type: 'job', job }));
 
   // ---- background upkeep ----------------------------------------------------------------------------
-  const every = (ms: number, fn: () => unknown, first = ms) => { void (async () => { await tick(first); while (!stopping) { let wait = ms; try { await fn(); } catch (e) { fatal(e); wait = Math.max(ms, 30_000); } await tick(wait); } })(); };
+  const every = (ms: number, fn: () => unknown, first = ms) => { void (async () => { await pause(first, halt.signal); while (!stopping) { let wait = ms; try { await fn(); } catch (e) { fatal(e); wait = Math.max(ms, 30_000); } await pause(wait, halt.signal); } })(); };
   async function indexSome(): Promise<boolean> {
     if (store.search.off) return false;
     const rows = store.db.all<Row>('SELECT id, subject, from_name, from_addr, recipients, body_state, content_hash FROM messages WHERE index_state=0 ORDER BY received DESC LIMIT 40');
@@ -243,10 +244,10 @@ export function createEngine(o: EngineOptions) {
           return { invite, hasRemoteImages: hasRemoteImages(p), attachments: p.parts.map((x, index) => ({ index, name: x.name, mime: x.mime, size: x.size, inline: x.inline || (invite !== null && /^text\/calendar/i.test(x.mime)), blocked: BLOCKED.test(x.name) })) };
         });
       } catch (e) { if (isDamage(e)) throw e; error = (e as Error).message; }
-      if (!p && m.bodyState === 0) manager.fetchSoon(m.accountId, id);
+      const trying = m.bodyState !== 1 && m.remoteId !== null && manager.fetchSoon(m.accountId, id), why = error ?? store.db.get<Row>('SELECT body_error e FROM messages WHERE id=?', id)?.e ?? undefined;
       const { remoteId: _r, uid: _u, messageId: _m, bodyState: _b, content: _c, ...row } = m;
       return { ...row, toList: r.to, ccList: r.cc, bccList: r.bcc, replyTo: r.replyTo, attachments: [], hasRemoteImages: false, invite: null, ...p,
-        body: p ? 'ready' : error || m.bodyState === 2 ? 'unavailable' : 'pending', bodyError: error ?? store.db.get<Row>('SELECT body_error e FROM messages WHERE id=?', id)?.e ?? undefined,
+        body: p ? 'ready' : error || m.bodyState === 2 || why && !trying ? 'unavailable' : 'pending', bodyError: why,
         outbox: ob ? { state: ob.state, error: ob.error ?? undefined, sendAfter: ob.send_after } : undefined } satisfies MessageDetail;
     },
     'messages.setRead': (ids, v, quiet) => store.setRead(ids, v, !quiet), 'messages.setFlag': (ids, f) => store.setFlag(ids, f), 'messages.setCategories': (ids, c) => store.setCategoriesOf(ids, c),

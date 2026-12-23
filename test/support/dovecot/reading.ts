@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
+import type { ImapFlow } from 'imapflow';
 import type { MailError } from '../../../src/engine/provider.ts';
 import { app, matches, newUser, until } from './app.ts';
 import { startDovecot, type Flavour, type Seed } from './server.ts';
@@ -138,6 +139,17 @@ export async function reading(flavour: Flavour) {
     const a = app(t, server, u), c = await server.other(u); await a.sync(); await c.mailboxOpen('INBOX'); await c.messageDelete('60', { uid: true });
     const list = a.rows('Inbox').map(r => a.store.message(r.id)!), got = await Promise.allSettled(list.map(m => a.provider.fetchBody(m)));
     got.forEach((g, i) => { if (list[i]!.uid === 60) assert.equal(g.status === 'rejected' && g.reason.kind, 'gone'); else assert.ok(g.status === 'fulfilled' && g.value.toString().includes(`body of ${list[i]!.uid}.`)); });
+  });
+
+  test('one message the server can\'t hand over doesn\'t hold back those asked for along with it', { skip }, async t => {
+    const u = newUser(); await server.seed(u, 'INBOX', many(9)); const a = app(t, server, u); await a.sync();
+    const c = await (a.provider as unknown as { content: { get(): Promise<ImapFlow> } }).content.get(), fetch = c.fetch.bind(c);
+    c.fetch = async function* (range, ...rest) {
+      if (String(range).split(',').some(r => { const [x, y = x] = r.split(':').map(Number); return x! <= 3 && y! >= 3; })) throw Object.assign(new Error('Command failed'), { responseStatus: 'NO', responseText: 'This message is damaged' });
+      yield* fetch(range, ...rest);
+    };
+    const list = a.rows('Inbox'), got = await Promise.allSettled(list.map(m => a.provider.fetchBody(a.store.message(m.id)!)));
+    assert.deepEqual(got.map((g, i) => g.status === 'fulfilled' ? 'here' : `${list[i]!.uid} ${g.reason.kind}`), list.map(m => m.uid === 3 ? '3 rejected' : 'here'));
   });
 
   test('a connection that has silently died is noticed and replaced', { skip }, async t => {
