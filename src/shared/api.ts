@@ -17,7 +17,10 @@ export interface EngineApi {
   'folders.list': () => T.Folder[];
   'folders.create': (accountId: string, parentId: number | null, name: string) => T.Folder;
   'folders.rename': (id: number, name: string) => void;
-  'folders.delete': (id: number) => void;
+  /** To another folder of the same account, or null for the top level. */
+  'folders.move': (id: number, parentId: number | null) => number | null;
+  /** To Deleted Items with everything in it. For good if it's there already. */
+  'folders.delete': (id: number) => number | null;
   'folders.favorite': (id: number, on: boolean) => void;
   'folders.markAllRead': (id: number) => void;
   /** Permanently deletes everything in the folder. */
@@ -39,6 +42,7 @@ export interface EngineApi {
   /** Gives them all this category, or takes it off if they all have it. null takes off every category. */
   'messages.categorize': (ids: number[], name: string | null) => void;
   'messages.move': (ids: number[], folderId: number) => number | null;
+  'messages.copy': (ids: number[], folderId: number) => number | null;
   'messages.archive': (ids: number[]) => number | null;
   'messages.junk': (ids: number[], junk: boolean) => number | null;
   /** To Deleted Items, or for good when permanent or already there. */
@@ -74,7 +78,7 @@ export interface EngineApi {
   'outbox.sendNow': () => void;
 
   'attachments.read': (messageId: number, index: number) => Promise<{ name: string; mime: string; data: Uint8Array }>;
-  'body.html': (messageId: number, opts: { images?: boolean; dark?: boolean; print?: boolean }) => Promise<string>;
+  'body.html': (messageId: number, opts: { images?: boolean; dark?: boolean; print?: boolean; find?: string[] }) => Promise<string>;
   /** Several messages to print, as one document. */
   'body.print': (messageIds: number[]) => Promise<string>;
   'body.part': (messageId: number, cid: string) => Promise<{ mime: string; data: Uint8Array } | null>;

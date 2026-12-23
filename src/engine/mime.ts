@@ -3,6 +3,7 @@ import { simpleParser, type AddressObject } from 'mailparser';
 import MailComposer from 'nodemailer/lib/mail-composer/index.js';
 import { direction, RTL } from '../shared/direction.ts';
 import type { Address, Importance } from '../shared/types.ts';
+import { finder } from '../shared/found.ts';
 import { unturned } from '../shared/unsafe.ts';
 import type { RemoteMessage } from './store/mailstore.ts';
 
@@ -155,11 +156,24 @@ function darken(body: string, styles: string): { body: string; styles: string } 
   return own ? null : { styles: lighten(styles), body: text };
 }
 
-export function bodyDocument(p: Parsed, id: number, opts: { dark?: boolean; print?: boolean; header?: string }): string {
+/** Marks the words that were searched for. Pictures drawn in the text have their own rules, so those are left alone. */
+function markWords(html: string, words: string[]): string {
+  const find = finder(words.slice(0, 50).map(w => ({ text: w.replace(/^"|"$/g, ''), exact: w.startsWith('"'), field: '' }))); if (!find) return html;
+  let out = '', apart = 0;
+  for (const t of walk(html)) {
+    if (typeof t !== 'string') { if (t.name === 'svg' || t.name === 'math') apart = Math.max(0, apart + (t.end ? -1 : 1)); out += t.raw; continue; }
+    if (apart) { out += t; continue; }
+    // Letters written as codes stay whole.
+    for (const part of t.split(/(&#?\w{1,32};?)/)) { let at = 0; if (part[0] !== '&') for (const [a, b] of find(part)) { out += `${part.slice(at, a)}<mark class="lk-found">${part.slice(a, b)}</mark>`; at = b; } out += part.slice(at); }
+  }
+  return out;
+}
+
+export function bodyDocument(p: Parsed, id: number, opts: { dark?: boolean; print?: boolean; header?: string; find?: string[] }): string {
   const inner = innerHtml(p), night = opts.dark && !opts.print ? darken(inner.body, inner.styles) : null, dark = !!night;
-  const { body, styles } = night ?? inner;
+  const { styles } = night ?? inner, body = opts.find?.length && !opts.print ? markWords((night ?? inner).body, opts.find) : (night ?? inner).body;
   const own = `<style>${styles.replace(/<\//g, '<\\/')}</style>`, text = body.replace(/(["'(=]\s*)cid:([^"'\s)>]+)/gi, (_a, pre: string, cid: string) => `${pre}lookout://mail/${id}/${encodeURIComponent(decode(cid)).replace(/['()]/g, c => `%${c.charCodeAt(0).toString(16)}`)}`);
-  const usual = `img{max-width:100%;height:auto}img[width]{height:auto}table{max-width:100%}pre{white-space:pre-wrap}.plain{white-space:pre-wrap;unicode-bidi:plaintext}${inner.free ? FREE : ''}a{color:${dark ? '#62abf5' : '#0f6cbd'}}blockquote{margin:0 0 0 8px;padding-left:10px;border-left:2px solid #ccc}`;
+  const usual = `img{max-width:100%;height:auto}img[width]{height:auto}table{max-width:100%}pre{white-space:pre-wrap}.plain{white-space:pre-wrap;unicode-bidi:plaintext}${inner.free ? FREE : ''}a{color:${dark ? '#62abf5' : '#0f6cbd'}}blockquote{margin:0 0 0 8px;padding-left:10px;border-left:2px solid #ccc}.lk-found{background:#ffe17a!important;color:#1b1b1b!important}`;
   return `<!doctype html><html><head><meta charset="utf-8"><base target="_blank"><style>
 html{background:${dark ? '#1f1f1f' : '#fff'};color:${dark ? '#fff' : '#242424'};color-scheme:${dark ? 'dark' : 'light'}}
 body{margin:${opts.print ? '0' : '12px 20px 24px'};font:14.5px/1.45 Aptos,Calibri,"Segoe UI",-apple-system,"Helvetica Neue",Arial,sans-serif;overflow-wrap:break-word}

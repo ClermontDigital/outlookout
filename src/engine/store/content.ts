@@ -11,6 +11,7 @@ export interface Origin {
   remoteId: string | null; uid?: number | null; received: number; isRead: boolean; flag: number; kind?: 'message' | 'file';
   /** The dates of a follow-up. */ start?: string; due?: string; remind?: number;
   /** The message's number in the index when this was written. */ row?: number; /** Put here by this computer, and the server doesn't have it yet. */ mine?: boolean;
+  /** Copies of the same message that are only on this computer, in other folders. */ also?: Origin[];
   /** The server no longer has it here. Kept for a week in case it only moved, but not to be brought back by a rebuild. */ gone?: boolean;
 }
 export interface Stored { hash: string; shard: number }

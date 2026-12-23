@@ -129,6 +129,7 @@ export function createEngine(o: EngineOptions) {
     }, 3000);
     every(15_000, remind, 3000);
     void store.finishRemovals().then(async () => { if (store.kv('forget')) await forget(); }).catch(fatal);
+    void store.finishLabels().catch(fatal);
     void (async () => { for (const id of leftovers) if (!stopping && composer.unfinished().includes(id)) await composer.close(id).catch(fatal); })();
     if (!o.demo) manager.start();
     // Sample mailboxes have no server, so sending just files the message.
@@ -252,8 +253,8 @@ export function createEngine(o: EngineOptions) {
     'accounts.update': (id, p) => store.updateAccount(id, { name: p.name?.trim() || undefined, position: p.position }),
     'accounts.remove': async id => { if (store.account(id).kind === 'local') throw new Error('Mail stored on this computer can\'t be removed as an account.'); await manager.remove(id); await store.removeAccount(id); void forget().catch(fatal); },
 
-    'folders.list': () => store.folders().map(({ id, accountId, parentId, name, role, total, unread, favorite, position }) => ({ id, accountId, parentId, name, role, total, unread, favorite, position })),
-    'folders.create': (a, p, n) => store.createFolder(a, p, n), 'folders.rename': (id, n) => store.renameFolder(id, n), 'folders.delete': id => store.deleteFolder(id),
+    'folders.list': () => store.folders().map(({ id, accountId, parentId, name, role, total, unread, favorite, position }) => ({ id, accountId, parentId, name, role, total, unread, favorite, position, ...(role === 'trash' && store.flatTrash(accountId) ? { flat: true } : {}) })),
+    'folders.create': (a, p, n) => store.createFolder(a, p, n), 'folders.rename': (id, n) => store.renameFolder(id, n), 'folders.move': (id, p) => store.moveFolder(id, p), 'folders.delete': id => store.deleteFolder(id),
     'folders.favorite': (id, on) => store.setFavorite(id, on), 'folders.markAllRead': id => store.markAllRead(id), 'folders.empty': id => store.emptyFolder(id),
 
     'messages.layout': q => { look(q); return searching(q, () => store.layout(q)); },
@@ -277,7 +278,7 @@ export function createEngine(o: EngineOptions) {
         outbox: ob ? { state: ob.state, error: ob.error ?? undefined, sendAfter: ob.send_after, sendAt: row.sendAt } : undefined } satisfies MessageDetail;
     },
     'messages.setRead': (ids, v, quiet) => store.setRead(ids, v, !quiet), 'messages.setFlag': (ids, f, when) => store.setFlag(ids, f, when), 'messages.setCategories': (ids, c) => store.setCategoriesOf(ids, c), 'messages.categorize': (ids, n) => store.categorize(ids, n),
-    'messages.move': (ids, f) => store.move(ids, f), 'messages.archive': ids => store.archive(ids), 'messages.junk': (ids, j) => store.junk(ids, j), 'messages.delete': (ids, p) => store.remove(ids, p),
+    'messages.move': (ids, f) => store.move(ids, f), 'messages.copy': (ids, f) => store.copy(ids, f), 'messages.archive': ids => store.archive(ids), 'messages.junk': (ids, j) => store.junk(ids, j), 'messages.delete': (ids, p) => store.remove(ids, p),
     'messages.undoable': () => store.undoable(), 'messages.undo': id => store.undo(id), 'messages.related': id => store.related(id),
     'messages.source': async id => { const raw = store.raw(id); if (!raw) throw new Error('This message is still downloading. Try again in a moment.'); return raw.toString('utf8').slice(0, 5e6); },
 

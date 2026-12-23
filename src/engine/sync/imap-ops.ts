@@ -27,6 +27,8 @@ export const canKeep = (c: ImapFlow, flag: string) => { const p = c.mailbox && c
 export const numberIn = (m: MessageRec | null | undefined, folderId: number): number | null => m?.uid && m.remoteId === imapKey(folderId, m.uid) ? m.uid : null;
 function hasBareNewline(b: Buffer) { for (let i = b.indexOf(10); i >= 0; i = b.indexOf(10, i + 1)) if (b[i - 1] !== 13) return true; return false; }
 
+class NameTaken extends MailError { constructor() { super('rejected', 'There is already a folder with that name there.'); } }
+
 /** Tells the server about changes made on this computer. Every one can be repeated safely after a crash or a lost connection. */
 export class Changes {
   private h: Host;
@@ -57,6 +59,7 @@ export class Changes {
       case 'draft': return this.draft(op);
       case 'folder-create': return this.createFolder(op.payload.folderId);
       case 'folder-rename': return this.renameFolder(op);
+      case 'folder-move': return this.moveFolder(op);
       case 'folder-delete': return this.deleteFolder(op.payload.remoteId);
       case 'folder-empty': return this.emptyFolder(op.payload.folderId);
       default: return; // calendars, contacts and tasks have no place in IMAP; they stay on this computer
@@ -103,6 +106,8 @@ export class Changes {
   }
   /** The one message that fits. With two there is no telling which was meant, so then it's none. */
   private async one(path: string, look: Traits, rule?: Rule): Promise<number | null> { const r = await this.find(path, look, rule); return r.length === 1 ? r[0]! : null; }
+  /** The same, leaving out what was in the folder before message `id` was put there. */
+  private async added(folderId: number, path: string, look: Traits, id: number | null, rule?: Rule): Promise<number | null> { const r = (await this.find(path, look, rule)).filter(uid => !this.h.store.wasBefore(this.h.accountId, imapKey(folderId, uid), id)); return r.length === 1 ? r[0]! : null; }
   private rule(folderId: number): Rule { return ['sent', 'drafts'].includes(this.folder(folderId)?.role ?? '') ? ours : certain; }
   private async exists(c: ImapFlow, uid: number) { return (await this.h.line.must(c, () => c.search({ uid: String(uid), deleted: false }, { uid: true }))).includes(uid); }
   /** Changes right behind this one that can go in the same command. */
@@ -289,7 +294,7 @@ export class Changes {
     await this.h.ready();
     const known = op.messageId === null ? undefined : this.moved.get(op.messageId), folder = this.folder(p.from), path = p.fromRemote ?? folder?.remoteId ?? null;
     if (!path) return;
-    const uid: number | null = p.uid ?? (known?.folderId === p.from ? known!.uid : null) ?? await this.one(path, this.look(null, p));
+    const uid: number | null = p.uid ?? (known?.folderId === p.from ? known!.uid : null) ?? await this.added(p.from, path, this.look(null, p), op.messageId);
     if (!uid) return;
     const more = this.following(op, o => (o.kind === 'delete' || o.kind === 'draft-delete') && o.payload.from === p.from && typeof o.payload.uid === 'number');
     let c: ImapFlow;
@@ -307,10 +312,10 @@ export class Changes {
   }
 
   // ---- uploading -------------------------------------------------------------------------------------
-  private async upload(m: MessageRec, folder: FolderRec, flags: string[], look: boolean): Promise<void> { // look: whether it could be there already
+  private async upload(m: MessageRec, folder: FolderRec, flags: string[], look: boolean, copy = false): Promise<void> { // look: whether it could be there already
     const { store, line } = this.h, path = await this.path(folder), raw = store.raw(m.id);
     if (!raw) throw m.bodyState === 1 ? new MailError('retry', 'This message is being repaired.', 10_000) : new MailError('rejected', 'This message can\'t be uploaded because it was never fully downloaded.');
-    const there = look ? (await this.find(path, ofRow(m), this.rule(folder.id))).at(-1) : undefined;
+    const there = !look ? undefined : copy ? await this.added(folder.id, path, ofRow(m), m.id, this.rule(folder.id)) : (await this.find(path, ofRow(m), this.rule(folder.id))).at(-1);
     if (there) return this.settle(m.id, folder.id, path, there);
     const c = await line.get(), next = c.capabilities.has('UIDPLUS') ? 0 : (await line.must(c, () => c.status(path, { uidNext: true })).catch(e => { if ((e as MailError).kind !== 'gone') throw e; return null; }))?.uidNext ?? 1, bytes = hasBareNewline(raw) ? Buffer.from(raw.toString('latin1').replace(/\r?\n/g, '\r\n'), 'latin1') : raw;
     const send = (f: string[]) => this.creating(path, () => line.must(c, () => c.append(path, bytes, f, new Date(m.received))));
@@ -325,7 +330,33 @@ export class Changes {
     if (!m || !folder || m.remoteId) return;
     const flags = [...m.isRead ? ['\\Seen'] : [], ...m.flag === 1 ? ['\\Flagged'] : m.flag === 2 ? [COMPLETE] : [], ...m.isAnswered ? ['\\Answered'] : [], ...m.isForwarded ? [FORWARDED] : [], ...m.isDraft ? ['\\Draft'] : [], ...m.categories.map(toKeyword)];
     // Some servers file sent mail themselves, and an upload may have worked just before a crash.
-    await this.upload(m, folder, flags, folder.role === 'sent' || op.payload.look || op.attempts > 0 || op.created < this.started);
+    const look = folder.role === 'sent' || op.payload.look || op.attempts > 0 || op.created < this.started;
+    if (op.payload.fromRemote && await this.copy(op, m, folder, look)) return;
+    if (!m.content) { store.dropCopy(m.id); throw new MailError('rejected', 'The original is no longer on the server.'); }
+    await this.upload(m, folder, flags, look, op.payload.copy);
+  }
+  /** The server copies a message itself, so nothing has to be sent. False if it can't: then it's uploaded like any other. */
+  private async copy(op: Op, m: MessageRec, folder: FolderRec, look: boolean): Promise<boolean> {
+    const { store, line } = this.h, p = op.payload, to = await this.path(folder), from = { path: p.fromRemote as string, folderId: p.from as number };
+    const there = look ? await this.added(folder.id, to, ofRow(m), m.id, this.rule(folder.id)) : null;
+    if (there) { this.settle(m.id, folder.id, to, there); return true; }
+    const missing = (e: unknown) => { if (!['gone', 'rejected'].includes((e as MailError).kind)) throw e; return null; };
+    const uid: number | null = p.uid ?? await this.one(from.path, ofRow(m), this.rule(from.folderId)).catch(missing);
+    if (!uid) return false;
+    let c = await this.open(from).catch(missing); if (!c) return false;
+    const mapped = c.capabilities.has('UIDPLUS'), next = mapped ? 0 : (await line.must(c, () => c!.status(to, { uidNext: true })).catch(missing))?.uidNext ?? 1;
+    if (!mapped && !await this.exists(c, uid)) return false;
+    const more = !mapped || look ? [] : this.following(op, o => o.kind === 'append' && o.payload.from === p.from && o.payload.fromRemote === p.fromRemote && o.payload.to === p.to && typeof o.payload.uid === 'number' && !!store.message(o.messageId!));
+    const send = (uids: number[]) => this.creating(to, () => line.must(c!, () => c!.messageCopy(ranges(uids), to, { uid: true }))).catch(missing);
+    // One that has gone would have the server refuse them all.
+    let r = await send([uid, ...more.map(o => o.payload.uid as number)]);
+    if (!r && more.length) { c = await this.open(from); r = await send([uid]); }
+    if (!r) return false;
+    store.db.tx(() => { for (const o of [op, ...more]) { const n = r.uidMap?.get(o.payload.uid ?? uid); if (n) { this.settle(o.messageId, folder.id, to, n, r.uidValidity); if (o !== op) store.opDone(o.id); } } });
+    if (r.uidMap?.has(uid)) return true;
+    if (mapped) return false;
+    const n = await this.newest(to, next, ofRow(m)); if (n) this.settle(m.id, folder.id, to, n);
+    return true;
   }
   private async draft(op: Op) {
     await this.h.ready();
@@ -369,15 +400,68 @@ export class Changes {
     const { store, line } = this.h, f = this.folder(op.payload.folderId);
     if (!f) return;
     if (!f.remoteId) { await this.path(f); return; }
-    const c = await line.get(), d = line.delimiter, old = f.remoteId, cut = old.lastIndexOf(d), path = old.slice(0, cut + 1) + String(op.payload.name).split(d).join('-').trim();
-    if (path === old) return;
-    await line.must(c, () => c.mailboxRename(old, path)).catch(async e => {
-      // Already renamed, by this computer before a crash or by someone else.
-      const list = await line.must(c, () => c.list());
-      if (list.some(l => l.path === old) || !list.some(l => l.path === path)) throw e;
+    await line.get();
+    const d = line.delimiter, old = f.remoteId, path = old.slice(0, old.lastIndexOf(d) + 1) + String(op.payload.name).split(d).join('-').trim();
+    if (path !== old) await this.rename(old, path);
+  }
+  private async moveFolder(op: Op) {
+    await this.h.ready();
+    const { store, line } = this.h, p = op.payload, f = this.folder(p.folderId), to = p.parentId === null ? null : this.folder(p.parentId);
+    if (!f || p.parentId !== null && !to) return; // deleted for good since, and a later change says so
+    if (!f.remoteId) { await this.path(f); return; }
+    await line.get();
+    const d = line.delimiter, old = f.remoteId, under = to ? await this.path(to) + d : line.prefix, bin = to !== null && store.inTrash(to.id), name = String(p.name).split(d).join('-').trim();
+    if (under + name === old) return;
+    try {
+      if (bin && store.flatTrash(this.h.accountId)) throw new MailError('rejected', 'The mail server keeps no folders in there.');
+      for (let n = 1; ; n++) {
+        const free = n > 1 ? `${name} (${n})` : name;
+        try { await this.rename(old, under + free); if (n > 1) { store.db.run('UPDATE folders SET name=? WHERE id=?', free, f.id); store.saveProfile(); store.onChange({ folders: true }); } return; }
+        // Something with that name was there already, which this computer didn't know about.
+        catch (e) { if (!(e instanceof NameTaken) || !bin || n > 20) throw e; }
+      }
+    } catch (e) {
+      if (!bin || (e as MailError).kind !== 'rejected') throw e;
+      // Some servers can't have folders inside Deleted Items. Then at least the mail goes there.
+      await store.scatter(f.id);
+      store.vault.note('ok', `The mail from the folder ${p.name} is in Deleted Items, but without the folder: the server of ${store.account(this.h.accountId).email} keeps no folders in there.`);
+    }
+  }
+  /** Give a folder another path on the server, with everything below it. Can be repeated after it was cut short. */
+  private async rename(old: string, path: string) {
+    const { line } = this.h, c = await line.get(), below = old + line.delimiter, now = (p: string) => path + p.slice(old.length);
+    const refused = await line.must(c, () => c.mailboxRename(old, path)).then(() => null, (e: MailError) => { if (!['rejected', 'gone'].includes(e.kind)) throw e; return e; });
+    for (let n = 0; ; n++) {
+      const list = await line.must(c, () => c.list()), real = (p: string) => list.some(l => l.path === p && ![...l.flags].some(f => /^\\(noselect|nonexistent)$/i.test(f)));
+      // A name that only holds other folders may not be there itself. And some servers leave behind what is below.
+      const left = list.map(l => l.path).filter(p => (p === old || p.startsWith(below)) && real(p)).sort((a, b) => a.length - b.length);
+      if (!left.length) { if (!list.some(l => l.path === path || l.path.startsWith(path + line.delimiter))) throw refused ?? new MailError('gone', 'That folder is no longer on the server.'); if (list.some(l => l.path === old)) await c.mailboxDelete(old).catch(() => {}); break; }
+      if (left[0] === old || n > 500) throw real(path) ? new NameTaken() : refused ?? new MailError('rejected', 'The mail server did not move the folder.');
+      await line.must(c, () => c.mailboxRename(left[0]!, now(left[0]!)));
+    }
+    for (const p of this.repath(old, path)) { await c.mailboxUnsubscribe(p).catch(() => {}); await c.mailboxSubscribe(now(p)).catch(() => {}); }
+  }
+  /** Everything here that goes by a folder's old path follows, also the changes still waiting. Returns the old paths. */
+  private repath(old: string, path: string): string[] {
+    const { store, line, accountId } = this.h, { db } = store, below = old + line.delimiter, now = (p: string) => p === old || p.startsWith(below) ? path + p.slice(old.length) : p, paths: string[] = [];
+    db.tx(() => {
+      for (const x of store.folders(accountId)) if (x.remoteId && now(x.remoteId) !== x.remoteId) {
+        // The list may have been read between the server moving it and this moment, and then it looked like a new folder.
+        const to = now(x.remoteId), twin = db.get<{ id: number }>('SELECT id FROM folders WHERE account_id=? AND remote_id=? AND id<>?', accountId, to, x.id);
+        if (twin) {
+          db.run('UPDATE messages SET folder_id=?, was_there=MAX(was_there, remote_id IS NOT NULL), remote_id=NULL, uid=NULL WHERE folder_id=? AND (remote_id IS NULL OR id IN (SELECT message_id FROM ops WHERE message_id IS NOT NULL))', x.id, twin.id);
+          db.run('UPDATE folders SET parent_id=? WHERE parent_id=?', x.id, twin.id); db.run('DELETE FROM folders WHERE id=?', twin.id);
+        }
+        paths.push(x.remoteId); store.setFolderState(x.id, { remoteId: to });
+      }
+      const n = [...old].length + 1; // SQLite counts letters
+      for (const key of ['fromRemote', 'remoteId']) {
+        const at = `json_extract(payload,'$.${key}')`;
+        db.run(`UPDATE ops SET payload=json_set(payload,'$.${key}',?||substr(${at},?)) WHERE account_id=? AND (${at}=? OR substr(${at},1,?)=?)`, path, n, accountId, old, n, below);
+      }
     });
-    store.db.tx(() => { for (const x of store.folders(this.h.accountId)) if (x.remoteId === old || x.remoteId?.startsWith(old + d)) store.setFolderState(x.id, { remoteId: path + x.remoteId.slice(old.length) }); });
-    await c.mailboxUnsubscribe(old).catch(() => {}); await c.mailboxSubscribe(path).catch(() => {});
+    for (const m of this.moved.values()) m.path = now(m.path);
+    return paths;
   }
   private async deleteFolder(path: string | null) {
     if (!path) return;

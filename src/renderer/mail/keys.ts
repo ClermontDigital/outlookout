@@ -28,6 +28,7 @@ export function messageKey({ key: k, mod, shift, alt, ctrl }: Press, t: act.Targ
   }
   if (k === 'r') act.compose(shift ? 'replyAll' : 'reply', t);
   else if (shift && k === 'v') act.pickMove(t);
+  else if (shift && k === 'y') act.pickCopy(t);
   else if (isMac && k === 't') act.setRead(t, !shift);
   else if (shift) return false;
   else if (k === 'f') act.compose('forward', t);

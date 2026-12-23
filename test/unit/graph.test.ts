@@ -154,7 +154,7 @@ test('a day of work offline is sent in order when the connection returns', async
   const p = server.messages.get(a)!;
   assert.deepEqual([p.props.isRead, p.props.flag.flagStatus, p.props.categories, p.ext.get('Integer 0x1081')], [false, 'flagged', ['Red'], '102']);
   assert.deepEqual(server.in('Alpha').map(m => m.key), [b]); assert.equal(server.folder('Alpha').parent, server.folder('Projects').id); assert.equal(server.folder('Projects').parent, server.folder('inbox').id);
-  assert.deepEqual(server.in('deleteditems').map(m => m.key).sort(), [d, inside].sort()); assert.ok(!server.messages.has(e)); assert.ok(server.folder('New name')); assert.ok(!server.folders.has(doomed.id));
+  assert.deepEqual(server.in('deleteditems').map(m => m.key), [d]); assert.ok(!server.messages.has(e)); assert.ok(server.folder('New name')); assert.equal(doomed.parent, server.folder('deleteditems').id); assert.deepEqual(server.in('Doomed').map(m => m.key), [inside]);
   await c.sync();
   assert.deepEqual([c.store.stats().messages, c.msg(b)!.folderId, c.msg(d)!.folderId, c.msg(a)!.flag], [4, c.folder('Alpha').id, c.folder('trash').id, 1]);
   assert.equal(c.store.folders(c.account).filter(f => ['Projects', 'Alpha', 'New name'].includes(f.name)).length, 3);
@@ -411,6 +411,46 @@ test('folders renamed, moved and deleted elsewhere', async t => {
   assert.deepEqual([c.folder('Y').id, c.folder('Y').parentId, c.in('Y').length], [id, c.folder('B').id, 1]); assert.throws(() => c.folder('A'));
 });
 
+test('a folder is moved with everything in it, to Deleted Items and back, and for good', async t => {
+  const c = await connect(t), { server } = c, bin = server.folder('deleteditems').id; const jobs = server.addFolder('Jobs'), bridge = server.addFolder('Bridge', jobs.id), old = server.addFolder('Old'), k = server.add('Bridge');
+  await c.sync(); const id = c.folder('Bridge').id;
+  c.store.moveFolder(id, c.folder('Old').id); await c.sync(); assert.equal(bridge.parent, old.id); c.store.undo(); await c.sync(); assert.equal(bridge.parent, jobs.id);
+  c.store.moveFolder(id, null); await c.sync(); assert.equal(bridge.parent, null); c.store.moveFolder(id, c.folder('Jobs').id);
+  await c.store.deleteFolder(c.folder('Jobs').id); await c.sync(); assert.deepEqual([jobs.parent, bridge.parent, server.in('Bridge').map(m => m.key)], [bin, jobs.id, [k]]);
+  c.store.undo(); await c.sync(); assert.deepEqual([jobs.parent, c.folder('Jobs').parentId, c.in('Bridge').length], [null, null, 1]);
+  await c.store.deleteFolder(c.folder('Jobs').id); await c.store.deleteFolder(c.folder('Bridge').id); await c.sync(); assert.ok(!server.folders.has(bridge.id) && !server.messages.has(k)); assert.equal(jobs.parent, bin);
+  const late = server.add('Jobs'); await c.store.emptyFolder(c.folder('trash').id); await c.sync(); assert.deepEqual([server.folders.has(jobs.id), server.messages.has(late)], [false, false]); assert.deepEqual(c.refused, []); assert.equal(c.store.folders(c.account).some(f => ['Jobs', 'Bridge'].includes(f.name)), false);
+});
+test('a folder move that was cut short, or meets a folder of the same name, ends with one of each', async t => {
+  const c = await connect(t), { server } = c, bin = server.folder('deleteditems').id; const jobs = server.addFolder('Jobs'); server.add('Jobs'); await c.sync(); const id = c.folder('Jobs').id;
+  // Deleted Items has one already, made elsewhere since. And the answer to the move is lost.
+  server.addFolder('Jobs', bin); const op = async () => { const o = c.store.nextOp(c.account)!; await c.provider.execute(o); await c.provider.execute({ ...o, attempts: 1 }); c.store.opDone(o.id); };
+  await c.store.deleteFolder(id); await op(); assert.deepEqual([jobs.name, jobs.parent, c.store.folder(id).name], ['Jobs (2)', bin, 'Jobs (2)']); c.store.undo(); await op(); assert.deepEqual([jobs.name, jobs.parent], ['Jobs', null]); await c.sync(); assert.equal(c.store.folder(id).name, 'Jobs');
+  // Moved by hand to where there is one: the server says no, and it is shown where it still is.
+  const old = server.addFolder('Old'); await c.sync(); server.addFolder('jobs', old.id); c.store.moveFolder(id, c.folder('Old').id); await c.sync(); assert.match(c.refused.join(), /already a folder with that name/); await c.sync(); assert.deepEqual([jobs.name, jobs.parent, c.store.folder(id).parentId, c.in('Jobs').length], ['Jobs', null, null, 1]);
+});
+
+test('a copy is made by the server, once, and taken back by Undo', async t => {
+  const c = await connect(t), { server } = c, work = server.addFolder('Work'), [a, b] = [server.add('inbox'), server.add('inbox')]; await c.sync(); const to = c.folder('Work').id, ids = [a, b].map(k => c.msg(k)!.id), upto = server.requests.length;
+  c.store.copy(ids, to); await c.sync(); assert.deepEqual([server.in('Work').length, server.in('inbox').length, c.in('Work').length], [2, 2, 2]); assert.deepEqual(server.requests.slice(upto).filter(r => r.method === 'POST').map(r => r.path.split('/').at(-1)), ['copy', 'copy'], 'nothing is sent from here');
+  const mine = c.store.db.all<{ id: number }>('SELECT id FROM messages WHERE folder_id=? ORDER BY id', to).map(m => m.id); assert.ok(mine.every(id => c.store.message(id)!.remoteId)); c.store.setRead([mine[0]!], true); await c.sync(); assert.deepEqual([server.in('Work').filter(m => m.props.isRead).length, server.messages.get(a)!.props.isRead], [1, false]);
+  c.store.undo(); c.store.undo(); await c.sync(); assert.deepEqual([server.in('Work').length, c.in('Work').length, server.in('inbox').length, server.in('deleteditems').length], [0, 0, 2, 0]);
+  // The answer is lost on the way: asked again, it finds the one it made.
+  c.store.copy([ids[0]!], to); const op = c.store.nextOp(c.account)!; server.fail(/POST .*\/copy/, 'drop'); await c.provider.execute(op).catch(() => {}); await c.provider.execute({ ...op, attempts: 1 }); c.store.opDone(op.id); await c.sync(); assert.deepEqual([server.in('Work').length, c.in('Work').length], [1, 1]);
+  assert.deepEqual(c.refused, []); assert.ok(work);
+});
+test('a copy beside the same message, taken back before the server heard of it, leaves the one that was there', async t => {
+  const c = await connect(t), { server } = c; server.addFolder('Work'); const same = { internetMessageId: '<same@fabrikam.com>' }, a = server.add('inbox', same), there = server.add('Work', same); await c.sync(); const to = c.folder('Work').id, id = c.msg(a)!.id;
+  c.store.copy([id], to); c.store.undo(); await c.sync(); assert.deepEqual(server.in('Work').map(m => m.key), [there]); assert.equal(c.in('Work').length, 1);
+  // Asked twice, the one that was there isn't taken for the copy.
+  c.store.copy([id], to); const op = c.store.nextOp(c.account)!; server.fail(/POST .*\/copy/, { status: 503, body: { error: { code: 'ErrorServerBusy' } } }); await c.provider.execute(op).catch(() => {}); await c.provider.execute({ ...op, attempts: 1 }); c.store.opDone(op.id); await c.sync(); assert.deepEqual([server.in('Work').length, c.in('Work').length], [2, 2]);
+  c.store.undo(); await c.sync(); assert.deepEqual(server.in('Work').map(m => m.key), [there]); assert.equal(c.in('Work').length, 1);
+});
+test('where the original has gone from the server, the copy is made from what is here, or said not to be', async t => {
+  const c = await connect(t), { server } = c; server.addFolder('Work'); const [a, b] = [server.add('inbox'), server.add('inbox')]; await c.sync(); const to = c.folder('Work').id, [x, y] = [a, b].map(k => c.msg(k)!) as [NonNullable<ReturnType<typeof c.msg>>, NonNullable<ReturnType<typeof c.msg>>];
+  c.store.saveBodies([{ id: x.id, raw: Buffer.from('From: ann@fabrikam.com\r\nSubject: Kept\r\nMessage-ID: <kept@fabrikam.com>\r\n\r\nHere') }]); c.store.copy([x.id, y.id], to); server.remove(a); server.remove(b); await c.sync();
+  assert.deepEqual([server.in('Work').length, c.in('Work').length, server.in('inbox').length], [1, 1, 0]); assert.match(c.refused.join(), /no longer on the server/); assert.equal(c.refused.length, 1);
+});
 test('works with mailboxes that lack the optional parts', async t => {
   const c = await connect(t), { server } = c; server.noExtended = server.noPermanentDelete = server.noAnswered = true; server.folders.delete(server.folder('archive').id);
   const [k, d] = [server.add('inbox'), server.add('inbox')];

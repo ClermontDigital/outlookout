@@ -61,3 +61,15 @@ test('undo skips what can\'t be brought back, and says so if a folder has gone',
   assert.throws(() => s.undo(), /has been deleted since/); assert.equal(at(a), 'archive');
   assert.equal(s.undo()!.label, 'Move 1 message'); assert.equal(at(a), 'inbox');
 });
+
+test('folders and copies are undone by their own notice too, whatever came after', async t => {
+  const { s, add, at } = open(t), x = add('me@example.com'), [a, b] = x.ids as [number, number], work = s.createFolder(x.id, null, 'Work').id, old = s.createFolder(x.id, null, 'Old').id, inTrash = (f: number) => s.folder(f).parentId === x.box('trash'), all = () => s.folder(work).total;
+  s.move([a], work); const gone = (await s.deleteFolder(work))!; assert.ok(inTrash(work));
+  const copied = s.copy([b], old); s.remove([b]);
+  assert.equal(s.undo(gone)!.label, 'Delete the folder Work'); assert.ok(!inTrash(work)); assert.equal(all(), 1); assert.equal(s.undo(gone), null);
+  assert.equal(s.folder(old).total, 1); s.undo(copied); assert.equal(s.folder(old).total, 0); assert.equal(at(b), 'trash', 'the copy has gone, and nothing else changed');
+  // An earlier place for a folder wins over what happened to it later, so that isn't offered again.
+  const first = s.moveFolder(work, old)!; s.moveFolder(work, null); s.undo(first); assert.equal(s.folder(work).parentId, null); assert.equal(s.undoable(), 'Delete 1 message');
+  await s.deleteFolder(work); await s.deleteFolder(work); assert.equal(s.undoable(), 'Delete 1 message', 'a folder that is gone for good');
+  s.undo(); assert.equal(at(b), 'inbox');
+});

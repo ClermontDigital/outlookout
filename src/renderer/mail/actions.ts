@@ -3,7 +3,7 @@ import { call, command, shortcut } from '../lib/api.ts';
 import { attempt, get, openDialog, set, toast } from '../lib/store.ts';
 import type { MenuItem } from '../lib/ui.tsx';
 import { offerUndo, undo, undoName } from '../lib/undo.ts';
-import { byRole, folderById, isMailbox, moveItems } from './folders.ts';
+import { byRole, folderById, inTrash, isMailbox, moveItems, noteRecent } from './folders.ts';
 import { followUps } from './followup.ts';
 import { plural, senderOf } from './format.ts';
 import { list, setQuery } from './list.ts';
@@ -34,7 +34,8 @@ async function leave(t: Target, work: () => Promise<number | null>, done: string
 export async function remove(t: Target, permanent = false) {
   if (!t.ids.length) return;
   // From the Outbox it's for good as well. Search results can hold some of each.
-  const roles = (t.rows.length ? t.rows.map(r => folderById(r.folderId)?.role) : [folderOf(t)?.role]), unsent = roles.includes('outbox'), some = permanent || unsent || roles.includes('trash'), forGood = permanent || some && roles.every(r => r === 'trash' || r === 'outbox');
+  const roleOf = (id: number | 'inboxes' | undefined) => inTrash(id) ? 'trash' : folderById(id ?? null)?.role;
+  const roles = t.rows.length ? t.rows.map(r => roleOf(r.folderId)) : [roleOf(get().query.folder)], unsent = roles.includes('outbox'), some = permanent || unsent || roles.includes('trash'), forGood = permanent || some && roles.every(r => r === 'trash' || r === 'outbox');
   const one = t.ids.length === 1, lost = unsent ? one ? "It hasn't been sent, and you" : 'Some of it hasn\'t been sent, and you' : 'You';
   const keep = unsent && one ? ' To keep it, open it and choose Stop and edit.' : '';
   if (some && !await call('host.confirm', { message: `${forGood && !unsent ? 'Permanently delete' : 'Delete'} ${one ? 'this message' : items(t)}${roles.every(r => r === 'outbox') ? ' without sending' : ''}?`, detail: forGood ? `${lost} won't be able to get ${one ? 'it' : 'them'} back.${keep}` : `${lost} won't be able to get back what is in ${unsent ? 'the Outbox or Deleted Items' : 'Deleted Items'} now.`, ok: 'Delete', danger: true })) return;
@@ -43,6 +44,12 @@ export async function remove(t: Target, permanent = false) {
 export const archive = (t: Target) => leave(t, () => call('messages.archive', t.ids), `${items(t)} archived`);
 export const junk = (t: Target, on: boolean) => leave(t, () => call('messages.junk', t.ids, on), on ? `${items(t)} moved to Junk Email` : `${items(t)} moved to Inbox`);
 export const move = (t: Target, folderId: number) => leave(t, () => call('messages.move', t.ids, folderId), `${items(t)} moved to ${folderById(folderId)?.name ?? 'the folder'}`);
+/** The originals stay where they are, and so does the selection. */
+export async function copy(t: Target, folderId: number) {
+  const undo = t.ids.length ? await attempt(call('messages.copy', t.ids, folderId)) : undefined;
+  if (undo !== undefined) offerUndo(`${items(t)} copied to ${folderById(folderId)?.name ?? 'the folder'}`, undo);
+}
+export const pickCopy = (t: Target) => { const from = new Set(t.rows.map(r => r.folderId)); if (t.ids.length) setUi({ picker: { title: t.ids.length === 1 ? 'Copy message' : `Copy ${items(t)}`, ok: 'Copy', accountId: accountOf(t), exclude: from.size === 1 && t.rows.length === t.ids.length ? [...from] : [], pick: id => { noteRecent(id); void copy(t, id); } } }); };
 export const pickMove = (t: Target) => { if (t.ids.length) setUi({ picker: { title: t.ids.length === 1 ? 'Move message' : `Move ${items(t)}`, ok: 'Move', accountId: accountOf(t), pick: id => void move(t, id) } }); };
 
 export function setRead(t: Target, isRead: boolean) { if (t.ids.length) { if (!isRead && t.ids.length === 1) list.keepUnread = t.ids[0]!; list.patch(t.ids, { isRead }); void attempt(call('messages.setRead', t.ids, isRead)); } }
@@ -123,7 +130,7 @@ export function ruleItems(t: Target): MenuItem[] {
   const m = t.rows[0];
   return [{ label: m ? `Always move messages from ${senderOf(m)}…` : 'Always move messages from this sender…', icon: 'folder_arrow_right', disabled: !m, run: () => ruleFor(t) }, 'separator', { label: 'Manage rules…', icon: 'mail_settings', run: () => openDialog('rules') }];
 }
-export const moveMenu = (t: Target): MenuItem[] => t.ids.length ? moveItems(accountOf(t), folderOf(t)?.id, id => void move(t, id)) : [{ label: 'Select a message first', disabled: true }];
+export const moveMenu = (t: Target): MenuItem[] => t.ids.length ? [...moveItems(accountOf(t), folderOf(t)?.id, id => void move(t, id)), { label: 'Copy to folder…', icon: 'copy', shortcut: shortcut('Ctrl+Shift+Y'), run: () => pickCopy(t) }] : [{ label: 'Select a message first', disabled: true }];
 
 /** The message list's right-click menu, in Outlook's order. */
 export function messageMenu(t: Target): MenuItem[] {

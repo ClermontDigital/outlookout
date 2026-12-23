@@ -1,3 +1,5 @@
+import type { SearchWord } from './found.ts';
+
 export type AccountKind = 'graph' | 'imap' | 'local';
 export type FolderRole = 'inbox' | 'drafts' | 'sent' | 'trash' | 'junk' | 'archive' | 'outbox';
 
@@ -28,6 +30,8 @@ export interface Account {
 export interface Folder {
   id: number; accountId: string; parentId: number | null; name: string; role: FolderRole | null;
   total: number; unread: number; favorite: boolean; position: number;
+  /** Deleted Items on a server that keeps no folders in there: of a deleted folder only the mail is left. */
+  flat?: boolean;
 }
 
 export type FlagState = 0 | 1 | 2; // none, flagged, complete
@@ -70,13 +74,19 @@ export interface MessageQuery {
   /** folder id, or 'inboxes' for every account's inbox together. */
   folder: number | 'inboxes';
   filter: MessageFilter; sort: MessageSort; desc: boolean;
-  /** Outlook search syntax: from: to: subject: hasattachment:yes is:unread received:today category:"Blue category" */
+  /** Outlook search syntax: from: to: subject: hasattachment:yes is:unread received:last week category:"Blue category" in:Projects */
   search?: string;
   scope?: 'folder' | 'account' | 'all';
+  /** Also look in Junk Email and Deleted Items when searching a whole mailbox. */
+  everywhere?: boolean;
 }
 
 export interface ListGroup { key: string; label: string; count: number }
-export interface ListLayout { total: number; groups: ListGroup[] }
+export interface ListLayout {
+  total: number; groups: ListGroup[];
+  /** For a search: the words to mark, what wasn't understood, and how many more are in Junk Email and Deleted Items. */
+  found?: { words: SearchWord[]; notes: string[]; aside: number };
+}
 
 export type ComposeMode = 'new' | 'reply' | 'replyAll' | 'forward';
 

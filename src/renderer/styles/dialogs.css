@@ -35,7 +35,7 @@
   .to-grid { display: grid; grid-template-columns: 82px 1fr; gap: 8px; margin-top: 12px; } .to-grid .btn { padding: 4px 8px; }
 
   /* Rules and categories */
-  .rule-list li { display: flex; align-items: center; gap: 10px; padding: 8px 6px; border-top: 1px solid var(--border); } .rule-list li:last-child { border-bottom: 1px solid var(--border); } .rule-list .off .rule-text { opacity: .65; } .rule-text { flex: 1; min-width: 0; padding: 2px 4px; border: 0; background: none; text-align: left; } .rule-text b, .rule-text small { display: block; } .rule-text small { color: var(--text2); font-size: 12px; } .rule-text:hover b { text-decoration: underline; }
+  .rule-list li { display: flex; align-items: center; gap: 10px; padding: 8px 6px; border-top: 1px solid var(--border); } .rule-list li:last-child { border-bottom: 1px solid var(--border); } .rule-list .off .rule-text { opacity: .65; } .rule-text { flex: 1; min-width: 0; padding: 2px 4px; border: 0; background: none; text-align: left; } .rule-text b, .rule-text small { display: block; } .rule-text small { color: var(--text2); font-size: 12px; } .rule-text .rule-lost { display: flex; align-items: center; gap: 4px; margin-top: 2px; color: var(--danger); } .rule-text:hover b { text-decoration: underline; }
   .cat-list { display: grid; gap: 6px; margin-bottom: 10px !important; } .cat-list li { display: flex; align-items: center; gap: 8px; } .cat-list .btn { padding: 4px 9px; }
 
   /* Health */

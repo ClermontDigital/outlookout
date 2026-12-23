@@ -483,12 +483,20 @@ export class GraphProvider implements Provider {
     const p = op.payload, m = op.messageId ? this.store.message(op.messageId) : null;
     switch (op.kind) {
       case 'append': {
-        const raw = m && this.store.raw(m.id);
-        if (!m || !raw || m.remoteId) return;
+        const raw = m && this.store.raw(m.id), of = p.copyOf as string | undefined;
+        if (!m || !raw && !of || m.remoteId) return;
         const to = await this.folderId(p.to) ?? await this.folderId(m.folderId);
         if (!to) throw new GraphError('rejected', 'That folder is not on the server.');
         const at = `/me/mailFolders/${enc(to)}/messages`;
-        const { id } = await this.make(op, (mark, begun) => this.append(raw, m, at, mark, begun), () => this.search(header(raw, 'message-id'), at, m, this.rec(p.to)?.role, m.id));
+        const { id } = await this.make(op, async (mark, begun) => {
+          // The server's own copy is complete, and nothing has to be sent. If the original has gone meanwhile, there is still ours.
+          if (of && !begun) try { return (await this.http.post(`/me/messages/${enc(of)}/copy`, { destinationId: to }, { once: true })).id as string; }
+          catch (e) {
+            if (!['gone', 'rejected'].includes((e as MailError).kind)) throw e;
+            if (!raw) { this.store.dropCopy(m.id); throw new GraphError('rejected', 'The original is no longer on the server.'); }
+          }
+          return this.append(raw!, m, at, mark, begun);
+        }, () => this.search((raw && header(raw, 'message-id')) ?? m.messageId ?? '', at, m, this.rec(p.to)?.role, m.id));
         return this.adopt(op, m.id, id);
       }
       case 'draft': {
@@ -527,12 +535,16 @@ export class GraphProvider implements Provider {
         catch (e) { throw e instanceof GraphError && e.status === 409 ? new GraphError('rejected', 'There is already a folder with that name on the server.', { status: 409, code: e.code }) : e; }
         return;
       }
+      case 'folder-move': {
+        const rid = this.rec(p.folderId)?.remoteId, to = p.parentId === null ? (await this.http.get('/me/mailFolders/msgfolderroot?$select=id')).id : await this.folderId(p.parentId);
+        return rid && to ? this.moveFolder(p.folderId, rid, to, p.name, p.parentId !== null && this.store.inTrash(p.parentId)) : undefined; // without either it has been deleted for good since
+      }
       case 'folder-delete': {
         const rid = op.remoteKey ?? p.remoteId;
         if (!rid) return;
         const url = `/me/mailFolders/${enc(rid)}`;
         try {
-          // Its mail has already been moved to Deleted Items. If something arrived since, delete it the recoverable way.
+          // What was in it has been dealt with. If something arrived since, delete it the recoverable way.
           const f = await this.http.get(`${url}?$select=totalItemCount,childFolderCount`);
           if (!f.totalItemCount && !f.childFolderCount && !this.noPurge) try { await this.http.post(`${url}/permanentDelete`); return; } catch (e) { if (!['rejected', 'gone'].includes((e as MailError).kind)) throw e; }
           await this.http.call('DELETE', url);
@@ -552,6 +564,19 @@ export class GraphProvider implements Provider {
       }
       default: return this.pim.execute(op);
     }
+  }
+  /** To another place, or under another name there. Can be repeated after it was cut short. */
+  private async moveFolder(id: number, rid: string, to: string, name: string, bin: boolean) {
+    let url = `/me/mailFolders/${enc(rid)}`; const at = await this.http.get(`${url}?$select=displayName,parentFolderId`), was: string = at.displayName;
+    // Two folders side by side can't have the same name. That answer comes as a conflict, which otherwise means to try again.
+    const free = async (go: () => Promise<unknown>) => { try { await go(); return true; } catch (e) { if (e instanceof GraphError && (e.status === 409 || /FolderExists/i.test(e.code))) return false; throw e; } };
+    let now = was, there = at.parentFolderId === to;
+    const move = () => free(async () => { const f = await this.http.post(`${url}/move`, { destinationId: to }); if (f?.id && f.id !== rid) { this.linkFolder(id, f.id); url = `/me/mailFolders/${enc(f.id)}`; } }), rename = (n: string) => free(async () => { await this.http.call('PATCH', url, { body: { displayName: n } }); now = n; });
+    there ||= await move();
+    for (let n = 1; !there && n < (bin ? 20 : 2); n++) { const next = n > 1 ? `${name} (${n})` : name; if (next !== was && await rename(next)) there = await move(); }
+    if (!there) { if (now !== was) await rename(was); throw new GraphError('rejected', 'There is already a folder with that name there.', { status: 409 }); }
+    if (now !== name && !(bin && now !== was)) await rename(name);
+    if (now !== name && this.rec(id)) { this.store.db.run('UPDATE folders SET name=? WHERE id=?', now, id); this.store.saveProfile(); this.store.onChange({ folders: true }); }
   }
   private draftHere(m: MessageRec | null) { return m?.isDraft === true && m.accountId === this.id && !this.store.db.get('SELECT 1 FROM outbox WHERE message_id=?', m.id); }
   /** Create something once, even if we're interrupted between the server making it and us writing that down. What was only half there is finished. */
