@@ -4,6 +4,7 @@
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 export function list(folder, version) {
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`"${version}" isn't a version Outlookout understands. It has to be three numbers.`);
@@ -13,7 +14,8 @@ export function list(folder, version) {
 }
 export const offer = (list, proof) => JSON.stringify({ list, proof: JSON.parse(proof) });
 
-if (import.meta.main) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [what, a, b] = process.argv.slice(2);
+  if (what !== 'list' && what !== 'offer') throw new Error('Say list or offer');
   process.stdout.write(what === 'list' ? list(a, b) : offer(readFileSync(a, 'utf8'), readFileSync(b, 'utf8')));
 }

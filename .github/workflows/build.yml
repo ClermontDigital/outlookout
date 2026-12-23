@@ -33,7 +33,7 @@ jobs:
   package:
     strategy: { fail-fast: false, matrix: { include: [{ os: windows-latest, target: win }, { os: macos-latest, target: mac }] } }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     env: { CSC_IDENTITY_AUTO_DISCOVERY: "false", OUTLOOKOUT_MS_CLIENT_ID: "${{ vars.OUTLOOKOUT_MS_CLIENT_ID }}", OUTLOOKOUT_GOOGLE_CLIENT_ID: "${{ vars.OUTLOOKOUT_GOOGLE_CLIENT_ID }}" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -58,16 +58,21 @@ jobs:
           cp -R "$RUNNER_TEMP/image/Outlookout.app" "$RUNNER_TEMP/" && hdiutil detach "$RUNNER_TEMP/image"
           codesign --verify --deep --strict "$RUNNER_TEMP/Outlookout.app"
           node scripts/smoke.mjs "$RUNNER_TEMP/Outlookout.app/Contents/MacOS/Outlookout"
+      # Two versions that only trust each other: the older one is installed, finds the newer one, and has to end up as it.
+      - name: Try an update
+        run: node scripts/try-update.ts "${{ runner.temp }}/try-update"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: "Outlookout-${{ matrix.target }}", path: "release/*.${{ matrix.target == 'win' && 'exe' || 'dmg' }}", if-no-files-found: error }
+  # Makes the release, but nobody sees it yet.
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [test, package]
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # Only this job may write to the repository, and it runs no code from any package.
+    # Only this job and the last one may write to the repository, and they run no code from any package.
     permissions: { contents: write, id-token: write, attestations: write }
     env: { GH_TOKEN: "${{ github.token }}" }
+    outputs: { tag: "${{ steps.version.outputs.tag }}", new: "${{ steps.version.outputs.new }}" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Is this version out already?
@@ -83,14 +88,48 @@ jobs:
         if: steps.version.outputs.new
         with: { path: installers, pattern: "Outlookout-*", merge-multiple: true }
       - if: steps.version.outputs.new
-        run: cd installers && sha256sum Outlookout-* | tee SHA256SUMS.txt
-      # Proof that a file was built here, from this code: gh attestation verify <file> --repo ClermontDigital/outlookout
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        if: steps.version.outputs.new
-        with: { subject-path: "installers/Outlookout-*" }
-      # A draft first, so people never find a release with files missing.
-      - if: steps.version.outputs.new
         env: { TAG: "${{ steps.version.outputs.tag }}" }
         run: |
+          node scripts/update-file.mjs list installers "${TAG#v}" | tee update.json
+          cd installers && sha256sum Outlookout-* | tee SHA256SUMS.txt
+      # Proof that a file was built here, from this code: gh attestation verify <file> --repo ClermontDigital/outlookout
+      # Installed copies only take a new version with this proof for update.json. docs/RELEASING.md says what that means for changes here.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: proof
+        if: steps.version.outputs.new
+        with:
+          subject-path: |
+            installers/Outlookout-*
+            update.json
+      # A draft first, so people never find a release with files missing.
+      - if: steps.version.outputs.new
+        env: { TAG: "${{ steps.version.outputs.tag }}", PROOF: "${{ steps.proof.outputs.bundle-path }}" }
+        run: |
+          gh attestation verify update.json --bundle "$PROOF" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/build.yml" --source-ref refs/heads/main
+          node scripts/update-file.mjs offer update.json "$PROOF" > installers/Outlookout-Update.json
           gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Outlookout ${TAG#v}" --notes-file .github/release-notes.md --generate-notes installers/*
-          gh release edit "$TAG" --draft=false --latest
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.version.outputs.new
+        with: { name: update, path: installers/Outlookout-Update.json, if-no-files-found: error }
+  # Would the copies people have take it? That is asked with their own code, so it needs packages, and may not write anything.
+  check:
+    if: needs.release.outputs.new
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24 }
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { path: installers, merge-multiple: true }
+      - run: node scripts/check-update.ts installers/Outlookout-Update.json installers
+  publish:
+    needs: [release, check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { contents: write }
+    env: { GH_TOKEN: "${{ github.token }}", TAG: "${{ needs.release.outputs.tag }}" }
+    steps:
+      - run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
