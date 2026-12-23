@@ -119,7 +119,7 @@ test('mail another program has marked as deleted stays out of sight', { skip }, 
   const u = newUser(); await server.seed(u, 'INBOX', many(10));
   const a = app(t, server, u), c = await server.other(u); await a.sync(); await c.mailboxOpen('INBOX');
   await c.messageFlagsAdd('3', ['\\Deleted'], { uid: true }); await a.sync(); assert.equal(a.rows('Inbox').length, 9); await matches(a, c);
-  await a.sync(); await c.messageFlagsRemove('3', ['\\Deleted'], { uid: true }); await a.sync(); assert.equal(a.rows('Inbox').length, 10); await matches(a, c);
+  await a.sync(); await c.mailboxOpen('INBOX'); assert.ok(await c.messageFlagsRemove('3', ['\\Deleted'], { uid: true })); await a.sync(); assert.equal(a.rows('Inbox').length, 10); await matches(a, c);
 });
 
 test('many messages\' contents at once, and one that has gone', { skip }, async t => {
