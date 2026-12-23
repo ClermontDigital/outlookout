@@ -47,5 +47,10 @@
     "smtp-server": "^3.23.1",
     "typescript": "^7.1.2",
     "vite": "^8.4.5"
+  },
+  "overrides": {
+    "tar": "^8.1.12",
+    "plist": "^5.0.1",
+    "domutils": "^4.1.2"
   }
 }
