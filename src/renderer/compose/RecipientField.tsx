@@ -127,7 +127,7 @@ export const RecipientField = forwardRef<FieldHandle, Props>(function RecipientF
       {open && <ul id={`${id}list`} className="cw-suggest" role="listbox" aria-label="Suggestions">
         {found.map((a, i) => <Fragment key={a.address || `group ${a.name}`}>{i === near.length && <li role="presentation" className="cw-from">{GAL}</li>}
           <li id={`${id}${i}`} role="option" aria-selected={i === at} ref={i === at && chosen.current ? el => { el?.scrollIntoView({ block: 'nearest' }); } : undefined} onPointerMove={e => { if (e.movementX || e.movementY) setActive(i); }} onPointerDown={e => { e.preventDefault(); accept(a); }}>
-            <Avatar name={a.name} address={a.address} icon={a.members && 'people'} size={28} /><span><b><bdi>{readable(a.name) || a.address}</bdi></b>{a.members ? <small>{plural(a.members.length, 'person', 'people')}: {a.members.map(m => readable(m.name) || m.address).join(', ')}</small> : a.name && <Who a={a} />}</span></li></Fragment>)}
+            <Avatar name={a.name} address={a.address} icon={a.members && 'people'} size={28} /><span><b><bdi>{readable(a.name) || a.address}</bdi></b>{a.members ? <small>{plural(a.members.length, 'person', 'people')}: {a.members.map(m => readable(m.name) || m.address).join(', ')}</small> : a.name && <small><Who a={a} /></small>}</span></li></Fragment>)}
       </ul>}
     </div>
   </div>;

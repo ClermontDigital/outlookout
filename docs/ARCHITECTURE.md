@@ -75,6 +75,17 @@ Every change is applied to the local store at once and queued in the `ops` table
 
 **Follow-up dates** (`flag_start`, `flag_due`) are days without a time, so they stay on the same day when the computer changes time zone. Microsoft 365 keeps them with the message. IMAP only knows whether a message is flagged, so there the dates live in the index and, for a rebuild, in the label of the message's content.
 
+## Looking people up
+
+`directory.ts` asks Microsoft 365 who works at the organisation: Outlook's Global Address List.
+
+- **It never waits in your way.** Contacts and recent addresses come at once, and people from the directory follow below them. A field asks one question at a time, and only the newest answer counts (`newest.ts`).
+- **It's kept in memory only**, for ten minutes, and never on disk. Two accounts of one organisation are asked once.
+- **Silence or a reason.** While you type, a directory that can't be reached or isn't allowed simply finds nobody. In the Address Book, where you chose it, you're told why.
+- **It only asks for `User.ReadBasic.All`**, which may leave out titles, offices and phone numbers. Whatever comes is shown, and columns nobody has anything in are left out.
+- **What it says is other people's text.** Characters that hide or turn text around are taken out, long lines are cut, and a name that looks like another address is never chosen for you.
+- **A name without an address** is looked up when you leave the field or send, like Outlook's Check Names (`lookup.tsx`): one match is taken, and with several you choose.
+
 ## Showing mail safely
 
 Messages are shown in a frame with its own address (`outlookout://mail/<id>`), no scripts, no forms, no access to the app and a content policy that blocks remote content until you allow it. The interface pages run sandboxed with context isolation, and the main process accepts requests only from them. HTML that goes into the editor when you reply is cleaned with DOMPurify first.

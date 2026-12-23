@@ -34,7 +34,7 @@ export default function PeopleModule() {
     return items.filter(c => (!account || c.accountId === account) && matches(c, words)).sort(byName);
   }, [items, account, query]);
   // While searching, those in the organisation's directory come below, except who is in the contacts already.
-  const there = useDirectory(account === GROUPS ? '' : query, account ?? undefined);
+  const { people: there, looking } = useDirectory(account === GROUPS ? '' : query, account ?? undefined), microsoft = useStore(s => s.accounts.some(a => a.kind === 'graph' && (!account || a.id === account)));
   const entries = useMemo(() => { const have = new Set(items.flatMap(c => c.members ? [] : c.emails.map(e => e.toLowerCase()))); return there.filter(p => !have.has(p.address.toLowerCase())).map(asEntry); }, [there, items]);
   useEffect(() => { people.set({ entries }); return () => people.set({ entries: [] }); }, [entries]);
   const all = useMemo(() => entries.length ? [...shown, ...entries] : shown, [shown, entries]);
@@ -61,6 +61,7 @@ export default function PeopleModule() {
       {error && !loaded ? <div className="mod-blank"><Icon name="error_circle" size={40} /><h2>Your contacts couldn’t be opened</h2><p>{error}</p><Button onClick={() => void contacts.reload()}>Try again</Button></div>
         : !loaded ? null
         : !all.length && !query && account === GROUPS ? <div className="mod-blank"><Icon name="people_team" size={40} /><h2>No groups yet</h2><p>A group is a list of people you write to together. Choose it in To, Cc or Bcc, and everyone in it is added.</p><Button icon="people_add" onClick={() => void newGroup()}>New group</Button></div>
+        : !all.length && looking && microsoft ? <div className="mod-blank" role="status"><Icon name="search" size={40} /><p>Looking in the {GAL}…</p></div>
         : !all.length ? <div className="mod-blank"><Icon name={query ? 'search' : 'people'} size={40} /><h2>{query ? 'No one found' : 'No contacts yet'}</h2><p>{query ? `Nobody matches “${query.trim()}”${account ? ` in ${account === GROUPS ? 'your groups' : name(account)}` : ''}.` : 'People you add, and contacts from your accounts, are kept here.'}</p>{query ? <Button onClick={() => people.set({ search: '', account: null })}>Clear search</Button> : <Button icon="person_add" onClick={() => void newContact()}>New contact</Button>}</div>
         : <ContactList ref={list} contacts={all} selected={selected} place={`${account} ${query}`} />}
     </section>

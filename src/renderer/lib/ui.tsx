@@ -3,7 +3,7 @@ import { createPortal, flushSync } from 'react-dom';
 import { Icon } from './icons.tsx';
 import { useLeave } from './motion.ts';
 
-export type MenuItem = 'separator' | { label: string; /** A second, smaller line. */ note?: string; icon?: string; swatch?: string; checked?: boolean; disabled?: boolean; danger?: boolean; shortcut?: string; run?: () => void; items?: MenuItem[] };
+export type MenuItem = 'separator' | { label: string; /** A second, smaller line. */ note?: ReactNode; icon?: string; swatch?: string; checked?: boolean; disabled?: boolean; danger?: boolean; shortcut?: string; run?: () => void; items?: MenuItem[] };
 type MenuState = { x: number; y: number; items: MenuItem[]; minWidth?: number; foot?: ReactNode } | null;
 let show: (m: MenuState) => void = () => {};
 

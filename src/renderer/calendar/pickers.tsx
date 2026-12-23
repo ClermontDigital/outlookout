@@ -208,7 +208,7 @@ export function AttendeeField({ value, onChange, id, describedBy }: { value: Att
       }} />
     {open && <div ref={list} id={listId} role="listbox" aria-label="Suggestions" popover="manual" className="popup options" onPointerDown={e => e.preventDefault()}>
       {found.map((p, i) => <Fragment key={p.address}>{i === near.length && <div role="presentation" className="option-from">{GAL}</div>}
-        <div id={`${listId}-${i}`} role="option" aria-selected={i === at} className={`option${p.about === undefined ? '' : ' far'}`} onClick={() => add([p])}><span><bdi>{readable(p.name) || p.address}</bdi></span>{p.about !== undefined ? <Who a={p} /> : p.name && <span className="option-note">{p.address}</span>}</div></Fragment>)}
+        <div id={`${listId}-${i}`} role="option" aria-selected={i === at} className={`option${p.about === undefined ? '' : ' far'}`} onClick={() => add([p])}><span><bdi>{readable(p.name) || p.address}</bdi></span>{p.about !== undefined ? <small><Who a={p} /></small> : p.name && <span className="option-note">{p.address}</span>}</div></Fragment>)}
     </div>}
   </div>;
 }

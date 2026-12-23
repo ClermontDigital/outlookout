@@ -15,23 +15,24 @@ const found = (p: DirectoryPerson): Found => ({ name: p.name, address: p.address
 export const absent = (from: Found[], here: Address[]) => from.filter((a, i) => !here.some(b => same(a, b)) && from.findIndex(b => same(a, b)) === i);
 
 /** People in the organisation's directory who fit what is typed. Those already there stay where they are when more come, so nothing moves under the mouse. */
-export function useDirectory(typed: string, accountId?: string): DirectoryPerson[] {
+export function useDirectory(typed: string, accountId?: string): { people: DirectoryPerson[]; /** The answer to what is typed now isn't there yet. */ looking: boolean } {
   const q = typed.trim().replace(/\s+/g, ' '), place = accountId ?? '';
   const [got, setGot] = useState({ q: '', place: '', people: NOBODY });
   const [line] = useState(() => newest(([q, account]: [string, string]) => call('directory.search', q, account || undefined), ([q, place], people) => setGot(was => {
     const stay = was.place === place && was.q && q.startsWith(was.q) ? was.people.filter(p => fits(p, q) !== null) : [];
     return { q, place, people: [...stay, ...people.filter(p => !stay.some(s => same(s, p)))] };
-  })));
+  }), ([q, place]) => setGot(was => ({ q, place, people: was.place === place && was.q && q.startsWith(was.q) ? was.people.filter(p => fits(p, q) !== null) : NOBODY }))));
   useEffect(() => {
     if (!enough(q)) { line.stop(); return; }
     const timer = setTimeout(() => line.ask([q, place]), PAUSE); return () => clearTimeout(timer);
   }, [q, place, line]);
   useEffect(() => () => line.stop(), [line]);
-  return useMemo(() => !enough(q) || got.place !== place || !got.q ? NOBODY : got.q === q ? got.people : q.startsWith(got.q) ? got.people.filter(p => fits(p, q) !== null) : NOBODY, [q, place, got]);
+  const people = useMemo(() => !enough(q) || got.place !== place || !got.q ? NOBODY : got.q === q ? got.people : q.startsWith(got.q) ? got.people.filter(p => fits(p, q) !== null) : NOBODY, [q, place, got]);
+  return { people, looking: enough(q) && (got.q !== q || got.place !== place) };
 }
 /** The same as suggestions, without those who are there already. */
 export function useColleagues(typed: string, here: Address[], most: number): Found[] {
-  const people = useDirectory(typed); return people.length ? absent(people.map(found), here).slice(0, most) : [];
+  const { people } = useDirectory(typed); return people.length ? absent(people.map(found), here).slice(0, most) : [];
 }
 /** What the directory says about someone, once it has. null: nothing. */
 export function usePerson(address: string): DirectoryPerson | null {
@@ -61,11 +62,11 @@ export function checkName(name: string, more: (near: Found[]) => void = () => {}
 export const isSure = (found: Found[]) => found.length === 1 && !misleads(found[0]!);
 /** Who it could be, to choose from. */
 export const choices = (several: Found[], choose: (a: Found) => void, search?: () => void): MenuItem[] => [
-  ...several.slice(0, 12).map(a => ({ label: readable(a.name) || a.address, icon: 'person', note: [a.about, a.name && a.address].filter(Boolean).join(' · '), run: () => choose(a) })),
+  ...several.slice(0, 12).map(a => ({ label: readable(a.name) || a.address, icon: 'person', note: <Who a={a} />, run: () => choose(a) })),
   ...search ? ['separator' as const, { label: 'Search the address book…', icon: 'book_contacts', run: search }] : [],
 ];
 
 /** Second line of a suggestion. A long title gives way to the address, which says who it really is. */
-export const Who = ({ a }: { a: Found }) => <small className="who-line">{a.about && <><span>{a.about}</span><i>·</i></>}<span>{a.address}</span></small>;
+export const Who = ({ a }: { a: Found }) => <span className="who-line">{a.about && <><span>{a.about}</span><i>·</i></>}<span>{a.address}</span></span>;
 /** What to keep of someone from the directory. Contacts have no place of their own for a department and an office. */
 export const asContact = (p: DirectoryPerson, accountId = p.accountId): ContactInput => ({ accountId, name: p.name, company: p.company, title: p.title, emails: [p.address], phones: p.phones, address: '', notes: [p.department && `Department: ${p.department}`, p.office && `Office: ${p.office}`].filter(Boolean).join('\n') });
