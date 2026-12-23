@@ -61,6 +61,10 @@
 .mw-line.mw-top { font-weight: 600; margin-top: 8px; } .mw-line.mw-top:first-child { margin-top: 0; padding-right: 28px; }
 .mw-line .mw-name { overflow: hidden; text-overflow: ellipsis; } .mw-line.mw-has-unread:not(.mw-top) .mw-name { font-weight: 600; } .mw-line .mw-warn { color: var(--danger) !important; }
 .mw-twist { display: grid; place-items: center; flex: none; width: 16px; height: 100%; color: var(--text3); } .mw-unread-count { margin-left: auto; padding-left: 4px; color: var(--unread); font-weight: 600; font-size: 12px; }
+/* Dark Gray's own link blue is just short of readable on its lighter greys. */
+:root[data-theme=dark-gray] :is(.mw-main-window, .mw-message-window) { --unread: #c7e0fb; --link: #c7e0fb; } :root[data-theme=dark-gray] .mw-row.mw-sel { --text2: #ebebeb; }
+/* The unread colour alone is too faint on a selected line. */
+.mw-line[aria-selected=true] .mw-unread-count, .mw-row.mw-unread.mw-sel :is(.mw-subject, time, b) { color: color-mix(in srgb, var(--unread) 35%, var(--text)); }
 .mw-line.mw-over { background: var(--selected); box-shadow: inset 0 0 0 1px var(--accent); } .mw-line.mw-naming > input { flex: 1; min-width: 0; min-height: 0 !important; height: 24px; padding: 0 6px !important; }
 .mw-folder-strip { display: flex; flex-direction: column; align-items: center; width: 36px; flex: none; padding: 4px 0; background: var(--pane-bg); } .mw-folder-strip > span { margin-top: 12px; writing-mode: vertical-rl; transform: rotate(180deg); color: var(--text2); }
 .mw-folders-closed .mw-reading-split { margin-left: var(--gap); }
@@ -79,7 +83,7 @@
 .mw-row:hover { --row-bg: var(--hover); } .mw-row.mw-sel { --row-bg: var(--selected-inactive); } .mw-list-scroll:focus .mw-row.mw-sel, .mw-list-pane:has(.mw-quick :active) .mw-row.mw-sel { --row-bg: var(--selected); }
 .mw-row.mw-unread::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--unread); }
 .mw-lines { flex: 1; min-width: 0; display: grid; } .mw-lines > span { display: flex; align-items: center; gap: 6px; min-width: 0; height: 17px; }
-.mw-l1 { font-size: 14px; } .mw-lines > .mw-l1 { height: 20px; } .mw-lines > .mw-l3 { display: block; height: 16px; line-height: 16px; } .mw-from, .mw-subject, .mw-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .mw-preview { color: var(--text3); font-size: 12px; }
+.mw-l1 { font-size: 14px; } .mw-lines > .mw-l1 { height: 20px; } .mw-lines > .mw-l3 { display: block; height: 16px; line-height: 16px; } .mw-from, .mw-subject, .mw-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .mw-preview { color: var(--text3); font-size: 12px; } .mw-row:is(:hover, .mw-sel) .mw-preview { color: var(--text2); }
 .mw-row time { flex: none; color: var(--text2); font-size: 12px; } .mw-row.mw-unread :is(.mw-from, .mw-subject) { font-weight: 600; } .mw-row.mw-unread :is(.mw-subject, time) { color: var(--unread); font-weight: 600; } .mw-row em { font-style: normal; color: var(--danger); }
 :root[data-density=compact] .mw-lines > span { height: 15px; } :root[data-density=compact] .mw-lines > .mw-l1 { height: 17px; font-size: 13px; } :root[data-density=compact] .mw-l2 { font-size: 12px; } :root[data-density=compact] .mw-lines > .mw-l3 { height: 14px; line-height: 14px; font-size: 11.5px; }
 :root[data-density=roomy] .mw-lines { row-gap: 3px; }
