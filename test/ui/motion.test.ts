@@ -1,16 +1,14 @@
 import assert from 'node:assert/strict';
-import { rmSync } from 'node:fs';
-import { after, before, test } from 'node:test';
+import { before, test } from 'node:test';
 import type { ElectronApplication, Page } from 'playwright-core';
 import { launch } from './app.ts';
 
-let app: ElectronApplication, page: Page, data: string;
+let app: ElectronApplication, page: Page;
 before(async () => {
-  ({ app, page, data } = await launch());
+  ({ app, page } = await launch());
   await page.waitForSelector('.mw-row:not(.mw-skeleton)', { timeout: 30_000 });
   await page.waitForTimeout(1500);
 });
-after(async () => { await app?.close(); if (data) rmSync(data, { recursive: true, force: true }); });
 
 const go = (n: number) => `document.querySelector('.mw-app-bar button:nth-child(${n})').click()`;
 /** Do something, then report what is moving in the very next frame. */
