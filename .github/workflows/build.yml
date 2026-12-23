@@ -125,6 +125,25 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { path: installers, merge-multiple: true }
       - run: node scripts/check-update.ts installers/Outlookout-Update.json installers
+      # The copies people have weren't made from this commit. So the release they most likely have is asked too, with the code it was made from.
+      - name: Which one is out now?
+        id: before
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          tag="$(gh release view --json tagName --jq .tagName)"
+          case "$tag" in
+            v0.1.0) echo "0.1.0 doesn't look for updates, so there is nobody to ask yet." ;;
+            v[0-9]*) echo "tag=$tag" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::That isn't a version: '$tag'"; exit 1 ;;
+          esac
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.before.outputs.tag
+        with: { ref: "refs/tags/${{ steps.before.outputs.tag }}", path: before, persist-credentials: false }
+      - if: steps.before.outputs.tag
+        working-directory: before
+        run: |
+          npm ci --ignore-scripts
+          node scripts/check-update.ts ../installers/Outlookout-Update.json
   publish:
     needs: [release, check]
     runs-on: ubuntu-latest
