@@ -62,18 +62,18 @@ export function SearchBox() {
     e.stopPropagation();
     if (e.key === 'ArrowDown' && open && hints.length) { e.preventDefault(); setAt(i => (i + 1) % hints.length); }
     else if (e.key === 'ArrowUp' && open && hints.length) { e.preventDefault(); setAt(i => (i <= 0 ? hints.length : i) - 1); }
-    else if (e.key === 'Enter') { if (at >= 0 && hints[at]) choose(hints[at]); else { save(text); run(text); setOpen(false); document.querySelector<HTMLElement>('.list-scroll')?.focus(); void list.go('home'); } }
+    else if (e.key === 'Enter') { if (at >= 0 && hints[at]) choose(hints[at]); else { save(text); run(text); setOpen(false); document.querySelector<HTMLElement>('.mw-list-scroll')?.focus(); void list.go('home'); } }
     else if (e.key === 'ArrowDown') { e.preventDefault(); setOpen(true); }
-    else if (e.key === 'Escape') { if (open && text) setOpen(false); else { clear(); document.querySelector<HTMLElement>('.list-scroll')?.focus(); } }
+    else if (e.key === 'Escape') { if (open && text) setOpen(false); else { clear(); document.querySelector<HTMLElement>('.mw-list-scroll')?.focus(); } }
   };
   const label = scope === 'folder' ? `Search ${query.folder === 'inboxes' ? 'All Inboxes' : folderById(query.folder)?.name ?? ''}`.trim() : scope === 'account' ? 'Search this mailbox' : 'Search all mailboxes';
-  return <div className={`search${open ? ' open' : ''}`} ref={box} data-pane="search" onBlur={e => { if (!box.current?.contains(e.relatedTarget)) setOpen(false); }}>
-    <button type="button" className="search-scope" aria-haspopup="menu" aria-label={`Search in: ${SCOPES[scope]}`} onClick={e => openMenu(e.currentTarget.parentElement!, (Object.keys(SCOPES) as Scope[]).map(s => ({ label: SCOPES[s], checked: s === scope, run: () => { setPicked(s); if (text.trim()) run(text, s); input.current?.focus(); } })))}><span>{SCOPES[scope]}</span><Icon name="chevron_down" size={12} /></button>
+  return <div className={`mw-search${open ? ' mw-open' : ''}`} ref={box} data-pane="search" onBlur={e => { if (!box.current?.contains(e.relatedTarget)) setOpen(false); }}>
+    <button type="button" className="mw-search-scope" aria-haspopup="menu" aria-label={`Search in: ${SCOPES[scope]}`} onClick={e => openMenu(e.currentTarget.parentElement!, (Object.keys(SCOPES) as Scope[]).map(s => ({ label: SCOPES[s], checked: s === scope, run: () => { setPicked(s); if (text.trim()) run(text, s); input.current?.focus(); } })))}><span>{SCOPES[scope]}</span><Icon name="chevron_down" size={12} /></button>
     <Icon name="search" size={16} />
     <input ref={input} type="text" role="combobox" aria-expanded={open && hints.length > 0} aria-controls={id} aria-autocomplete="list" aria-activedescendant={at >= 0 ? `${id}-${at}` : undefined} aria-label={label} placeholder={label} title={`Search (${shortcut('Ctrl+E')})`} spellCheck={false} value={text}
       onFocus={() => { if (get().module !== 'mail') set({ module: 'mail' }); setOpen(true); }} onChange={e => type(e.target.value)} onKeyDown={key} />
     {(text || query.search) && <button type="button" className="icon-btn" aria-label="Clear search" title="Clear search" onClick={() => { clear(); input.current?.focus(); }}><Icon name="dismiss" size={14} /></button>}
-    {open && hints.length > 0 && <div className="search-hints" role="listbox" id={id} aria-label="Search suggestions" onMouseDown={e => e.preventDefault()}>
+    {open && hints.length > 0 && <div className="mw-search-hints" role="listbox" id={id} aria-label="Search suggestions" onMouseDown={e => e.preventDefault()}>
       {hints.map((h, i) => <div key={h.icon + h.text + i} id={`${id}-${i}`} role="option" aria-selected={i === at} onPointerEnter={() => setAt(i)} onClick={() => choose(h)}><Icon name={h.icon} size={16} /><span>{h.text}</span>{h.note && <small>{h.note}</small>}</div>)}</div>}
   </div>;
 }

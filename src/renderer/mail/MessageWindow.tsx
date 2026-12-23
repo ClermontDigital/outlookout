@@ -31,6 +31,6 @@ export default function MessageWindow({ id }: { id: number }) {
     const g = messageGroups(target, true);
     return [{ id: 'message', label: 'Message', groups: [g.delete, g.respond, g.move, g.tags, { label: 'Print', items: [{ id: 'print', label: 'Print', icon: 'print', size: 'large' as const, run: () => act.print(target) }, { id: 'save', label: 'Save As', icon: 'save', disabled: !detail, run: () => void act.saveAs(detail!) }] }] }];
   }, [target, detail, categories, folders]);
-  if (!ready) return failed ? <div className="reading none"><p>{failed}</p></div> : null;
-  return <div className="message-window"><TitleBar><span className="window-title">{detail ? subjectOf(detail) : ''}</span></TitleBar><div className="ribbon-slot"><Ribbon tabs={tabs} /></div><Message id={id} onGone={close} /><Toasts /><MailDialogs /><Suspense fallback={null}><DialogHost /></Suspense></div>;
+  if (!ready) return failed ? <div className="mw-reading mw-none"><p>{failed}</p></div> : null;
+  return <div className="mw-message-window"><TitleBar><span className="mw-window-title">{detail ? subjectOf(detail) : ''}</span></TitleBar><div className="mw-ribbon-slot"><Ribbon tabs={tabs} /></div><Message id={id} onGone={close} /><Toasts /><MailDialogs /><Suspense fallback={null}><DialogHost /></Suspense></div>;
 }

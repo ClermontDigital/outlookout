@@ -106,23 +106,23 @@ export function FolderPane() {
     if (l.folder!.role === 'trash') void act.remove(t); else void act.move(t, l.folder!.id);
   };
 
-  return <nav className="folder-pane" aria-label="Folders">
-    <div className="folder-head"><button type="button" className="icon-btn" aria-label="Collapse the folder pane" title="Collapse the folder pane" onClick={() => void saveSettings({ folderPaneOpen: false })}><Icon name="chevron_left" size={14} /></button></div>
-    <div className="folder-tree" role="tree" aria-label="Mail folders" ref={box} data-pane="folders" onKeyDown={onKeyDown}>
+  return <nav className="mw-folder-pane" aria-label="Folders">
+    <div className="mw-folder-head"><button type="button" className="icon-btn" aria-label="Collapse the folder pane" title="Collapse the folder pane" onClick={() => void saveSettings({ folderPaneOpen: false })}><Icon name="chevron_left" size={14} /></button></div>
+    <div className="mw-folder-tree" role="tree" aria-label="Mail folders" ref={box} data-pane="folders" onKeyDown={onKeyDown}>
       {lines.map(l => l.naming ? <NameBox key={l.key} line={l} /> :
         <div key={l.key} data-key={l.key} role="treeitem" aria-level={l.depth + 1} aria-expanded={l.open} aria-selected={l.key === active} tabIndex={l.key === tabStop ? 0 : -1}
           aria-label={l.count ? `${l.label}, ${count(l.count)} ${l.folder && (l.folder.role === 'drafts' || l.folder.role === 'outbox') ? 'items' : 'unread'}` : l.label} title={l.account ? `${l.label}${l.account.status.message ? `\n${l.account.status.message}` : ''}` : undefined}
-          className={`line${l.depth === 0 ? ' top' : ''}${l.count ? ' has-unread' : ''}${over === l.key ? ' over' : ''}`} style={{ paddingLeft: l.depth === 0 ? 4 : 4 + l.depth * 14 }}
+          className={`mw-line${l.depth === 0 ? ' mw-top' : ''}${l.count ? ' mw-has-unread' : ''}${over === l.key ? ' mw-over' : ''}`} style={{ paddingLeft: l.depth === 0 ? 4 : 4 + l.depth * 14 }}
           onFocus={() => setFocus(l.key)} onClick={() => { if (l.folder || l.all) go(l); else toggle(l.key); }}
           onContextMenu={e => { e.preventDefault(); const m = menu(l); if (m.length) openMenu({ x: e.clientX, y: e.clientY }, m); }}
           onDragOver={e => { if (droppable(l, e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; } if (over !== l.key) { setOver(droppable(l, e) ? l.key : null); clearTimeout(timers.current.open); if (l.open === false) timers.current.open = window.setTimeout(() => toggle(l.key, true), 700); } }}
           onDragLeave={() => { setOver(o => o === l.key ? null : o); clearTimeout(timers.current.open); }} onDrop={e => { if (droppable(l, e)) drop(l, e); }}>
-          <span className="twist" onClick={e => { if (l.open === undefined) return; e.stopPropagation(); toggle(l.key); }}>{l.open !== undefined && <Icon name={l.open ? 'chevron_down' : 'chevron_right'} size={12} />}</span>
+          <span className="mw-twist" onClick={e => { if (l.open === undefined) return; e.stopPropagation(); toggle(l.key); }}>{l.open !== undefined && <Icon name={l.open ? 'chevron_down' : 'chevron_right'} size={12} />}</span>
           {l.icon && <Icon name={l.icon} size={18} filled={l.key === active} />}
-          <span className="name">{l.label}</span>{l.account && l.account.status.state === 'auth' && <Icon name="warning" size={14} className="warn" />}
-          {l.count ? <span className="unread-count num">{count(l.count)}</span> : null}
+          <span className="mw-name">{l.label}</span>{l.account && l.account.status.state === 'auth' && <Icon name="warning" size={14} className="mw-warn" />}
+          {l.count ? <span className="mw-unread-count mw-num">{count(l.count)}</span> : null}
         </div>)}
-      {!accounts.length && <Fragment><p className="hint">No accounts yet.</p><button type="button" className="btn" onClick={() => openDialog('add-account', { firstRun: true })}>Add account</button></Fragment>}
+      {!accounts.length && <Fragment><p className="mw-hint">No accounts yet.</p><button type="button" className="btn" onClick={() => openDialog('add-account', { firstRun: true })}>Add account</button></Fragment>}
     </div>
   </nav>;
 }
@@ -139,7 +139,7 @@ function NameBox({ line }: { line: Line }) {
     if (was?.kind === 'rename') await attempt(call('folders.rename', was.id, n));
     else if (was) { const f = await attempt(call('folders.create', was.accountId, was.parentId, n)); if (f) openFolder(f.id); }
   };
-  return <div className="line naming" style={{ paddingLeft: 4 + line.depth * 14 }}><span className="twist" />{line.icon && <Icon name={line.icon} size={18} />}
+  return <div className="mw-line mw-naming" style={{ paddingLeft: 4 + line.depth * 14 }}><span className="mw-twist" />{line.icon && <Icon name={line.icon} size={18} />}
     <input ref={ref} value={name} aria-label={line.naming === 'new' ? 'New folder name' : 'Folder name'} maxLength={200} onChange={e => setName(e.target.value)} onBlur={() => void finish(true)}
       onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter') void finish(true); else if (e.key === 'Escape') void finish(false); }} /></div>;
 }

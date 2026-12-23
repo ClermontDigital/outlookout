@@ -21,7 +21,7 @@ const Calendar = lazy(() => import('../calendar/CalendarModule.tsx').then(m => (
 const People = lazy(() => import('../people/PeopleModule.tsx').then(m => ({ default: () => <Shell ribbon={<Ribbon tabs={m.usePeopleRibbon()} onFile={openFile} />}><m.default /></Shell> })));
 const Tasks = lazy(() => import('../tasks/TasksModule.tsx').then(m => ({ default: () => <Shell ribbon={<Ribbon tabs={m.useTasksRibbon()} onFile={openFile} />}><m.default /></Shell> })));
 
-const Shell = ({ ribbon, children }: { ribbon: ReactNode; children: ReactNode }) => <><div className="ribbon-slot">{ribbon}</div><main className="module">{children}</main></>;
+const Shell = ({ ribbon, children }: { ribbon: ReactNode; children: ReactNode }) => <><div className="mw-ribbon-slot">{ribbon}</div><main className="mw-module">{children}</main></>;
 
 function MailRibbon() {
   const tab = useUi(u => u.tab);
@@ -30,11 +30,11 @@ function MailRibbon() {
 
 function Mail() {
   const pane = useStore(s => s.settings.readingPane), open = useStore(s => s.settings.folderPaneOpen), skin = useStore(s => s.settings.skin);
-  return <div className={`mail pane-${pane}${open ? '' : ' folders-closed'}`}>
-    {open ? <div className="folder-side"><FolderPane />{skin === 'classic' && <AppBar />}</div>
-      : <div className="folder-strip"><button type="button" className="icon-btn" aria-label="Show the folder pane" title="Show the folder pane" onClick={() => void saveSettings({ folderPaneOpen: true })}><Icon name="chevron_right" size={14} /></button><span>Folders</span>{skin === 'classic' && <AppBar />}</div>}
+  return <div className={`mw-mail mw-pane-${pane}${open ? '' : ' mw-folders-closed'}`}>
+    {open ? <div className="mw-folder-side"><FolderPane />{skin === 'classic' && <AppBar />}</div>
+      : <div className="mw-folder-strip"><button type="button" className="icon-btn" aria-label="Show the folder pane" title="Show the folder pane" onClick={() => void saveSettings({ folderPaneOpen: true })}><Icon name="chevron_right" size={14} /></button><span>Folders</span>{skin === 'classic' && <AppBar />}</div>}
     {open && <Splitter name="folderPaneWidth" label="Folder pane width" min={170} max={460} or={230} />}
-    <div className="reading-split"><MessageList />
+    <div className="mw-reading-split"><MessageList />
       {pane !== 'off' && <>{pane === 'right' ? <Splitter name="listWidth" label="Message list width" min={270} max={900} or={380} /> : <Splitter name="listHeight" label="Message list height" min={140} max={1200} or={320} upright={false} />}<ReadingPane /></>}</div>
   </div>;
 }
@@ -49,18 +49,18 @@ export default function MainWindow() {
     if (!real.length && !get().accounts.length) openDialog('add-account', { firstRun: true });
   }, e => setError((e as Error).message)); }, []);
   useMainKeys();
-  if (!ready) return error ? <div className="reading none"><Icon name="warning" size={48} /><p>{error}</p></div> : null;
+  if (!ready) return error ? <div className="mw-reading mw-none"><Icon name="warning" size={48} /><p>{error}</p></div> : null;
   return <Ready module={module} skin={skin} backstage={backstage} />;
 }
 
 function Ready({ module, skin, backstage }: { module: string; skin: string; backstage: boolean }) {
   useBadge();
   const Other = module === 'calendar' ? Calendar : module === 'people' ? People : module === 'tasks' ? Tasks : null;
-  return <div className={`main-window${skin === 'classic' && module !== 'mail' ? ' rail-below' : ''}`}>
+  return <div className={`mw-main-window${skin === 'classic' && module !== 'mail' ? ' mw-rail-below' : ''}`}>
     <MainTitle /><Banner />
     {(skin !== 'classic' || module !== 'mail') && <AppBar />}
     {/* Mail stays alive behind the other modules, so its place in the list is kept. */}
-    <div className="keep" hidden={!!Other}><Shell ribbon={<MailRibbon />}><Mail /></Shell></div>
+    <div className="mw-keep" hidden={!!Other}><Shell ribbon={<MailRibbon />}><Mail /></Shell></div>
     {Other && <Suspense fallback={<Shell ribbon={<Ribbon tabs={[]} onFile={openFile} />}>{null}</Shell>}><Other /></Suspense>}
     <StatusBar /><Toasts /><MailDialogs />
     <Suspense fallback={null}><DialogHost />{backstage && <Backstage onClose={() => setUi({ backstage: false })} />}</Suspense>

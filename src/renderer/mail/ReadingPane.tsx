@@ -56,31 +56,31 @@ export function ReadingPane() {
     return () => clearTimeout(t);
   }, [id, auto, seconds]);
   if (selection.length > 1) return <Many n={selection.length} />;
-  if (id === null || shown === null) return <div className="reading none"><Icon name="mail" size={56} /><p>{l.total ? 'Select an item to read' : 'Nothing to read here'}</p></div>;
+  if (id === null || shown === null) return <div className="mw-reading mw-none"><Icon name="mail" size={56} /><p>{l.total ? 'Select an item to read' : 'Nothing to read here'}</p></div>;
   return <Message id={shown} row={l.byId(shown)} />;
 }
 
 function Many({ n }: { n: number }) {
   const t = act.selected(), unread = act.anyUnread(t);
-  return <div className="reading many" data-pane="reading" tabIndex={0} aria-label={`${count(n)} messages selected`}>
+  return <div className="mw-reading mw-many" data-pane="reading" tabIndex={0} aria-label={`${count(n)} messages selected`}>
     <Icon name="mail_multiple" size={56} /><h2>{plural(n, 'message')} selected</h2>
-    <div className="many-actions">
+    <div className="mw-many-actions">
       <Button icon="delete" onClick={() => void act.remove(t)}>Delete</Button><Button icon="archive" onClick={() => void act.archive(t)}>Archive</Button>
       <Button icon="folder_arrow_right" onClick={e => openMenu(e.currentTarget, act.moveMenu(t))}>Move</Button>
       <Button icon={unread ? 'mail_read' : 'mail_unread'} onClick={() => act.setRead(t, unread)}>{unread ? 'Mark as read' : 'Mark as unread'}</Button>
       <Button icon="flag" onClick={e => openMenu(e.currentTarget, act.flagItems(t))}>Follow up</Button><Button icon="tag" onClick={e => openMenu(e.currentTarget, act.categoryItems(t))}>Categorize</Button>
     </div>
-    <button type="button" className="link" onClick={() => { const f = get().focused; if (f !== null) set({ selection: [f] }); }}>Cancel selection</button>
+    <button type="button" className="mw-link" onClick={() => { const f = get().focused; if (f !== null) set({ selection: [f] }); }}>Cancel selection</button>
   </div>;
 }
 
-const Bar = ({ icon, tone, children }: { icon: string; tone?: 'danger'; children: ReactNode }) => <div className={`infobar${tone ? ` ${tone}` : ''}`} role="note"><Icon name={icon} size={16} /><div>{children}</div></div>;
+const Bar = ({ icon, tone, children }: { icon: string; tone?: 'danger'; children: ReactNode }) => <div className={`mw-infobar${tone ? ` ${tone}` : ''}`} role="note"><Icon name={icon} size={16} /><div>{children}</div></div>;
 
 function People({ label, all }: { label: string; all: Address[] }) {
   const [open, setOpen] = useState(false), show = open ? all : all.slice(0, 4);
   if (!all.length) return null;
-  return <div className={`people${open ? ' open' : ''}`}><span className="people-label">{label}</span><span className="selectable">{show.map((a, i) => <span key={i} title={a.address}>{nameOf(a)}{i < show.length - 1 ? '; ' : ''}</span>)}</span>
-    {all.length > 4 && <button type="button" className="link" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Show less' : `+${all.length - 4} more`}</button>}</div>;
+  return <div className={`mw-people${open ? ' mw-open' : ''}`}><span className="mw-people-label">{label}</span><span className="selectable">{show.map((a, i) => <span key={i} title={a.address}>{nameOf(a)}{i < show.length - 1 ? '; ' : ''}</span>)}</span>
+    {all.length > 4 && <button type="button" className="mw-link" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Show less' : `+${all.length - 4} more`}</button>}</div>;
 }
 
 const KINDS: [RegExp, string][] = [[/^image\//, 'image'], [/pdf/, 'document_pdf'], [/sheet|excel|csv/, 'document_table'], [/presentation|powerpoint/, 'slide_text'], [/word|text\//, 'document_text'], [/zip|compressed/, 'folder_zip'], [/^audio\//, 'music_note_2'], [/^video\//, 'video'], [/rfc822/, 'mail']];
@@ -89,26 +89,26 @@ function Attachments({ m }: { m: MessageDetail }) {
   const save = async (index: number | null) => { const p = await attempt(call('host.saveAttachment', m.id, index)); if (p) toast(`Saved to ${p}`); };
   const open = (a: AttachmentInfo) => void attempt(call('host.openAttachment', m.id, a.index));
   const menu = (a: AttachmentInfo): MenuItem[] => [{ label: 'Open', icon: 'open', disabled: a.blocked, run: () => open(a) }, { label: 'Save as…', icon: 'save', run: () => void save(a.index) }, ...(all.length > 1 ? [{ label: 'Save all attachments…', icon: 'arrow_download', run: () => void save(null) }] : [])];
-  return <div className="attachments" role="group" aria-label={plural(all.length, 'attachment')}>
-    {all.map(a => <span key={a.index} className={`attachment${a.blocked ? ' blocked' : ''}`} onContextMenu={e => { e.preventDefault(); openMenu({ x: e.clientX, y: e.clientY }, menu(a)); }}>
+  return <div className="mw-attachments" role="group" aria-label={plural(all.length, 'attachment')}>
+    {all.map(a => <span key={a.index} className={`mw-attachment${a.blocked ? ' mw-blocked' : ''}`} onContextMenu={e => { e.preventDefault(); openMenu({ x: e.clientX, y: e.clientY }, menu(a)); }}>
       <button type="button" title={a.blocked ? `${a.name} is a type of file that can run programs, so it can't be opened from here.` : `Open ${a.name}`} onClick={e => a.blocked ? openMenu(e.currentTarget, menu(a)) : open(a)}>
         <Icon name={a.blocked ? 'shield_error' : KINDS.find(([r]) => r.test(a.mime))?.[1] ?? 'document'} size={24} /><span><b>{a.name}</b><small>{a.blocked ? 'Could be unsafe' : bytes(a.size)}</small></span></button>
-      <button type="button" className="more" aria-label={`Choices for ${a.name}`} aria-haspopup="menu" onClick={e => openMenu(e.currentTarget.parentElement!, menu(a))}><Icon name="chevron_down" size={12} /></button></span>)}
-    {all.length > 1 && <button type="button" className="link" onClick={() => void save(null)}><Icon name="arrow_download" size={16} /> Save all</button>}
+      <button type="button" className="mw-more" aria-label={`Choices for ${a.name}`} aria-haspopup="menu" onClick={e => openMenu(e.currentTarget.parentElement!, menu(a))}><Icon name="chevron_down" size={12} /></button></span>)}
+    {all.length > 1 && <button type="button" className="mw-link" onClick={() => void save(null)}><Icon name="arrow_download" size={16} /> Save all</button>}
   </div>;
 }
 
 function Invite({ m }: { m: MessageDetail }) {
   const [busy, setBusy] = useState(''), i = m.invite!;
   const answer = async (r: 'accepted' | 'tentative' | 'declined', said: string) => { setBusy(r); try { await call('invites.respond', m.id, r); toast(`${said}. ${i.organizer ? 'The organizer has been told.' : ''}`.trim()); } catch (e) { toast((e as Error).message, { error: true }); } setBusy(''); };
-  return <div className="invite">
+  return <div className="mw-invite">
     <Icon name={i.method === 'CANCEL' ? 'calendar_cancel' : 'calendar'} size={24} />
-    <div className="invite-when"><b className="num">{span(i.start, i.end, i.allDay)}{i.recurring && ' (repeats)'}</b>{i.location && <span className="selectable">{i.location}</span>}
+    <div className="mw-invite-when"><b className="mw-num">{span(i.start, i.end, i.allDay)}{i.recurring && ' (repeats)'}</b>{i.location && <span className="selectable">{i.location}</span>}
       {i.method === 'CANCEL' ? <span>This meeting has been cancelled.</span> : i.organizer && <span>Organized by {i.organizer}</span>}</div>
-    {i.method === 'REQUEST' && <div className="invite-actions">
-      <Button icon="checkmark" className="yes" disabled={!!busy} onClick={() => void answer('accepted', 'Accepted')}>Accept</Button><Button icon="question_circle" disabled={!!busy} onClick={() => void answer('tentative', 'Tentatively accepted')}>Tentative</Button>
-      <Button icon="dismiss" className="no" disabled={!!busy} onClick={() => void answer('declined', 'Declined')}>Decline</Button></div>}
-    <button type="button" className="link" onClick={() => set({ module: 'calendar' })} hidden={!document.querySelector('.main-window')}>Open calendar</button>
+    {i.method === 'REQUEST' && <div className="mw-invite-actions">
+      <Button icon="checkmark" className="mw-yes" disabled={!!busy} onClick={() => void answer('accepted', 'Accepted')}>Accept</Button><Button icon="question_circle" disabled={!!busy} onClick={() => void answer('tentative', 'Tentatively accepted')}>Tentative</Button>
+      <Button icon="dismiss" className="mw-no" disabled={!!busy} onClick={() => void answer('declined', 'Declined')}>Decline</Button></div>}
+    <button type="button" className="mw-link" onClick={() => set({ module: 'calendar' })} hidden={!document.querySelector('.mw-main-window')}>Open calendar</button>
   </div>;
 }
 
@@ -118,7 +118,7 @@ function Outbox({ m }: { m: MessageDetail }) {
   const text = o.state === 'sending' ? 'This message is being sent now.' : o.state === 'queued' ? (o.sendAfter > Date.now() ? `This message will be sent at ${clock(o.sendAfter)}.` : 'This message is waiting to be sent.')
     : o.state === 'failed' ? `This message wasn't sent. ${o.error ?? ''}` : `The connection dropped while sending, so this may or may not have gone. Check Sent Items before trying again. ${o.error ?? ''}`;
   return <Bar icon={o.state === 'failed' || o.state === 'uncertain' ? 'warning' : 'mail_clock'} tone={o.state === 'failed' ? 'danger' : undefined}>{text} {o.state !== 'sending' && <>
-    {o.state !== 'queued' && <><button type="button" className="link" onClick={() => void attempt(call('compose.retry', m.id))}>Send again</button> </>}<button type="button" className="link" onClick={() => void recall()}>Stop and edit</button></>}</Bar>;
+    {o.state !== 'queued' && <><button type="button" className="mw-link" onClick={() => void attempt(call('compose.retry', m.id))}>Send again</button> </>}<button type="button" className="mw-link" onClick={() => void recall()}>Stop and edit</button></>}</Bar>;
 }
 
 const withPictures = new Set<number>();
@@ -128,41 +128,41 @@ export function Message({ id, row, onGone }: { id: number; row?: MessageRow; onG
   const settings = useStore(s => s.settings), cats = useStore(s => s.categories);
   const [, redraw] = useState(0);
   const m = d ? { ...d, ...(row ? { isRead: row.isRead, flag: row.flag, categories: row.categories } : {}) } : row;
-  if (missing) return <div className="reading none"><Icon name="mail_dismiss" size={56} /><p>This message has been moved or deleted.</p></div>;
-  if (!m) return <div className="reading none">{error ? <><Icon name="warning" size={48} /><p>{error}</p></> : null}</div>;
+  if (missing) return <div className="mw-reading mw-none"><Icon name="mail_dismiss" size={56} /><p>This message has been moved or deleted.</p></div>;
+  if (!m) return <div className="mw-reading mw-none">{error ? <><Icon name="warning" size={48} /><p>{error}</p></> : null}</div>;
   const t: act.Target = { ...act.only(m), gone: onGone }, junk = folderById(m.folderId)?.role === 'junk';
   const pictures = withPictures.has(id) || (settings.remoteImages === 'always' && !junk), dark = findTheme(settings).base === 'dark';
   const query = [pictures && 'images=1', dark && 'dark=1', body && `v=${body}`].filter(Boolean).join('&'), zoom = settings.zoom > 0 ? settings.zoom : 100;
   const showPictures = () => { withPictures.add(id); redraw(n => n + 1); };
   const respond = [['Reply', 'arrow_reply', 'reply'], ['Reply All', 'arrow_reply_all', 'replyAll'], ['Forward', 'arrow_forward', 'forward']] as const;
-  return <article className="reading" data-pane="reading" tabIndex={0} aria-label={`${subjectOf(m)}, from ${senderOf(m)}`}>
-    <header className="msg-head">
-      <div className="msg-title"><h1 className="selectable" title={subjectOf(m)}>{subjectOf(m)}</h1>{m.importance === 2 && <span className="is-high" title="High importance"><Icon name="important" filled /></span>}</div>
-      {m.categories.length > 0 && <div className="msg-cats">{m.categories.map(n => <Chip key={n} name={n} c={cats.find(c => c.name === n)} />)}</div>}
-      <div className="msg-who">
+  return <article className="mw-reading" data-pane="reading" tabIndex={0} aria-label={`${subjectOf(m)}, from ${senderOf(m)}`}>
+    <header className="mw-msg-head">
+      <div className="mw-msg-title"><h1 className="selectable" title={subjectOf(m)}>{subjectOf(m)}</h1>{m.importance === 2 && <span className="mw-is-high" title="High importance"><Icon name="important" filled /></span>}</div>
+      {m.categories.length > 0 && <div className="mw-msg-cats">{m.categories.map(n => <Chip key={n} name={n} c={cats.find(c => c.name === n)} />)}</div>}
+      <div className="mw-msg-who">
         <Avatar name={senderOf(m)} address={m.fromAddr} size={40} />
         <div className="msg-people">
-          <div className="msg-from selectable"><b>{senderOf(m)}</b>{m.fromName && m.fromAddr && <span> &lt;{m.fromAddr}&gt;</span>}</div>
-          {d ? <><People label="To" all={d.toList} /><People label="Cc" all={d.ccList} /><People label="Bcc" all={d.bccList} /></> : <div className="people"><span className="people-label">To</span><span>{m.to}</span></div>}
+          <div className="mw-msg-from selectable"><b>{senderOf(m)}</b>{m.fromName && m.fromAddr && <span> &lt;{m.fromAddr}&gt;</span>}</div>
+          {d ? <><People label="To" all={d.toList} /><People label="Cc" all={d.ccList} /><People label="Bcc" all={d.bccList} /></> : <div className="mw-people"><span className="mw-people-label">To</span><span>{m.to}</span></div>}
         </div>
-        <div className="msg-side">
-          <div className="msg-actions">{m.isDraft ? <Button icon="edit" onClick={() => act.openInWindow(m)}>Edit draft</Button> : respond.map(([label, icon, mode]) => <button key={mode} type="button" className="btn" aria-label={label} title={label} onClick={() => act.compose(mode, t)}><Icon name={icon} size={16} /><span>{label}</span></button>)}
-            <button type="button" className="btn slim" aria-label="More actions" title="More actions" aria-haspopup="menu" onClick={e => openMenu(e.currentTarget, act.messageMenu(t))}><Icon name="more_horizontal" size={16} /></button></div>
-          <time className="num">{fullTime(m.received)}</time>
+        <div className="mw-msg-side">
+          <div className="mw-msg-actions">{m.isDraft ? <Button icon="edit" onClick={() => act.openInWindow(m)}>Edit draft</Button> : respond.map(([label, icon, mode]) => <button key={mode} type="button" className="btn" aria-label={label} title={label} onClick={() => act.compose(mode, t)}><Icon name={icon} size={16} /><span>{label}</span></button>)}
+            <button type="button" className="btn mw-slim" aria-label="More actions" title="More actions" aria-haspopup="menu" onClick={e => openMenu(e.currentTarget, act.messageMenu(t))}><Icon name="more_horizontal" size={16} /></button></div>
+          <time className="mw-num">{fullTime(m.received)}</time>
         </div>
       </div>
-      {m.flag === 1 && <Bar icon="flag">Follow up. <button type="button" className="link" onClick={() => act.setFlag(t, 2)}>Mark complete</button></Bar>}
-      {m.flag === 2 && <Bar icon="checkmark">Follow-up completed. <button type="button" className="link" onClick={() => act.setFlag(t, 0)}>Clear</button></Bar>}
-      {junk && <Bar icon="shield">This message is in Junk Email, so pictures are blocked. <button type="button" className="link" onClick={() => void act.junk(t, false)}>It's not junk</button></Bar>}
+      {m.flag === 1 && <Bar icon="flag">Follow up. <button type="button" className="mw-link" onClick={() => act.setFlag(t, 2)}>Mark complete</button></Bar>}
+      {m.flag === 2 && <Bar icon="checkmark">Follow-up completed. <button type="button" className="mw-link" onClick={() => act.setFlag(t, 0)}>Clear</button></Bar>}
+      {junk && <Bar icon="shield">This message is in Junk Email, so pictures are blocked. <button type="button" className="mw-link" onClick={() => void act.junk(t, false)}>It's not junk</button></Bar>}
       {d?.outbox && <Outbox m={d} />}
-      {d?.hasRemoteImages && !pictures && <Bar icon="image"><button type="button" className="link" onClick={showPictures}>Click here to download pictures.</button> To protect your privacy, Lookout didn't download the pictures in this message. {!junk && <button type="button" className="link" onClick={() => void saveSettings({ remoteImages: 'always' })}>Always download pictures</button>}</Bar>}
+      {d?.hasRemoteImages && !pictures && <Bar icon="image"><button type="button" className="mw-link" onClick={showPictures}>Click here to download pictures.</button> To protect your privacy, Lookout didn't download the pictures in this message. {!junk && <button type="button" className="mw-link" onClick={() => void saveSettings({ remoteImages: 'always' })}>Always download pictures</button>}</Bar>}
       {d?.invite && d.invite.method !== 'REPLY' && <Invite m={d} />}
       {d && <Attachments m={d} />}
     </header>
-    <div className="msg-body">
-      {!d ? (error ? <div className="body-note"><Icon name="warning" size={32} /><p>{error}</p></div> : null)
-        : d.body === 'pending' ? <div className="body-note" role="status"><div className="progress" /><p>Downloading this message…</p></div>
-        : d.body === 'unavailable' ? <div className="body-note"><Icon name="mail_error" size={40} /><p>{d.bodyError ?? "This message's text isn't on this computer yet. It will download when you're back online."}</p><Button onClick={act.sync}>Try again</Button></div>
+    <div className="mw-msg-body">
+      {!d ? (error ? <div className="mw-body-note"><Icon name="warning" size={32} /><p>{error}</p></div> : null)
+        : d.body === 'pending' ? <div className="mw-body-note" role="status"><div className="mw-progress" /><p>Downloading this message…</p></div>
+        : d.body === 'unavailable' ? <div className="mw-body-note"><Icon name="mail_error" size={40} /><p>{d.bodyError ?? "This message's text isn't on this computer yet. It will download when you're back online."}</p><Button onClick={act.sync}>Try again</Button></div>
         // The sandbox has no scripts and no access to this page. Zoom scales the frame, since nothing can reach inside it.
         : <iframe title="Message text" sandbox="allow-popups allow-popups-to-escape-sandbox" src={`lookout://mail/${id}${query ? `?${query}` : ''}`} style={zoom === 100 ? undefined : { transform: `scale(${zoom / 100})`, width: `${10000 / zoom}%`, height: `${10000 / zoom}%` }} />}
     </div>

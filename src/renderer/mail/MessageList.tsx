@@ -18,7 +18,7 @@ const WIDE = 760;
 const SORTS: { id: MessageSort; label: string; down: string; up: string }[] = [
   { id: 'date', label: 'Date', down: 'Newest on top', up: 'Oldest on top' }, { id: 'from', label: 'From', down: 'Z to A', up: 'A to Z' },
   { id: 'subject', label: 'Subject', down: 'Z to A', up: 'A to Z' }, { id: 'size', label: 'Size', down: 'Largest on top', up: 'Smallest on top' }];
-export const Chip = ({ c, name }: { c?: Category; name: string }) => <span className="chip" title={name} style={{ '--chip': c?.color ?? 'var(--text3)' } as React.CSSProperties}>{name}</span>;
+export const Chip = ({ c, name }: { c?: Category; name: string }) => <span className="mw-chip" title={name} style={{ '--chip': c?.color ?? 'var(--text3)' } as React.CSSProperties}>{name}</span>;
 
 function sortItems(): MenuItem[] {
   const q = get().query, now = SORTS.find(s => s.id === q.sort)!;
@@ -32,27 +32,27 @@ const quick = (label: string, icon: string, run: () => void, filled = false, cls
 const Row = memo(function Row({ m, index, total, y, h, wide, selected, cursor, avatar, toMe, cats }: { m: MessageRow; index: number; total: number; y: number; h: number; wide: boolean; selected: boolean; cursor: boolean; avatar: boolean; toMe: boolean; cats: Category[] }) {
   const t = act.only(m), who = toMe ? m.to || '(No recipient)' : senderOf(m);
   const marks = <>
-    {m.importance === 2 && <Icon name="important" filled size={14} className="is-high" />}{m.importance === 0 && <Icon name="arrow_down" size={14} className="is-low" />}
-    {(m.isAnswered || m.isForwarded) && <Icon name={m.isForwarded && !m.isAnswered ? 'arrow_forward' : 'arrow_reply'} size={14} className="is-replied" />}
+    {m.importance === 2 && <Icon name="important" filled size={14} className="mw-is-high" />}{m.importance === 0 && <Icon name="arrow_down" size={14} className="mw-is-low" />}
+    {(m.isAnswered || m.isForwarded) && <Icon name={m.isForwarded && !m.isAnswered ? 'arrow_forward' : 'arrow_reply'} size={14} className="mw-is-replied" />}
     {m.hasAttachments && <Icon name="attach" size={14} />}
   </>;
-  const flag = m.flag === 1 ? <Icon name="flag" filled size={14} className="is-flag" /> : m.flag === 2 ? <Icon name="checkmark" size={14} className="is-done" /> : null;
-  const chips = m.categories.slice(0, wide ? 2 : 3).map(n => wide ? <Chip key={n} name={n} c={cats.find(c => c.name === n)} /> : <i key={n} className="dot" title={n} style={{ background: cats.find(c => c.name === n)?.color ?? 'var(--text3)' }} />);
+  const flag = m.flag === 1 ? <Icon name="flag" filled size={14} className="mw-is-flag" /> : m.flag === 2 ? <Icon name="checkmark" size={14} className="mw-is-done" /> : null;
+  const chips = m.categories.slice(0, wide ? 2 : 3).map(n => wide ? <Chip key={n} name={n} c={cats.find(c => c.name === n)} /> : <i key={n} className="mw-dot" title={n} style={{ background: cats.find(c => c.name === n)?.color ?? 'var(--text3)' }} />);
   const label = [m.isRead ? '' : 'Unread', m.flag === 1 ? 'Flagged' : m.flag === 2 ? 'Follow-up complete' : '', m.importance === 2 ? 'High importance' : '', who, subjectOf(m), m.hasAttachments ? 'Has attachments' : '', m.isAnswered ? 'Replied' : m.isForwarded ? 'Forwarded' : '', fullTime(m.received), ...m.categories].filter(Boolean).join(', ');
   return <div id={`m-${m.id}`} data-index={index} role="option" aria-selected={selected} aria-posinset={index + 1} aria-setsize={total} aria-label={label}
-    className={`row${wide ? ' wide' : ''}${m.isRead ? '' : ' unread'}${selected ? ' sel' : ''}${cursor ? ' cursor' : ''}`} style={{ top: y, height: h }} draggable>
+    className={`mw-row${wide ? ' mw-wide' : ''}${m.isRead ? '' : ' mw-unread'}${selected ? ' mw-sel' : ''}${cursor ? ' mw-cursor' : ''}`} style={{ top: y, height: h }} draggable>
     {wide ? <>
-      <span className="c-marks">{marks}</span><span className="c-from">{who}</span><span className="c-subject"><span><b>{subjectOf(m)}</b> <span className="preview">{m.preview}</span></span><span className="c-cats">{chips}</span></span>
-      <span className="c-date num">{wideTime(m.received)}</span><span className="c-size num">{bytes(m.size)}</span><span className="c-flag">{flag}</span>
+      <span className="mw-c-marks">{marks}</span><span className="mw-c-from">{who}</span><span className="mw-c-subject"><span><b>{subjectOf(m)}</b> <span className="mw-preview">{m.preview}</span></span><span className="mw-c-cats">{chips}</span></span>
+      <span className="mw-c-date mw-num">{wideTime(m.received)}</span><span className="mw-c-size mw-num">{bytes(m.size)}</span><span className="mw-c-flag">{flag}</span>
     </> : <>
       {avatar && <Avatar name={who} address={toMe ? m.to : m.fromAddr} size={34} />}
-      <span className="lines">
-        <span className="l1"><span className="from">{who}</span><span className="marks">{marks}{flag}</span></span>
-        <span className="l2"><span className="subject">{m.isDraft && <em>[Draft] </em>}{subjectOf(m)}</span>{chips.length > 0 && <span className="dots">{chips}</span>}<time className="num" title={fullTime(m.received)}>{listTime(m.received)}</time></span>
-        <span className="l3 preview">{m.preview || <>&nbsp;</>}</span>
+      <span className="mw-lines">
+        <span className="mw-l1"><span className="mw-from">{who}</span><span className="mw-marks">{marks}{flag}</span></span>
+        <span className="mw-l2"><span className="mw-subject">{m.isDraft && <em>[Draft] </em>}{subjectOf(m)}</span>{chips.length > 0 && <span className="mw-dots">{chips}</span>}<time className="mw-num" title={fullTime(m.received)}>{listTime(m.received)}</time></span>
+        <span className="mw-l3 mw-preview">{m.preview || <>&nbsp;</>}</span>
       </span></>}
-    <span className="quick">{quick(m.isRead ? 'Mark as unread' : 'Mark as read', m.isRead ? 'mail_unread' : 'mail_read', () => act.setRead(t, !m.isRead))}
-      {quick(m.flag === 1 ? 'Mark complete' : 'Flag this message', 'flag', () => act.cycleFlag(t), m.flag === 1, m.flag === 1 ? 'is-flag' : '')}{quick('Delete', 'delete', () => void act.remove(t))}</span>
+    <span className="mw-quick">{quick(m.isRead ? 'Mark as unread' : 'Mark as read', m.isRead ? 'mail_unread' : 'mail_read', () => act.setRead(t, !m.isRead))}
+      {quick(m.flag === 1 ? 'Mark complete' : 'Flag this message', 'flag', () => act.cycleFlag(t), m.flag === 1, m.flag === 1 ? 'mw-is-flag' : '')}{quick('Delete', 'delete', () => void act.remove(t))}</span>
   </div>;
 });
 
@@ -132,34 +132,34 @@ export function MessageList() {
     const i = hit(e), m = i < 0 ? undefined : l.row(i); if (!m) { e.preventDefault(); return; }
     const t = picked.has(m.id) ? act.selected() : act.only(m);
     e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('application/x-lookout-messages', JSON.stringify(t.ids));
-    const ghost = document.createElement('div'); ghost.className = 'drag-ghost'; ghost.textContent = t.ids.length === 1 ? subjectOf(m) : `${count(t.ids.length)} messages`;
+    const ghost = document.createElement('div'); ghost.className = 'mw-drag-ghost'; ghost.textContent = t.ids.length === 1 ? subjectOf(m) : `${count(t.ids.length)} messages`;
     document.body.append(ghost); e.dataTransfer.setDragImage(ghost, 12, 12); setTimeout(() => ghost.remove());
   };
 
   const sort = SORTS.find(s => s.id === query.sort)!, setSort = (id: MessageSort) => setQuery(query.sort === id ? { desc: !query.desc } : { sort: id, desc: id === 'date' || id === 'size' });
   const col = (id: MessageSort, cls: string, label = SORTS.find(s => s.id === id)!.label) => <button type="button" className={cls} aria-label={`Sort by ${label}`} onClick={() => setSort(id)}>{label}{query.sort === id && <Icon name={query.desc ? 'arrow_sort_down' : 'arrow_sort_up'} size={12} />}</button>;
   const other = query.filter !== 'all' && query.filter !== 'unread';
-  return <section className="list-pane" ref={pane} aria-label="Message list">
-    <div className="list-head">
-      <div role="group" aria-label="Show" className="list-tabs">
+  return <section className="mw-list-pane" ref={pane} aria-label="Message list">
+    <div className="mw-list-head">
+      <div role="group" aria-label="Show" className="mw-list-tabs">
         <button type="button" aria-pressed={!other && query.filter === 'all'} onClick={() => setQuery({ filter: 'all' })}>All</button>
         <button type="button" aria-pressed={query.filter === 'unread'} onClick={() => setQuery({ filter: 'unread' })}>Unread</button>
         {other && <button type="button" aria-pressed onClick={() => setQuery({ filter: 'all' })} title="Clear this filter">{filterItems().map(f => f !== 'separator' && f.checked && f.label)}<Icon name="dismiss" size={12} /></button>}
       </div>
-      <button type="button" className="list-sort" aria-haspopup="menu" onClick={e => openMenu(e.currentTarget, sortItems())}><span>By {sort.label}</span> <Icon name={query.desc ? 'arrow_down' : 'arrow_up'} size={14} /></button>
+      <button type="button" className="mw-list-sort" aria-haspopup="menu" onClick={e => openMenu(e.currentTarget, sortItems())}><span>By {sort.label}</span> <Icon name={query.desc ? 'arrow_down' : 'arrow_up'} size={14} /></button>
     </div>
-    {wide && <div className="cols" aria-hidden={!l.total}><span className="c-marks" />{col('from', 'c-from')}{col('subject', 'c-subject')}{col('date', 'c-date', 'Received')}{col('size', 'c-size')}<span className="c-flag"><Icon name="flag" size={12} /></span></div>}
-    <div className="list-scroll" ref={box} data-pane="list" role="listbox" aria-multiselectable tabIndex={0} aria-label={query.search ? 'Search results' : `Messages in ${folder?.name ?? 'All Inboxes'}`} aria-activedescendant={curId !== undefined ? `m-${curId}` : cur && 'head' in cur ? `g-${cur.head}` : undefined} aria-busy={!l.layout}
+    {wide && <div className="mw-cols" aria-hidden={!l.total}><span className="mw-c-marks" />{col('from', 'mw-c-from')}{col('subject', 'mw-c-subject')}{col('date', 'mw-c-date', 'Received')}{col('size', 'mw-c-size')}<span className="mw-c-flag"><Icon name="flag" size={12} /></span></div>}
+    <div className="mw-list-scroll" ref={box} data-pane="list" role="listbox" aria-multiselectable tabIndex={0} aria-label={query.search ? 'Search results' : `Messages in ${folder?.name ?? 'All Inboxes'}`} aria-activedescendant={curId !== undefined ? `m-${curId}` : cur && 'head' in cur ? `g-${cur.head}` : undefined} aria-busy={!l.layout}
       onKeyDown={e => { if (listKey(e)) e.stopPropagation(); }} onPointerDown={down} onClick={click} onDoubleClick={e => { const m = l.row(hit(e)); if (m) act.openInWindow(m); }} onContextMenu={menu} onDragStart={drag}>
-      <div className="list-inner" style={{ height: map.height }}>
+      <div className="mw-list-inner" style={{ height: map.height }}>
         {spots.map(s => {
-          if (s.kind === 'head') { const b = l.geo.blocks[s.group]!; return <div key={`g${b.key}`} id={`g-${s.group}`} role="option" aria-selected={!!cur && 'head' in cur && cur.head === s.group} aria-expanded={b.open} aria-label={`${b.label}, ${count(b.count)}`} className={`group${cur && 'head' in cur && cur.head === s.group ? ' cursor' : ''}`} style={{ top: s.y + shift, height: headH }} onClick={() => l.toggleGroup(s.group)}>
-            <Icon name={b.open ? 'chevron_down' : 'chevron_right'} size={12} /><span>{b.label}</span>{!b.open && <span className="num"> ({count(b.count)})</span>}</div>; }
+          if (s.kind === 'head') { const b = l.geo.blocks[s.group]!; return <div key={`g${b.key}`} id={`g-${s.group}`} role="option" aria-selected={!!cur && 'head' in cur && cur.head === s.group} aria-expanded={b.open} aria-label={`${b.label}, ${count(b.count)}`} className={`mw-group${cur && 'head' in cur && cur.head === s.group ? ' mw-cursor' : ''}`} style={{ top: s.y + shift, height: headH }} onClick={() => l.toggleGroup(s.group)}>
+            <Icon name={b.open ? 'chevron_down' : 'chevron_right'} size={12} /><span>{b.label}</span>{!b.open && <span className="mw-num"> ({count(b.count)})</span>}</div>; }
           const m = l.row(s.index), y = s.y + shift;
           return m ? <Row key={m.id} m={m} index={s.index} total={l.total} y={y} h={rowH} wide={wide} selected={picked.has(m.id)} cursor={m.id === curId} avatar={density === 'roomy' && !wide} toMe={toMe} cats={cats} />
-            : <div key={`s${s.index}`} className="row skeleton" style={{ top: y, height: rowH }} aria-hidden="true"><i /><i /><i /></div>;
+            : <div key={`s${s.index}`} className="mw-row mw-skeleton" style={{ top: y, height: rowH }} aria-hidden="true"><i /><i /><i /></div>;
         })}
-        {!l.layout && Array.from({ length: Math.ceil(l.viewH / rowH) }, (_, i) => <div key={i} className="row skeleton" style={{ top: headH + i * rowH, height: rowH }} aria-hidden="true"><i /><i /><i /></div>)}
+        {!l.layout && Array.from({ length: Math.ceil(l.viewH / rowH) }, (_, i) => <div key={i} className="mw-row mw-skeleton" style={{ top: headH + i * rowH, height: rowH }} aria-hidden="true"><i /><i /><i /></div>)}
       </div>
       {l.layout && !l.total && <Empty error={l.error} syncing={accounts.some(a => a.status.state === 'syncing') && !!folder && !badge(folder) && !folder.total} role={role ?? (query.folder === 'inboxes' ? 'inbox' : null)} />}
     </div>
@@ -176,6 +176,6 @@ function Empty({ error, syncing, role }: { error: string; syncing: boolean; role
     : q.filter !== 'all' ? ['filter', 'No matching messages', 'Nothing in this folder fits the filter.']
     : role === 'inbox' ? ['checkmark_circle', 'All done for the day', 'Your inbox is empty.']
     : ['folder_open', "There's nothing here", 'This folder is empty.'];
-  return <div className="empty"><Icon name={icon!} size={48} /><strong>{title}</strong><p>{text}</p>
+  return <div className="mw-empty"><Icon name={icon!} size={48} /><strong>{title}</strong><p>{text}</p>
     {error ? <button type="button" className="btn" onClick={() => void list.open(get().query)}>Try again</button> : q.filter !== 'all' && !q.search ? <button type="button" className="btn" onClick={() => setQuery({ filter: 'all' })}>Show all messages</button> : q.search && q.scope !== 'all' ? <button type="button" className="btn" onClick={() => setQuery({ scope: 'all' })}>Search all mailboxes</button> : null}</div>;
 }
