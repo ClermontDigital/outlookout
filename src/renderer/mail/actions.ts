@@ -2,7 +2,7 @@ import type { ComposeMode, FlagState, Folder, MessageRow } from '../../shared/ty
 import { call, shortcut } from '../lib/api.ts';
 import { attempt, get, openDialog, set, toast } from '../lib/store.ts';
 import type { MenuItem } from '../lib/ui.tsx';
-import { byRole, folderById, moveItems } from './folders.ts';
+import { byRole, folderById, isMailbox, moveItems } from './folders.ts';
 import { plural, senderOf } from './format.ts';
 import { list, setQuery } from './list.ts';
 import { setUi } from './ui-state.ts';
@@ -66,7 +66,7 @@ export async function categorize(t: Target, name: string | null) {
 export function compose(mode: ComposeMode, t?: Target) {
   if (mode !== 'new' && t?.ids.length !== 1) return;
   const f = folderById(get().query.folder);
-  void attempt(call('host.compose', mode === 'new' ? { mode, accountId: f && get().accounts.find(a => a.id === f.accountId && a.kind !== 'local') ? f.accountId : undefined } : { mode, sourceId: t!.ids[0]! }));
+  void attempt(call('host.compose', mode === 'new' ? { mode, accountId: f && get().accounts.find(a => a.id === f.accountId && isMailbox(a)) ? f.accountId : undefined } : { mode, sourceId: t!.ids[0]! }));
 }
 export function openInWindow(row: MessageRow) { void attempt(call(row.isDraft ? 'host.openCompose' : 'host.openMessage', row.id)); }
 export const print = (t: Target) => { if (t.ids.length === 1) void attempt(call('host.print', t.ids[0]!)); };

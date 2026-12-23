@@ -5,7 +5,7 @@ import { call, command, shortcut } from '../lib/api.ts';
 import { attempt, get, openDialog, saveSettings, set, toast, useStore } from '../lib/store.ts';
 import type { MenuItem } from '../lib/ui.tsx';
 import * as act from './actions.ts';
-import { folderById } from './folders.ts';
+import { folderById, isMailbox } from './folders.ts';
 import { plural } from './format.ts';
 import { setQuery, useMailList } from './list.ts';
 import type { RibbonGroup, RibbonItem, RibbonTab } from './ribbon-types.ts';
@@ -89,7 +89,7 @@ const later = () => setTimeout(() => command('new-item'), 400);
 
 // ---- folder commands, shared by the ribbon and the folder pane's right-click menu --------------
 export function newFolder(accountId: string | undefined, parentId: number | null) {
-  const a = accountId ?? get().accounts.find(x => x.kind !== 'local')?.id ?? get().accounts[0]?.id;
+  const a = accountId ?? get().accounts.find(isMailbox)?.id ?? get().accounts[0]?.id;
   if (!a) return;
   if (!get().settings.folderPaneOpen) void saveSettings({ folderPaneOpen: true });
   setUi({ naming: { kind: 'new', accountId: a, parentId } });

@@ -1,4 +1,4 @@
-import type { Folder, FolderRole } from '../../shared/types.ts';
+import type { Account, Folder, FolderRole } from '../../shared/types.ts';
 import { get } from '../lib/store.ts';
 import type { MenuItem } from '../lib/ui.tsx';
 import { recall, remember, setUi } from './ui-state.ts';
@@ -12,6 +12,9 @@ const ICONS: Record<FolderRole, string> = { inbox: 'mail_inbox', drafts: 'drafts
 export const folderIcon = (f: Folder) => f.role ? ICONS[f.role] : 'folder';
 /** Drafts and Outbox show how many are in them; everything else shows how many are unread. */
 export const badge = (f: Folder) => f.role === 'drafts' || f.role === 'outbox' ? f.total : f.unread;
+
+/** Accounts with a mailbox of their own, as opposed to the folders kept only on this computer. */
+export const isMailbox = (a: Account) => a.kind !== 'local' || !!a.email;
 
 export const folderById = (id: number | 'inboxes' | null) => get().folders.find(f => f.id === id);
 export const byRole = (accountId: string, role: FolderRole) => get().folders.find(f => f.accountId === accountId && f.role === role);

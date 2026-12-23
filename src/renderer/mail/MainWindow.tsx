@@ -4,6 +4,7 @@ import { Toasts } from '../dialogs/Toasts.tsx';
 import { FolderPane } from './FolderPane.tsx';
 import { AppBar, Banner, MainTitle, Splitter, StatusBar, useBadge } from './Frame.tsx';
 import { Icon } from '../lib/icons.tsx';
+import { isMailbox } from './folders.ts';
 import { useMainKeys } from './keys.ts';
 import { MailDialogs } from './MailDialogs.tsx';
 import { MessageList } from './MessageList.tsx';
@@ -43,10 +44,10 @@ export default function MainWindow() {
   const ready = useStore(s => s.ready), module = useStore(s => s.module), skin = useStore(s => s.settings?.skin), backstage = useUi(u => u.backstage);
   const [error, setError] = useState('');
   useEffect(() => { boot().then(() => {
-    const real = get().accounts.filter(a => a.kind !== 'local');
+    const real = get().accounts.filter(isMailbox);
     // One account opens straight to its own inbox, as Outlook does.
     if (real.length === 1) { const i = get().folders.find(f => f.role === 'inbox' && f.accountId === real[0]!.id); if (i) set(s => ({ query: { ...s.query, folder: i.id } })); }
-    if (!real.length && !get().accounts.length) openDialog('add-account', { firstRun: true });
+    if (!real.length) openDialog('add-account', { firstRun: true });
   }, e => setError((e as Error).message)); }, []);
   useMainKeys();
   if (!ready) return error ? <div className="mw-reading mw-none"><Icon name="warning" size={48} /><p>{error}</p></div> : null;

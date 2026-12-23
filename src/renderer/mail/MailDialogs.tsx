@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { FolderPicker } from '../dialogs/Folders.tsx';
-import { Button, Dialog } from '../lib/ui.tsx';
+import { Dialog } from '../dialogs/Frame.tsx';
+import { Button } from '../lib/ui.tsx';
 import { setUi, useUi } from './ui-state.ts';
 
 /** The folder picker behind Move and "Always move messages from…". */

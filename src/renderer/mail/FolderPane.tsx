@@ -5,7 +5,7 @@ import { Icon } from '../lib/icons.tsx';
 import { attempt, openDialog, saveSettings, useStore } from '../lib/store.ts';
 import { openMenu, type MenuItem } from '../lib/ui.tsx';
 import * as act from './actions.ts';
-import { badge, folderIcon, tree, type Node } from './folders.ts';
+import { badge, folderIcon, isMailbox, tree, type Node } from './folders.ts';
 import { count } from './format.ts';
 import { openFolder } from './list.ts';
 import { deleteFolder, emptyFolder, markAllRead, newFolder, renameFolder } from './tabs.ts';
@@ -25,18 +25,18 @@ export function FolderPane() {
 
   const lines = useMemo(() => {
     const out: Line[] = [], open = (k: string) => !closed.has(k);
-    const favs = folders.filter(f => f.favorite), real = accounts.filter(a => a.kind !== 'local');
+    const favs = folders.filter(f => f.favorite), real = accounts.filter(isMailbox);
     const inboxes = folders.filter(f => f.role === 'inbox' && real.some(a => a.id === f.accountId));
     if (favs.length || real.length > 1) {
       out.push({ key: 'favs', depth: 0, label: 'Favorites', open: open('favs') });
       if (open('favs')) {
         if (real.length > 1) out.push({ key: 'all', depth: 1, label: 'All Inboxes', icon: 'mail_multiple', all: true, count: inboxes.reduce((n, f) => n + f.unread, 0) });
-        for (const f of favs) { const a = accounts.find(x => x.id === f.accountId); out.push({ key: `fav:${f.id}`, depth: 1, label: real.length > 1 && f.role && a ? `${f.name} – ${a.name || a.email}` : f.name, icon: folderIcon(f), folder: f, count: badge(f) }); }
+        for (const f of favs) { const a = accounts.find(x => x.id === f.accountId); out.push({ key: `fav:${f.id}`, depth: 1, label: real.length > 1 && f.role && a ? `${f.name} – ${a.email || a.name}` : f.name, icon: folderIcon(f), folder: f, count: badge(f) }); }
       }
     }
     for (const a of [...accounts].sort((x, y) => x.position - y.position)) {
       const key = `acc:${a.id}`;
-      out.push({ key, depth: 0, label: a.kind === 'local' ? a.name : a.email || a.name, open: open(key), account: a });
+      out.push({ key, depth: 0, label: a.email || a.name, open: open(key), account: a });
       if (!open(key)) continue;
       const add = (nodes: Node[], depth: number) => { for (const { folder: f, children } of nodes) {
         const k = `f:${f.id}`, adding = naming?.kind === 'new' && naming.parentId === f.id;
