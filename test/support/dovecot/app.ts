@@ -13,9 +13,9 @@ let users = 0;
 export const newUser = () => `user${++users}`;
 const FAST: ImapOptions = { retryMs: [20, 50, 100, 200], pollMs: 150, settleMs: 300 };
 
-/** Lookout's store and IMAP connection for one mailbox, with the part of the manager that replays changes. */
+/** Outlookout's store and IMAP connection for one mailbox, with the part of the manager that replays changes. */
 export class App {
-  dir = mkdtempSync(path.join(tmpdir(), 'lookout-imap-'));
+  dir = mkdtempSync(path.join(tmpdir(), 'outlookout-imap-'));
   store!: MailStore; id!: string; provider!: ImapProvider; stop!: AbortController;
   arrived: { ids: number[]; folder: string; first: boolean }[] = []; progress: string[] = []; refused: string[] = [];
   onBreathe: () => unknown = () => {};

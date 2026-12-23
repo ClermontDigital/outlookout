@@ -25,14 +25,14 @@ export const keptIn = (dir: string) => { place = dir; };
 const crammed = () => { try { const d = statfsSync(place); return d.bavail * d.bsize < 2 ** 20; } catch { return false; } };
 
 /** What went wrong with a file, in words for the person using the app. */
-export function trouble(e: unknown, next = ' and Lookout will carry on by itself'): string {
+export function trouble(e: unknown, next = ' and Outlookout will carry on by itself'): string {
   const code = ((e as { errcode?: number })?.errcode ?? 0) & 0xff, sys = (e as { code?: string })?.code;
   if (sys === 'EAWAY') return (e as Error).message;
   if (code === 13 || sys === 'ENOSPC' || (code === 14 || code === 10) && crammed()) return `This computer's disk is full. Free up some space${next}.`;
-  if (code === 14 || code === 8 || code === 3 || /^E(ACCES|PERM|ROFS)$/.test(sys ?? '')) return 'Lookout isn\'t being allowed to use its mail files. A backup or antivirus program may have them open.';
-  if (code === 5 || code === 6 || sys === 'EBUSY') return 'Another program has Lookout\'s mail files open.';
-  if (code === 11 || code === 26) return 'Something in Lookout\'s mail files is damaged. It is being repaired now, and no mail is thrown away.';
-  return `Lookout can't use its mail files right now (${(e as Error)?.message ?? e}).`;
+  if (code === 14 || code === 8 || code === 3 || /^E(ACCES|PERM|ROFS)$/.test(sys ?? '')) return 'Outlookout isn\'t being allowed to use its mail files. A backup or antivirus program may have them open.';
+  if (code === 5 || code === 6 || sys === 'EBUSY') return 'Another program has Outlookout\'s mail files open.';
+  if (code === 11 || code === 26) return 'Something in Outlookout\'s mail files is damaged. It is being repaired now, and no mail is thrown away.';
+  return `Outlookout can't use its mail files right now (${(e as Error)?.message ?? e}).`;
 }
 
 export class Db {

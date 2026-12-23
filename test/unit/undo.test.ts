@@ -7,7 +7,7 @@ import { Rules } from '../../src/engine/rules.ts';
 import { MailStore } from '../../src/engine/store/mailstore.ts';
 
 function open(t: TestContext, mail = 6) {
-  const dir = mkdtempSync(path.join(tmpdir(), 'lookout-undo-')), s = new MailStore(dir); t.after(() => { s.close(); rmSync(dir, { recursive: true, force: true }); });
+  const dir = mkdtempSync(path.join(tmpdir(), 'outlookout-undo-')), s = new MailStore(dir); t.after(() => { s.close(); rmSync(dir, { recursive: true, force: true }); });
   const add = (email: string) => { const id = s.addAccount({ kind: 'graph', email, name: '', config: {} }), box = (r: 'inbox' | 'trash' | 'archive' | 'junk') => s.role(id, r).id;
     return { id, box, ids: s.upsert(box('inbox'), Array.from({ length: mail }, (_, i) => ({ remoteId: `${email}-${i}`, messageId: `<${i}-${email}>`, subject: `Letter ${i}`, from: { name: 'Ann', address: 'ann@example.com' }, to: [], received: 1000 + i, size: 1, isRead: false, flag: 0 as const, hasAttachments: false }))) }; };
   return { s, add, at: (id: number) => s.folder(s.message(id)!.folderId).role };

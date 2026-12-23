@@ -11,5 +11,5 @@ export interface Ui {
 const store = createStore<Ui>({ tab: 'home', backstage: false, picker: null, naming: null });
 export const { get: getUi, set: setUi, use: useUi } = store;
 
-export function recall<T>(key: string, or: T): T { try { return JSON.parse(localStorage.getItem(`lookout.${key}`) ?? '') as T; } catch { return or; } }
-export function remember(key: string, value: unknown) { try { localStorage.setItem(`lookout.${key}`, JSON.stringify(value)); } catch { /* only a convenience */ } }
+export function recall<T>(key: string, or: T): T { try { return JSON.parse(localStorage.getItem(`outlookout.${key}`) ?? '') as T; } catch { return or; } }
+export function remember(key: string, value: unknown) { try { localStorage.setItem(`outlookout.${key}`, JSON.stringify(value)); } catch { /* only a convenience */ } }

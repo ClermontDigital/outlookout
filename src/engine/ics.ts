@@ -235,7 +235,7 @@ export function buildReply(ics: string, attendee: Address, response: 'accepted' 
   const prop = (name: string, value: string, params: Record<string, string> = {}): Prop => ({ name, value, params }), keep = (...n: string[]) => event.props.filter(p => n.includes(p.name));
   const invited = event.props.find(p => p.name === 'ATTENDEE' && address(p).toLowerCase() === attendee.address.toLowerCase()), name = attendee.name || invited?.params.CN;
   return writeIcs({
-    name: 'VCALENDAR', props: [prop('PRODID', '-//Lookout//Lookout//EN'), prop('VERSION', '2.0'), prop('METHOD', 'REPLY')],
+    name: 'VCALENDAR', props: [prop('PRODID', '-//Outlookout//Outlookout//EN'), prop('VERSION', '2.0'), prop('METHOD', 'REPLY')],
     children: [...cal.children.filter(c => c.name === 'VTIMEZONE'), {
       name: 'VEVENT', children: [], props: [...keep('UID', 'RECURRENCE-ID', 'ORGANIZER', 'DTSTART', 'DTEND', 'DURATION', 'SUMMARY', 'LOCATION', 'RRULE'), prop('SEQUENCE', get(event, 'SEQUENCE')?.value ?? '0'), prop('DTSTAMP', new Date(now).toISOString().replace(/[-:]|\.\d+/g, '')),
         prop('ATTENDEE', invited?.value ?? `mailto:${attendee.address}`, { PARTSTAT: response.toUpperCase(), ...name ? { CN: name } : {} }), prop('REQUEST-STATUS', '2.0;Success')],

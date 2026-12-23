@@ -1,5 +1,5 @@
-/** Every user-visible use of the product name comes from here, so a rename is a one-file change. */
-export const APP_NAME = 'Lookout';
-export const APP_ID = 'app.lookout.mail';
+/** docs/ARCHITECTURE.md says what else a new name takes. */
+export const APP_NAME = 'Outlookout';
+export const APP_ID = 'app.outlookout.mail';
 /** Instructions people are sent to, or send on. */
-export const DOCS_URL = 'https://github.com/ClermontDigital/lookout/blob/HEAD/docs/';
+export const DOCS_URL = 'https://github.com/ClermontDigital/outlookout/blob/HEAD/docs/';

@@ -27,7 +27,7 @@ const FIELDS = 'internetMessageId,conversationId,subject,from,toRecipients,ccRec
 const SIZE = 0x0e08, LAST_VERB = 0x1081;
 const EXTRAS = `singleValueExtendedProperties($filter=id eq 'Integer 0x0E08' or id eq 'Integer 0x1081')`;
 const WELL_KNOWN: [FolderRole, string][] = [['inbox', 'inbox'], ['drafts', 'drafts'], ['sent', 'sentitems'], ['trash', 'deleteditems'], ['junk', 'junkemail'], ['archive', 'archive']];
-/** Outlook's own housekeeping. The Outbox shown in Lookout is Lookout's. */
+/** Outlook's own housekeeping. The Outbox shown in Outlookout is Outlookout's. */
 const SKIPPED = ['outbox', 'syncissues', 'searchfolders'];
 const FOLDER_FIELDS = '$top=100&$select=displayName,parentFolderId,childFolderCount,totalItemCount,unreadItemCount';
 const MESSAGE_KEYS = new Set(['id', 'isRead', 'flag', 'importance', 'categories', 'singleValueExtendedProperties', 'singleValueExtendedProperties@odata.context']);
@@ -179,7 +179,7 @@ export class GraphProvider implements Provider {
     this.resting.set(f.id, { times, until: f.role === 'inbox' && !lost ? 0 : Date.now() + (lost ? Math.min(MINUTE * 2 ** (times - 1), 60 * MINUTE) : REFUSED) });
     if (f.role === 'inbox' || (lost && times < 5) || this.store.kv(key)) return;
     this.store.setKv(key, '1');
-    this.store.vault.note('problem', `The folder “${f.name}” in ${this.me().address} can't be read at the moment, so what is new in it doesn't show here. Everything else goes on as usual, and Lookout tries again every few hours.${lost ? '' : ` ${e.message}`}`);
+    this.store.vault.note('problem', `The folder “${f.name}” in ${this.me().address} can't be read at the moment, so what is new in it doesn't show here. Everything else goes on as usual, and Outlookout tries again every few hours.${lost ? '' : ` ${e.message}`}`);
   }
   private rested(f: FolderRec) { const key = this.kv(`refused:${f.id}`); this.resting.delete(f.id); if (this.store.kv(key)) this.store.setKv(key, null); }
   private progress() {
@@ -705,7 +705,7 @@ export class GraphProvider implements Provider {
       }
     } catch (e) { await this.http.put(uploadUrl).catch(() => {}); throw e; }
   }
-  /** Drafts on the server that Lookout is still putting together or about to send. They aren't anybody's drafts. */
+  /** Drafts on the server that Outlookout is still putting together or about to send. They aren't anybody's drafts. */
   private unfinished(): Set<string> {
     const { db } = this.store, key = this.kv('sending:'), out = new Set<string>(), [op, made, part] = (this.store.kv(this.kv('making')) ?? '').split(' ');
     if (made === 'part' && part && db.get('SELECT 1 FROM ops WHERE id=?', Number(op))) out.add(readBegun(part).id);
@@ -742,7 +742,7 @@ export class GraphProvider implements Provider {
   }
 
   /**
-   * Before handing a message over, note on disk that we're about to. If the answer never comes back, or Lookout is
+   * Before handing a message over, note on disk that we're about to. If the answer never comes back, or Outlookout is
    * closed, the next try starts by asking the server whether it went, so nobody receives it twice.
    */
   async send(raw: Buffer, _envelope: Envelope): Promise<{ savedToSent: boolean }> {

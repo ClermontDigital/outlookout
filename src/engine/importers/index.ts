@@ -60,7 +60,7 @@ function plain(e: unknown): string {
   if (e instanceof StoreTrouble) return message;
   if (code === 'ENOSPC' || code === 'EDQUOT') return 'The disk is full. Free up some space and try again.';
   if (code === 'ENOENT') return `${name ? path.basename(name) : 'The file'} is no longer there.`;
-  if (code === 'EACCES' || code === 'EPERM') return `Lookout isn't allowed to open ${name ? path.basename(name) : 'that file'}. Another program may be using it.`;
+  if (code === 'EACCES' || code === 'EPERM') return `Outlookout isn't allowed to open ${name ? path.basename(name) : 'that file'}. Another program may be using it.`;
   if (code === 'EBUSY') return `${name ? path.basename(name) : 'The file'} is in use by another program. Close it there and try again.`;
   if (code === 'EIO' || code === 'ENXIO' || code === 'ENODEV') return 'The disk or network folder stopped responding.';
   return message;

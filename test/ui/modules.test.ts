@@ -7,7 +7,7 @@ import { launch } from './app.ts';
 
 let app: ElectronApplication, page: Page;
 const problems: string[] = [];
-const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.lookout.call(m as string, a as unknown[]), [method, args] as const) as Promise<T>;
+const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.outlookout.call(m as string, a as unknown[]), [method, args] as const) as Promise<T>;
 const until = async (what: string, fn: () => Promise<unknown>, ms = 30_000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 40))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
 const module = async (name: 'Calendar' | 'People' | 'Tasks') => { await page.getByRole('navigation', { name: 'Apps' }).getByRole('button', { name }).click(); await page.locator(`.mod.${name.toLowerCase()}`).waitFor(); };
 const view = (name: string) => page.locator('.cal-views').getByRole('radio', { name, exact: true }).click();

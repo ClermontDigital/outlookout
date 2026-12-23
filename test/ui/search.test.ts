@@ -7,9 +7,9 @@ import { launch } from './app.ts';
 
 let app: ElectronApplication, page: Page;
 const problems: string[] = [], MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
-const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.lookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
+const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.outlookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
 const until = async (what: string, fn: () => Promise<unknown>, ms = 30_000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 40))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
-const shot = async (name: string) => { if (process.env.LOOKOUT_SHOTS) await page.screenshot({ path: `${process.env.LOOKOUT_SHOTS}/${name}.png` }); };
+const shot = async (name: string) => { if (process.env.OUTLOOKOUT_SHOTS) await page.screenshot({ path: `${process.env.OUTLOOKOUT_SHOTS}/${name}.png` }); };
 const folder = async (name: string) => (await call<Folder[]>('folders.list')).find(f => f.name === name)!;
 const line = async (name: string) => page.locator(`[data-key="f:${(await folder(name)).id}"]`);
 const box = () => page.getByRole('combobox', { name: /^Search/ }), rows = () => page.locator('.mw-row:not(.mw-skeleton)'), status = () => page.locator('.mw-status-bar .mw-num').first().textContent();
@@ -56,7 +56,7 @@ test('dates and folders are suggested while they are typed', async () => {
 });
 
 test('something it can\'t read is named, with the rest still searched for', async () => {
-  await search('bridge received:lately'); await results(); await page.locator('.mw-list-note', { hasText: '“lately” isn\'t a date Lookout can read, so it was left out.' }).waitFor(); await shot('search-note');
+  await search('bridge received:lately'); await results(); await page.locator('.mw-list-note', { hasText: '“lately” isn\'t a date Outlookout can read, so it was left out.' }).waitFor(); await shot('search-note');
   await page.getByRole('button', { name: 'Clear search' }).click();
   await search('received:lately'); await page.keyboard.press('Enter'); const empty = page.locator('.mw-empty');
   await empty.filter({ hasText: 'isn\'t a date' }).waitFor(); await shot('search-empty');
@@ -74,6 +74,13 @@ test('Junk Email and Deleted Items stay out of a search of everything until aske
   await option(); await results(new RegExp(`^Results: ${all.total}$`));
   await page.getByRole('button', { name: 'Clear search' }).click(); await search(word); await results(new RegExp(`^Results: ${all.total}$`));
   await option(); await results(new RegExp(`^Results: ${without.total}$`));
+});
+
+test('Enter straight after typing goes to the first result, not to what was there before', async () => {
+  await rows().nth(4).click(); const { selected } = await place(); await search('bridge'); await page.keyboard.press('Enter'); await results();
+  await until('the first result', async () => { const p = await place(); return p.selected.length === 1 && p.selected[0] === p.row!.id && p.selected[0] !== selected[0]; });
+  const id = Number((await place()).selected[0]!.slice(2)), first = await call<MessageRow[]>('messages.page', { folder: 'inboxes', filter: 'all', sort: 'date', desc: true, scope: 'all', search: 'bridge' }, 0, 1); assert.equal(id, first[0]!.id);
+  await page.getByRole('button', { name: 'Clear search' }).click(); await until('the list', async () => /^Items/.test((await status())!));
 });
 
 test('leaving a search leads back to the same message at the same spot, from the results as well', async () => {
@@ -94,7 +101,7 @@ test('leaving a search leads back to the same message at the same spot, from the
   await page.waitForTimeout(300); const total = await status(), now = await place();
   for (let i = 0; i < 12; i++) {
     await search('bridge'); await results(); const id = Number((await rows().first().getAttribute('id'))!.slice(2)); await rows().nth(1).click();
-    await page.evaluate(([id, on, wait]) => { void window.lookout.call('messages.setFlag' as never, [[id], on] as never); return new Promise<void>(r => setTimeout(() => { document.querySelector('.mw-list-scroll')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); r(); }, wait)); }, [id, i % 2, 20 + i * 4] as const);
+    await page.evaluate(([id, on, wait]) => { void window.outlookout.call('messages.setFlag' as never, [[id], on] as never); return new Promise<void>(r => setTimeout(() => { document.querySelector('.mw-list-scroll')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); r(); }, wait)); }, [id, i % 2, 20 + i * 4] as const);
     await until('the list', async () => await status() === total); await page.waitForTimeout(450); assert.equal(await status(), total); assert.deepEqual(await place(), now, `round ${i}`);
   }
   // What was deleted meanwhile is not selected any more, and another folder starts at its own top.

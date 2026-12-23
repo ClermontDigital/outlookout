@@ -11,7 +11,7 @@ import type { MailError } from '../../src/engine/provider.ts';
 import { MailStore } from '../../src/engine/store/mailstore.ts';
 import { checkLogin } from '../../src/engine/sync/detect.ts';
 import { ImapProvider } from '../../src/engine/sync/imap.ts';
-import type { AccountConfig, LookoutEvent } from '../../src/shared/types.ts';
+import type { AccountConfig, OutlookoutEvent } from '../../src/shared/types.ts';
 import { app, matches, newUser, truth, until } from '../support/dovecot/app.ts';
 import { password, startDovecot, type Seed } from '../support/dovecot/server.ts';
 
@@ -55,7 +55,7 @@ test('a connection that goes quiet without closing is replaced instead of waited
 test('the whole app: download, new mail, sending, a break in the connection, and two computers on one account', { skip }, async t => {
   const u = newUser(), c = await server.other(u); await server.seed(u, 'INBOX', many(300)); const smtp = await outgoing(t, raw => c.append('INBOX', raw));
   const computer = (config: AccountConfig) => {
-    const dir = mkdtempSync(path.join(tmpdir(), 'lookout-app-')), store = new MailStore(dir), events: LookoutEvent[] = [], fatal: unknown[] = []; store.setSettings({ undoSendSeconds: 0 });
+    const dir = mkdtempSync(path.join(tmpdir(), 'outlookout-app-')), store = new MailStore(dir), events: OutlookoutEvent[] = [], fatal: unknown[] = []; store.setSettings({ undoSendSeconds: 0 });
     const id = store.addAccount({ kind: 'imap', email: 'me@example.com', name: 'Me', config, secret: JSON.stringify({ password }) });
     const manager = new Manager({ store, emit: e => events.push(e), encrypt: async x => x, decrypt: async x => x, onFatal: e => fatal.push(e), makeProvider: async ctx => new ImapProvider(ctx, { tlsOptions: server.tls }) });
     store.onOp = a => manager.wake('ops', a); manager.start();

@@ -1,10 +1,10 @@
 {
-  "name": "lookout",
-  "productName": "Lookout",
+  "name": "outlookout",
+  "productName": "Outlookout",
   "version": "0.1.0",
   "description": "A fast, corruption-resistant desktop email client for Windows and macOS.",
   "license": "MIT",
-  "author": "Lookout contributors",
+  "author": "Outlookout contributors",
   "type": "module",
   "main": "dist/main/main.cjs",
   "engines": {

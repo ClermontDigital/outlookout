@@ -58,5 +58,5 @@ export async function importPst(store: MailStore, file: string, run: Run, tally:
 export function describe(t: Tally): string {
   const got = [t.messages && count(t.messages, 'message'), t.events && count(t.events, 'calendar entry', 'calendar entries'), t.contacts && count(t.contacts, 'contact'), t.tasks && count(t.tasks, 'task')].filter(Boolean) as string[];
   return [got.length ? `Imported ${list(got)}.` : t.known ? 'Nothing new was found.' : 'No messages were found.', t.known && `${count(t.known, 'duplicate')} ${t.known === 1 ? 'was' : 'were'} left out.`,
-    t.unreadable && `${count(t.unreadable, 'item')} could not be read.`, t.damaged && `${count(t.damaged, 'item')} came back with parts missing or in doubt${t.messages ? `. Messages like that have the category “${DAMAGED}”` : ''}.`, t.broken.length && `${list(t.broken)} ${t.broken.length === 1 ? 'is' : 'are'} damaged and may have held more than Lookout could find.`].filter(Boolean).join(' ');
+    t.unreadable && `${count(t.unreadable, 'item')} could not be read.`, t.damaged && `${count(t.damaged, 'item')} came back with parts missing or in doubt${t.messages ? `. Messages like that have the category “${DAMAGED}”` : ''}.`, t.broken.length && `${list(t.broken)} ${t.broken.length === 1 ? 'is' : 'are'} damaged and may have held more than Outlookout could find.`].filter(Boolean).join(' ');
 }

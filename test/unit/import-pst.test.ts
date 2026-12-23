@@ -16,7 +16,7 @@ import { Pim } from '../../src/engine/store/pim.ts';
 import type { JobProgress } from '../../src/shared/types.ts';
 import { ansi, bin, bool, int, PUBLIC, text, time, writePst, type Item, type Layout, type Props, type Pst } from '../support/pst-writer.ts';
 
-const dir = mkdtempSync(path.join(tmpdir(), 'lookout-pst-')); after(() => rmSync(dir, { recursive: true, force: true }));
+const dir = mkdtempSync(path.join(tmpdir(), 'outlookout-pst-')); after(() => rmSync(dir, { recursive: true, force: true }));
 let n = 0; const save = (b: Buffer, name = `t${++n}.pst`) => { const p = path.join(dir, name); writeFileSync(p, b); return p; };
 const SENT = Date.UTC(2015, 5, 9, 1, 2, 3), DAY = 86_400_000;
 const person = (name: string, address: string, kind = 1): Props => ({ 0x3001: text(name), 0x3002: text('SMTP'), 0x3003: text(address), 0x39fe: text(address), 0xc15: int(kind) });
@@ -182,7 +182,7 @@ test('a whole import through the worker, twice, leaving the original untouched',
   assert.equal(createHash('md5').update(readFileSync(file)).digest('hex'), before); assert.equal(statSync(file).mtimeMs, 1_000_000); assert.ok(s.jobs.filter(j => j.state === 'running').length < 60); s.store.close();
 });
 test('a file that was cut short says that more may be missing', async () => {
-  const s = fresh(), b = writePst(many()), end = await s.run(save(b.subarray(0, u64(b, 224) - 5 * 512), 'cut.pst')) /* a few index pages and all of the block index are gone */; assert.equal(end.state, 'done', end.message); assert.match(end.message!, /cut\.pst is damaged and may have held more than Lookout could find\.$/); s.store.close();
+  const s = fresh(), b = writePst(many()), end = await s.run(save(b.subarray(0, u64(b, 224) - 5 * 512), 'cut.pst')) /* a few index pages and all of the block index are gone */; assert.equal(end.state, 'done', end.message); assert.match(end.message!, /cut\.pst is damaged and may have held more than Outlookout could find\.$/); s.store.close();
 });
 test('a full disk stops the import, says so, and loses nothing', async () => {
   const s = fresh(), file = save(writePst(many()), 'full.pst'), box = path.join(dir, 'full.mbox'); s.store.db.get('SELECT 1'); const used = s.store.db.get<{ page_count: number }>('PRAGMA page_count')!.page_count;

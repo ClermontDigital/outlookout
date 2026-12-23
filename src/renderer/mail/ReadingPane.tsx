@@ -176,7 +176,7 @@ export function Message({ id, row, onGone }: { id: number; row?: MessageRow; onG
       {m.flag === 2 && <Bar icon="checkmark">Follow-up completed. <button type="button" className="mw-link" onClick={() => act.setFlag(t, 0)}>Clear</button></Bar>}
       {junk && <Bar icon="shield">This message is in Junk Email, so pictures are blocked. <button type="button" className="mw-link" onClick={() => void act.junk(t, false)}>It's not junk</button></Bar>}
       {d?.outbox && <Outbox m={d} />}
-      {d?.hasRemoteImages && !pictures && <Bar icon="image"><button type="button" className="mw-link" onClick={showPictures}>Click here to download pictures.</button> To protect your privacy, Lookout didn't download the pictures in this message. {!junk && <button type="button" className="mw-link" onClick={() => void saveSettings({ remoteImages: 'always' })}>Always download pictures</button>}</Bar>}
+      {d?.hasRemoteImages && !pictures && <Bar icon="image"><button type="button" className="mw-link" onClick={showPictures}>Click here to download pictures.</button> To protect your privacy, Outlookout didn't download the pictures in this message. {!junk && <button type="button" className="mw-link" onClick={() => void saveSettings({ remoteImages: 'always' })}>Always download pictures</button>}</Bar>}
       {d?.invite && d.invite.method !== 'REPLY' && <Invite m={d} />}
       {d && <Attachments m={d} />}
     </header>
@@ -186,7 +186,7 @@ export function Message({ id, row, onGone }: { id: number; row?: MessageRow; onG
         : d.body === 'pending' ? <div className="mw-body-note" role="status"><div className="mw-progress" /><p>Downloading this message…</p></div>
         : d.body === 'unavailable' ? <div className="mw-body-note"><Icon name="mail_error" size={40} /><p>{d.bodyError ?? "This message's text isn't on this computer yet. It will download when you're back online."}</p><Button onClick={act.sync}>Try again</Button></div>
         // The sandbox has no scripts and no access to this page. Zoom scales the frame, since our styles can't reach inside it.
-        : <iframe title="Message text" onLoad={() => setLoaded(n => n + 1)} sandbox="allow-popups allow-popups-to-escape-sandbox" src={`lookout://mail/${id}${query ? `?${query}` : ''}`} style={zoom === 100 ? undefined : { transform: `scale(${zoom / 100})`, width: `${10000 / zoom}%`, height: `${10000 / zoom}%` }} />}
+        : <iframe title="Message text" onLoad={() => setLoaded(n => n + 1)} sandbox="allow-popups allow-popups-to-escape-sandbox" src={`outlookout://mail/${id}${query ? `?${query}` : ''}`} style={zoom === 100 ? undefined : { transform: `scale(${zoom / 100})`, width: `${10000 / zoom}%`, height: `${10000 / zoom}%` }} />}
     </div>
   </article>;
 }

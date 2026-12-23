@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after } from 'node:test';
 
-const out = path.resolve(process.env.LOOKOUT_OUT ?? 'dist');
+const out = path.resolve(process.env.OUTLOOKOUT_OUT ?? 'dist');
 
 const running = new Set<ElectronApplication>(), folders = new Set<string>();
 // Also after a failed test: an app left open would keep the test run alive for ever. Windows refuses to remove a folder
@@ -17,7 +17,7 @@ after(async () => {
 
 /** Start the built app on a throwaway profile, which is cleaned up at the end of the test file. Windows stay hidden so tests don't take over the screen. */
 export async function launch(opts: { demo?: boolean; data?: string; args?: string[]; env?: Record<string, string> } = {}): Promise<{ app: ElectronApplication; page: Page; data: string }> {
-  const data = opts.data ?? mkdtempSync(path.join(tmpdir(), 'lookout-ui-'));
+  const data = opts.data ?? mkdtempSync(path.join(tmpdir(), 'outlookout-ui-'));
   const app = await _electron.launch({
     executablePath: electron as unknown as string,
     args: [path.join(out, 'main/main.cjs'), `--data=${data}`, '--hidden=1', ...(opts.demo === false ? [] : ['--demo']), ...(opts.args ?? [])],

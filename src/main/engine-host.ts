@@ -9,7 +9,7 @@ type FromEngine =
   | { kind: 'ready' } | { kind: 'pong' } | { kind: 'failed'; message: string }
   | { kind: 'ask'; id: number; what: 'encrypt' | 'decrypt' | 'open-url' | 'free-space'; value: unknown };
 
-const PING = Number(process.env.LOOKOUT_PING_MS) || 5000, MISSED = 9; // tests don't have 45 seconds
+const PING = Number(process.env.OUTLOOKOUT_PING_MS) || 5000, MISSED = 9; // tests don't have 45 seconds
 
 /**
  * Runs storage and sync in a separate process. If it dies for any reason the windows stay open,
@@ -38,7 +38,7 @@ export class EngineHost extends EventEmitter {
     const flags = [...this.flags, ...(this.started ? [] : ['--fresh']), ...(this.hung ? ['--hung'] : [])];
     if (!this.started) setInterval(() => this.ping(), PING);
     this.started = true; this.hung = false; this.unanswered = 0;
-    const child = utilityProcess.fork(path.join(__dirname, '../engine/engine.cjs'), ['--data', this.dataDir, ...flags], { serviceName: 'Lookout Mail Engine', stdio: 'inherit' });
+    const child = utilityProcess.fork(path.join(__dirname, '../engine/engine.cjs'), ['--data', this.dataDir, ...flags], { serviceName: 'Outlookout Mail Engine', stdio: 'inherit' });
     this.child = child;
     child.on('message', (m: FromEngine) => this.receive(m));
     child.on('exit', code => {

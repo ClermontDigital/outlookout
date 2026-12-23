@@ -8,7 +8,7 @@ import { launch } from './app.ts';
 
 let app: ElectronApplication, page: Page, data: string;
 const problems: string[] = [];
-const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.lookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
+const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.outlookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
 const until = async (what: string, fn: () => Promise<unknown>, ms = 30_000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 40))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
 const folders = () => call<Folder[]>('folders.list'), folder = async (name: string, account?: string) => (await folders()).find(f => f.name === name && (!account || f.accountId === account))!;
 /** A folder's line in the tree; the first account's, if both have one. */
@@ -26,7 +26,7 @@ const shown = async (name: string, parent: string | null) => { const key = `f:${
 /** Answer the next question the computer asks, and return what it was. */
 const answer = (yes = true) => app.evaluate(({ dialog }, yes) => new Promise<string>(done => { const was = dialog.showMessageBox; dialog.showMessageBox = (async (...a: unknown[]) => { const o = a.at(-1) as Electron.MessageBoxOptions; dialog.showMessageBox = was; done(`${o.message}\n${o.detail ?? ''}`); const no = o.cancelId ?? o.buttons!.length - 1; return { response: yes ? [0, 1].find(i => i !== no)! : no, checkboxChecked: false }; }) as typeof was; }), yes);
 const toast = (text: string | RegExp) => page.locator('.toast', { hasText: text }).last();
-const shot = async (name: string) => { if (process.env.LOOKOUT_SHOTS) await page.screenshot({ path: `${process.env.LOOKOUT_SHOTS}/${name}.png` }); };
+const shot = async (name: string) => { if (process.env.OUTLOOKOUT_SHOTS) await page.screenshot({ path: `${process.env.OUTLOOKOUT_SHOTS}/${name}.png` }); };
 
 before(async () => {
   ({ app, page, data } = await launch()); page.setDefaultTimeout(30_000); page.on('pageerror', e => problems.push(e.message));
@@ -45,6 +45,15 @@ test('deleting a folder says what is in it, moves all of it to Deleted Items, an
   asked = answer(false); await (await line('Deleted Items')).click({ button: 'right' }); await page.getByRole('menuitem', { name: 'Empty folder' }).click(); assert.match(await asked, /everything in Deleted Items\?\n9 folders and \d+ messages will be gone for good/); assert.ok(await folder('Jobs'));
   asked = answer(); await (await line('Jobs')).click(); await page.keyboard.press('Delete'); assert.match(await asked, /^Permanently delete the folder "Jobs"\?\nThe folder and the 8 subfolders and \d+ messages in it will be gone for good/);
   await until('it to be gone', async () => !(await folder('Jobs'))); assert.equal((await folders()).filter(f => f.parentId === jobs.id).length, 0); await call('rules.delete', rule.id);
+});
+
+test('what will be gone for good is counted when asking, not taken from what the window last heard', async () => {
+  const { id } = await call<Folder>('folders.create', (await folder('Inbox')).accountId, null, 'Short-lived'); await (await line('Short-lived')).waitFor();
+  const hold = (on: boolean) => app.evaluate(({ BrowserWindow }, on) => { const c = BrowserWindow.getAllWindows()[0]!.webContents as Electron.WebContents & { real?: Electron.WebContents['send'] }; c.real ??= c.send; c.send = on ? (channel, ...a) => { if ((a[0] as { type?: string })?.type !== 'folders') c.real!.call(c, channel, ...a); } : c.real; }, on);
+  await hold(true);
+  try { await call('folders.delete', id); const asked = answer(false); await (await line('Deleted Items')).click({ button: 'right' }); await page.getByRole('menuitem', { name: 'Empty folder' }).click(); assert.match(await asked, /\n1 folder and \d+ messages? will be gone for good/); }
+  finally { await hold(false); await call('folders.delete', id); }
+  await until('the folder gone from the pane', async () => !await page.locator(`[data-key="f:${id}"]`).count());
 });
 
 test('a folder is moved with the picker, and by dragging it', async () => {

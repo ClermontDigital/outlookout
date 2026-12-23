@@ -22,7 +22,7 @@ test('remote pictures are noticed; inline ones are served locally', async () => 
   assert.equal(hasRemoteImages(await html('<td background=//t.example/b.png>')), true);
   assert.equal(hasRemoteImages(await html('<div style="background-image:url(\'http://t.example/a\')">')), true);
   assert.equal(hasRemoteImages(await html('<img src="cid:a@b"> <a href="https://x.example">x</a>')), false);
-  assert.match(bodyDocument(await html('<img src="cid:a%20b@c">'), 9, {}), /src="lookout:\/\/mail\/9\/a%20b%40c"/);
+  assert.match(bodyDocument(await html('<img src="cid:a%20b@c">'), 9, {}), /src="outlookout:\/\/mail\/9\/a%20b%40c"/);
 });
 test('in dark themes a message goes dark with readable colours, unless it paints its own background', async () => {
   const dark = async (h: string) => { const doc = bodyDocument(await html(h), 1, { dark: true }); return /html\{background:#1f1f1f/.test(doc) ? doc : null; };

@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 import { ImapFlow } from 'imapflow';
 import { testCert } from './cert.ts';
 
-const IMAGE = 'dovecot/dovecot:2.4.5', PREFIX = 'lookout-test-', PASSWORD = 'correct horse';
+const IMAGE = 'dovecot/dovecot:2.4.5', PREFIX = 'outlookout-test-', PASSWORD = 'correct horse';
 const exec = promisify(execFile);
 const docker = async (...args: string[]) => (await exec('docker', args, { maxBuffer: 1e8 })).stdout.trim();
 

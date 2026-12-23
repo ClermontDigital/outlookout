@@ -11,7 +11,7 @@ import { openFolder } from './list.ts';
 import { canEmpty, deleteFolder, emptyFolder, markAllRead, moveFolder, newFolder, putFolder, renameFolder } from './tabs.ts';
 import { getUi, recall, remember, setUi, useUi } from './ui-state.ts';
 
-const FOLDER = 'application/x-lookout-folder';
+const FOLDER = 'application/x-outlookout-folder';
 /** One visible line of the tree. */
 type Line = { key: string; depth: number; label: string; icon?: string; open?: boolean; count?: number; folder?: Folder; account?: Account; all?: boolean; naming?: 'new' | 'rename' };
 
@@ -101,7 +101,7 @@ export function FolderPane() {
       { label: f.favorite ? 'Remove from Favorites' : 'Add to Favorites', icon: f.favorite ? 'star_off' : 'star', run: () => void attempt(call('folders.favorite', f.id, !f.favorite)) }];
   };
   const droppable = (l: Line, e: React.DragEvent) => {
-    if (e.dataTransfer.types.includes('application/x-lookout-messages')) return !!l.folder && l.folder.role !== 'outbox' && l.folder.id !== current;
+    if (e.dataTransfer.types.includes('application/x-outlookout-messages')) return !!l.folder && l.folder.role !== 'outbox' && l.folder.id !== current;
     // A folder goes into another one, or on an account's name to be in none.
     const f = dragged.current; if (!f || !e.dataTransfer.types.includes(FOLDER)) return false;
     return l.account ? l.account.id !== f.accountId || f.parentId !== null : !!l.folder && l.folder.role !== 'outbox' && l.folder.id !== f.parentId && !below(f.id).some(x => x.id === l.folder!.id);
@@ -116,7 +116,7 @@ export function FolderPane() {
       else void putFolder(f.id, l.folder?.id ?? null);
       return;
     }
-    const ids = JSON.parse(e.dataTransfer.getData('application/x-lookout-messages') || '[]') as number[], s = act.selected();
+    const ids = JSON.parse(e.dataTransfer.getData('application/x-outlookout-messages') || '[]') as number[], s = act.selected();
     const t = s.ids.length === ids.length && s.ids[0] === ids[0] ? s : { ids, rows: [] };
     if (copying(e)) void act.copy(t, l.folder!.id); else if (l.folder!.role === 'trash' && !inTrash(t.rows[0]?.folderId ?? current)) void act.remove(t); else void act.move(t, l.folder!.id);
   };

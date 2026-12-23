@@ -16,5 +16,5 @@ function visit(name, from) {
 for (const n of SHIPPED) visit(n, process.cwd());
 const bad = [...seen.values()].filter(p => !String(p.licence).replace(/[()]/g, '').split(/ OR /).some(l => ALLOWED.test(l)));
 if (bad.length) { console.error('These licences need a decision before shipping:', bad.map(b => `${b.name} ${b.licence}`)); process.exit(1); }
-writeFileSync('THIRD-PARTY-NOTICES.txt', 'Lookout is MIT licensed. It includes the following open-source software.\n\n' + [...seen.values()].sort((a, b) => a.name.localeCompare(b.name)).map(p => `${'='.repeat(78)}\n${p.name} ${p.version} (${p.licence})\n${'='.repeat(78)}\n${p.text}\n`).join('\n'));
+writeFileSync('THIRD-PARTY-NOTICES.txt', 'Outlookout is MIT licensed. It includes the following open-source software.\n\n' + [...seen.values()].sort((a, b) => a.name.localeCompare(b.name)).map(p => `${'='.repeat(78)}\n${p.name} ${p.version} (${p.licence})\n${'='.repeat(78)}\n${p.text}\n`).join('\n'));
 console.log(`${seen.size} packages, all permissive: ${[...new Set([...seen.values()].map(p => p.licence))].join(', ')}`);

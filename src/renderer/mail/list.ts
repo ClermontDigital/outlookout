@@ -35,6 +35,8 @@ class MailList {
   private anchor: { index: number; id: number } | null = null;
   private epoch = 0; private gen = 0; private picks = 0;
   private wanted: number | null = null;
+  /** Enter was pressed in the search box, and the results are still on their way. */
+  private entering = false;
   /** Kept while searching, so that leaving the search leads back to it. */
   private place: Place | null = null;
   private held: number | null = null; private stale = false;
@@ -77,16 +79,16 @@ class MailList {
     try {
       const [layout, first] = await Promise.all([call('messages.layout', q), call('messages.page', q, 0, PAGE)]);
       const wanted = this.wanted, at = wanted !== null ? await call('messages.locate', q, wanted) : -1;
-      if (back && this.wanted === null && layout.total) { const go = await this.back(q, layout, first, back); if (my !== this.epoch) return; done = true; this.place = null; go(); return; }
+      if (back && this.wanted === null && layout.total) { const go = await this.back(q, layout, first, back); if (my !== this.epoch) return; done = true; this.place = null; this.entering = false; go(); return; }
       if (my !== this.epoch) return;
-      done = true; this.wanted = null; if (!q.search) this.place = null;
+      const enter = this.entering; done = true; this.wanted = null; this.entering = false; if (!q.search) this.place = null;
       this.show(q, layout, new Map([[0, first]]));
       if (at >= 0) { await this.pick({ row: at }, 'only', wanted!); this.reveal('middle'); }
       else if (layout.total && !q.search) { const s = this.geo.edge(-1); if (s) await this.pick(s, 'only', undefined, true); }
-      else { this.cursor = null; this.anchor = null; set({ selection: [], focused: null }); }
+      else { this.cursor = null; this.anchor = null; set({ selection: [], focused: null }); if (enter) await this.go('home'); }
     } catch (e) {
       if (my !== this.epoch) return;
-      done = true; this.show(q, EMPTY, new Map()); this.error = (e as Error).message; this.emit();
+      done = true; this.entering = false; this.show(q, EMPTY, new Map()); this.error = (e as Error).message; this.emit();
     } finally { clearTimeout(slow); }
   }
   private show(q: MessageQuery, layout: ListLayout | null, pages: Map<number, MessageRow[]>, top = 0) {
@@ -247,6 +249,8 @@ class MailList {
     this.reveal();
     await done;
   }
+  /** To the first message of what was just asked for, and not of what is still on screen. */
+  first() { if (this.q === get().query && this.layout) return this.go('home'); this.entering = true; }
   async all() {
     if (!this.total) return;
     const my = ++this.picks, ids = await call('messages.ids', this.q, 0, this.total).catch(() => null);

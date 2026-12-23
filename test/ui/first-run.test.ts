@@ -3,7 +3,7 @@ import { after, before, test } from 'node:test';
 import type { ElectronApplication, Page } from 'playwright-core';
 import { launch } from './app.ts';
 
-// A copy with no accounts. The addresses used are ones Lookout knows by heart, so nothing is looked up on the internet.
+// A copy with no accounts. The addresses used are ones Outlookout knows by heart, so nothing is looked up on the internet.
 let app: ElectronApplication, page: Page;
 const dialog = () => page.locator('dialog[open]'), button = (name: string | RegExp) => dialog().getByRole('button', { name });
 /** From the first page to the second, with this address. */

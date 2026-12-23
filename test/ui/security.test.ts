@@ -14,14 +14,14 @@ import { launch } from './app.ts';
 // Messages written by someone who means harm, shown in the real app. Everything they try to reach is on this computer.
 const win = process.platform === 'win32', mac = process.platform === 'darwin';
 let app: ElectronApplication, page: Page, data: string, web = '', leftover = '', inUse = '';
-/** Lookout's own. On Windows app.process() is the command prompt that started it. */
+/** Outlookout's own. On Windows app.process() is the command prompt that started it. */
 const pid = () => app.evaluate(() => process.pid);
-const files = mkdtempSync(path.join(tmpdir(), 'lookout-sec-')), log = path.join(files, 'net.json'), asked: { url: string; cookie: string }[] = []; let tag = 0;
+const files = mkdtempSync(path.join(tmpdir(), 'outlookout-sec-')), log = path.join(files, 'net.json'), asked: { url: string; cookie: string }[] = []; let tag = 0;
 const server = http.createServer((q, r) => {
   asked.push({ url: q.url!, cookie: [q.headers.cookie, q.headers['if-none-match']].filter(Boolean).join() });
   r.writeHead(200, { 'content-type': 'image/gif', etag: `"reader-${++tag}"`, 'cache-control': 'no-cache', 'set-cookie': ['uid=42; Max-Age=99999', 'far=1; SameSite=None; Secure; Max-Age=99999'] }).end(Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'));
 });
-const call = <T,>(p: Page, method: string, ...args: unknown[]) => p.evaluate(([m, a]) => window.lookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
+const call = <T,>(p: Page, method: string, ...args: unknown[]) => p.evaluate(([m, a]) => window.outlookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
 const until = async <T,>(what: string, fn: () => Promise<T>, ms = 30_000): Promise<NonNullable<T>> => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 50))) { const x = await fn(); if (x) return x; } assert.fail(`timed out waiting for ${what}`); };
 const pause = (ms: number) => new Promise(r => setTimeout(r, ms));
 /** Answer the next file dialogs as a person would who picks these. */
@@ -45,9 +45,9 @@ async function show(id: number, look: (w: Page) => Promise<void>) {
 
 before(async () => {
   await new Promise<void>(r => server.listen(0, '127.0.0.1', r)); web = `127.0.0.1:${(server.address() as AddressInfo).port}`;
-  // One folder of open attachments whose copy of Lookout is long gone, and one whose is still running (this process).
+  // One folder of open attachments whose copy of Outlookout is long gone, and one whose is still running (this process).
   const gone = Number(execFileSync(process.execPath, ['-p', 'process.pid'], { encoding: 'utf8' }));
-  leftover = mkdtempSync(path.join(tmpdir(), `lookout-open-${gone}-`)); writeFileSync(path.join(leftover, 'private.txt'), 'x'); inUse = mkdtempSync(path.join(tmpdir(), `lookout-open-${process.pid}-`));
+  leftover = mkdtempSync(path.join(tmpdir(), `outlookout-open-${gone}-`)); writeFileSync(path.join(leftover, 'private.txt'), 'x'); inUse = mkdtempSync(path.join(tmpdir(), `outlookout-open-${process.pid}-`));
   const names = ['switch', 'seen', 'nested', 'split', 'unclosed'].map(n => `MAP ${n}.leak.test ${n}.localhost`);
   ({ app, page, data } = await launch({ args: [`--log-net-log=${log}`, `--host-resolver-rules=${names.join(' , ')} , MAP * ~NOTFOUND , EXCLUDE 127.0.0.1`] })); page.setDefaultTimeout(30_000);
   await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 30_000 });
@@ -99,10 +99,10 @@ test('a printed message can not change, cover or close the names and date above 
       const shot = await w.webContents.capturePage({ x: 0, y: 0, width: 700, height: 40 }), px = shot.toBitmap(); let blue = 0; for (let i = 0; i < px.length; i += 4) if (px[i]! > 200 && px[i + 1]! < 60 && px[i + 2]! < 60) blue++;
       await w.loadURL(long!); return { empty: shot.isEmpty(), blue, pdf: (await w.webContents.printToPDF({})).toString('latin1') };
     } finally { w.destroy(); }
-  }, [id, long].map(n => `lookout://mail/${n}?print=1`));
+  }, [id, long].map(n => `outlookout://mail/${n}?print=1`));
   assert.equal(got.empty, false); assert.equal(got.blue, 0, 'the message is not painted over the heading');
   assert.ok((got.pdf.match(/\/Type\s*\/Page\b/g) ?? []).length >= 4, 'a long message still flows over several sheets');
-  const [w] = await Promise.all([app.waitForEvent('window'), app.evaluate(({ BrowserWindow }, url) => { void new BrowserWindow({ show: false, width: 700, height: 500, webPreferences: { sandbox: true } }).loadURL(url); }, `lookout://mail/${id}?print=1`)]);
+  const [w] = await Promise.all([app.waitForEvent('window'), app.evaluate(({ BrowserWindow }, url) => { void new BrowserWindow({ show: false, width: 700, height: 500, webPreferences: { sandbox: true } }).loadURL(url); }, `outlookout://mail/${id}?print=1`)]);
   await w.getByText('LAST').waitFor({ state: 'attached' });
   assert.match(await w.locator('.lk-head').innerText(), /From: Mallory <m@evil\.example>/); const head = (await w.locator('.lk-head').boundingBox())!, box = (await w.locator('.lk-message').boundingBox())!;
   assert.ok(head.y === 0 && head.height > 50 && box.y >= head.height, JSON.stringify([head, box])); await w.close();
@@ -114,7 +114,7 @@ test('only ordinary files open from a message, marked as coming from the interne
   await show(id, async w => { assert.equal(await w.getByText('Save to open', { exact: true }).count(), 3); });
   for (const i of [0, 1, 2]) await assert.rejects(call(page, 'host.openAttachment', id, i), /could be unsafe/); assert.deepEqual(await opened(), []);
   await call(page, 'host.openAttachment', id, 3); const [file] = await opened(); assert.equal(path.basename(file!), 'plan.pdf'); assert.equal(readFileSync(file!, 'utf8').trim(), 'hello');
-  assert.match(path.basename(path.dirname(file!)), new RegExp(`^lookout-open-${await pid()}-.{6}$`)); assert.ok(mark(file!), 'marked'); if (!win) assert.equal(statSync(path.dirname(file!)).mode & 0o777, 0o700);
+  assert.match(path.basename(path.dirname(file!)), new RegExp(`^outlookout-open-${await pid()}-.{6}$`)); assert.ok(mark(file!), 'marked'); if (!win) assert.equal(statSync(path.dirname(file!)).mode & 0o777, 0o700);
   rmSync(path.dirname(file!), { recursive: true }); await call(page, 'host.openAttachment', id, 3); assert.equal(existsSync((await opened())[0]!), true, 'also after the system cleared the folder');
   const saved = path.join(files, 'saved.eml'); await choose([saved]); await call(page, 'host.saveText', 'A message.eml', 'Subject: x\r\n\r\nx'); assert.ok(mark(saved), 'a saved message is marked too');
 });
@@ -148,15 +148,15 @@ test('whatever a message is made of, a browser finds nothing in it that was mean
 });
 
 // Last, because the record of what was looked up is written when the app closes.
-test('opening a message looks up no addresses, and closing Lookout leaves no attachments behind', async () => {
+test('opening a message looks up no addresses, and closing Outlookout leaves no attachments behind', async () => {
   const link = (n: string) => `rel="dns-prefetch" href="http://${n}.leak.test/"`;
   for (const h of [`<<link>link ${link('nested')}><p>x</p>`, `<li<style></style>nk ${link('split')}><p>x</p>`, '<p>x</p><link rel=dns-prefetch href=http://unclosed.leak.test/ x=']) await show(await mail(h), () => pause(500).then(() => {}));
   // Pages of our own that ask for it outright: one with the hint alone, and one that really does load something, to show the record works.
   await app.evaluate(async ({ BrowserWindow }, [hint, seen]) => { for (const h of [hint!, seen!]) { const w = new BrowserWindow({ show: false }); await w.loadURL(`data:text/html,${encodeURIComponent(h)}`); await new Promise(r => setTimeout(r, 700)); w.destroy(); } }, [`<link ${link('switch')}>`, '<img src="http://seen.leak.test/x.gif">']);
   await call(page, 'host.openAttachment', await mail(`${part('a.pdf')}--b--\r\n`, [], 'multipart/mixed; boundary=b'), 0);
-  const own = `lookout-open-${await pid()}-`, ours = await app.evaluate(({ app }) => app.getPath('temp')), mine = readdirSync(ours).filter(n => n.startsWith(own)); assert.equal(mine.length, 1);
+  const own = `outlookout-open-${await pid()}-`, ours = await app.evaluate(({ app }) => app.getPath('temp')), mine = readdirSync(ours).filter(n => n.startsWith(own)); assert.equal(mine.length, 1);
   assert.equal(existsSync(leftover), false, 'what an earlier copy left is cleared'); assert.equal(existsSync(inUse), true, 'what a running copy has open is not');
-  const running = app.process(); await app.evaluate(({ app }) => { app.quit(); }).catch(() => {}); await until('Lookout to close', async () => running.exitCode !== null || running.signalCode !== null);
+  const running = app.process(); await app.evaluate(({ app }) => { app.quit(); }).catch(() => {}); await until('Outlookout to close', async () => running.exitCode !== null || running.signalCode !== null);
   assert.equal(existsSync(path.join(ours, mine[0]!)), false);
   assert.deepEqual([...new Set([...readFileSync(log, 'utf8').matchAll(/([a-z]+)\.localhost/g)].map(m => m[1]))], ['seen']);
 });

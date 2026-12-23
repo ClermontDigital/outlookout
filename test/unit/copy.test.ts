@@ -9,7 +9,7 @@ import { summarize } from '../../src/engine/mime.ts';
 import { MailStore, type RemoteMessage } from '../../src/engine/store/mailstore.ts';
 
 type T = { after(fn: () => void): void };
-const temp = (t: T) => { const d = mkdtempSync(path.join(tmpdir(), 'lookout-copy-')); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
+const temp = (t: T) => { const d = mkdtempSync(path.join(tmpdir(), 'outlookout-copy-')); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
 const mail = (n: number, extra: Partial<RemoteMessage> = {}): RemoteMessage => ({ remoteId: `r${n}`, messageId: `<m${n}@example.com>`, subject: `Subject ${n}`, from: { name: 'Ann', address: 'ann@example.com' }, to: [], received: Date.now() - n * 60_000, size: 1000, isRead: true, flag: 0, hasAttachments: false, ...extra });
 const raw = (n: number) => Buffer.from(`From: ann@example.com\r\nSubject: Subject ${n}\r\nMessage-ID: <m${n}@example.com>\r\n\r\nBody ${n}`);
 /** Three messages in One, and an empty Two and Three beside it, all on this computer. */

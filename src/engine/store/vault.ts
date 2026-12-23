@@ -97,14 +97,14 @@ export class Vault {
       if (!problems.length) {
         migrate(db);
         if (suspect) this.provedAt = Date.now();
-        else if (!clean && this.events.length) this.note('ok', 'Lookout was not closed normally last time. Your mail was checked and is fine.');
+        else if (!clean && this.events.length) this.note('ok', 'Outlookout was not closed normally last time. Your mail was checked and is fine.');
         return db;
       }
       this.note('problem', `The mail index was damaged (${problems[0]!.slice(0, 160)}).`);
     } catch (e) {
       if (!isDamage(e)) {
         db?.close();
-        if (((e as { errcode?: number }).errcode ?? 0) % 256 === 5) throw new Error('Another copy of Lookout is already using this mailbox.');
+        if (((e as { errcode?: number }).errcode ?? 0) % 256 === 5) throw new Error('Another copy of Outlookout is already using this mailbox.');
         throw e;
       }
       this.note('problem', `The mail index could not be read (${(e as Error).message.slice(0, 160)}).`);
@@ -139,7 +139,7 @@ export class Vault {
     db.tx(() => {
       db.run("INSERT INTO kv VALUES('needs-reconcile','1') ON CONFLICT(key) DO UPDATE SET value='1'");
       // Mail that was waiting when the backup was made has most likely gone since. Only the person can tell.
-      if (old) db.run("UPDATE outbox SET state='uncertain', error='Lookout had to restore its mail index, so this may already have been sent. Check Sent Items before sending it again.' WHERE state IN ('queued','sending')");
+      if (old) db.run("UPDATE outbox SET state='uncertain', error='Outlookout had to restore its mail index, so this may already have been sent. Check Sent Items before sending it again.' WHERE state IN ('queued','sending')");
     });
     db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
   }
@@ -173,7 +173,7 @@ export class Vault {
       try { await backup(db.raw, tmp, { rate: 400, progress: () => { if (this.halting) throw new Error('stopping'); } }); } catch (e) { if (this.halting) return 'failed'; throw e; }
       const problems = await verify(tmp);
       if (this.halting) return 'failed';
-      if (!problems) { this.note('problem', 'A backup of the mail index was made but could not be checked, so it was not kept. Lookout will try again.'); return 'failed'; }
+      if (!problems) { this.note('problem', 'A backup of the mail index was made but could not be checked, so it was not kept. Outlookout will try again.'); return 'failed'; }
       if (problems.length) {
         // The index itself passed a full check since the damage was first seen, so the fault is in the copy.
         if (Date.now() - this.provedAt < DAY) { this.note('problem', 'A backup of the mail index came out damaged and was not kept, though the index itself is fine. This can be a sign of a failing disk.'); return 'failed'; }

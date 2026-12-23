@@ -32,8 +32,8 @@ export function toError(r: { status: number; headers: Headers; body: any }): Gra
   if (has(/SubmissionQuota|SendAsDenied|ErrorAccessDenied.*Send/i)) return make('rejected', has(/SubmissionQuota/i) ? 'You\'ve reached the number of messages your organisation lets you send for now. Try again later.' : 'You don\'t have permission to send from that address.');
   if (has(/InvalidRecipients/i)) return make('rejected', 'One of the addresses isn\'t valid. Check who the message is going to.');
   if (r.status === 401 || (r.status === 403 && /insufficient_claims|claims=/.test(`${r.headers.get('www-authenticate')} ${JSON.stringify(r.body)}`))) return make('auth', 'Please sign in to Microsoft 365 again.');
-  if (has(/MailboxNotEnabledForRESTAPI|MailboxNotSupportedForRESTAPI/i)) return make('rejected', 'This account doesn\'t have a Microsoft 365 mailbox that Lookout can use.');
-  if (r.status === 403) return make('rejected', 'Microsoft 365 didn\'t allow that. Your organisation may have limited what Lookout can do.');
+  if (has(/MailboxNotEnabledForRESTAPI|MailboxNotSupportedForRESTAPI/i)) return make('rejected', 'This account doesn\'t have a Microsoft 365 mailbox that Outlookout can use.');
+  if (r.status === 403) return make('rejected', 'Microsoft 365 didn\'t allow that. Your organisation may have limited what Outlookout can do.');
   if (r.status === 404 || r.status === 410) return make('gone', 'That is no longer on the server.');
   if (r.status === 409 || r.status === 412 || r.status === 423 || r.status === 429 || (r.status >= 500 && r.status !== 501)) return make('retry', 'Microsoft 365 is busy. Trying again shortly.');
   return make('rejected', `Microsoft 365 refused that change. (${code || r.status})`);

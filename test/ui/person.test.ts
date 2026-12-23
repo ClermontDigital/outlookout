@@ -6,7 +6,7 @@ import { launch } from './app.ts';
 
 // The names at the top of a message: what they offer, with the mouse and with the keyboard.
 let app: ElectronApplication, page: Page;
-const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.lookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
+const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.outlookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
 const item = (name: string) => page.getByRole('menuitem', { name, exact: true });
 const sender = () => page.locator('.mw-msg-from .mw-person'), address = async () => (await sender().getAttribute('title'))!;
 

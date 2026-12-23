@@ -17,7 +17,7 @@ export interface Origin {
 export interface Stored { hash: string; shard: number }
 /** The file is damaged, or this item in it is. */
 export class ContentDamaged extends Error { shard: number; constructor(shard: number, what: string) { super(`Mail file ${shard} is damaged (${what})`); this.shard = shard; } }
-/** The whole file isn't where it should be. Lookout never does that itself: an antivirus program may have taken it, and it may well come back. */
+/** The whole file isn't where it should be. Outlookout never does that itself: an antivirus program may have taken it, and it may well come back. */
 export class ContentAway extends Error { shard: number; readonly code = 'EAWAY'; constructor(shard: number) { super(`A file with some of your mail in it is missing: content/${String(shard).padStart(4, '0')}.db. An antivirus program may have taken it. If you put it back, that mail can be read again; nothing has been given up.`); this.shard = shard; } }
 /** The file is fine, but this item isn't in it. No reason to touch the file. */
 export class ContentMissing extends Error { ref: Stored; constructor(ref: Stored) { super(`Stored content ${ref.hash.slice(0, 12)} is not in mail file ${ref.shard}`); this.ref = ref; } }

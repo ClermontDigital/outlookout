@@ -9,7 +9,7 @@ import { MailStore } from '../../src/engine/store/mailstore.ts';
 const ROUNDS = Number(process.env.CRASH_ROUNDS ?? 15);
 
 test(`killed ${ROUNDS} times in the middle of writing: nothing damaged, nothing acknowledged is lost`, async t => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'lookout-crash-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dir = mkdtempSync(path.join(tmpdir(), 'outlookout-crash-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   let saved = -1;
   for (let round = 0; round < ROUNDS; round++) {
     const child = spawn(process.execPath, ['--no-warnings', path.join(import.meta.dirname, '../support/crash-writer.ts'), dir, String(saved + 1 + round * 10_000)], { stdio: ['ignore', 'pipe', 'inherit'] });

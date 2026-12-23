@@ -13,7 +13,7 @@ import { GraphProvider } from '../../src/engine/sync/graph.ts';
 import type { AccountStatus } from '../../src/shared/types.ts';
 
 /**
- * A stand-in for the parts of Microsoft Graph that Lookout uses, written from Microsoft's published documentation.
+ * A stand-in for the parts of Microsoft Graph that Outlookout uses, written from Microsoft's published documentation.
  * It is strict on purpose: whatever the documentation doesn't allow is refused, so passing here means something.
  * It is still only a stand-in. It can't show how a real mailbox behaves where the documentation is silent or wrong.
  */
@@ -108,7 +108,7 @@ export class GraphServer {
   write(key: string, subject: string, text: string) { const m = this.messages.get(key)!; m.raw = Buffer.from(`From: ${this.me}\r\nTo: ${(m.props.toRecipients ?? []).map((x: any) => x.emailAddress.address).join(', ')}\r\nSubject: ${subject}\r\nMessage-ID: ${m.props.internetMessageId}\r\n\r\n${text}`); this.change(key, { subject, body: { contentType: 'text', content: text }, bodyPreview: text }); }
   remove(key: string) { const m = this.messages.get(key)!; this.messages.delete(key); this.note(this.folders.get(m.folder)!, key, null); }
   in(folder: string) { const f = this.folder(folder); return [...this.messages.values()].filter(m => m.folder === f.id); }
-  /** The id Lookout should know a message by. */
+  /** The id Outlookout should know a message by. */
   id(key: string) { return `AAk-${key}=`; }
   forgetTokens() { this.tokens.clear(); }
   expireAccess() { this.access = `access-${++this.n}`; }
@@ -403,7 +403,7 @@ export class GraphServer {
   private eventJson(id: string, headers: Record<string, string>, whole = false): Json | null {
     const [key, n] = id.split('.'), e = this.events.get(key!), i = Number(n ?? 0);
     if (!e || (n !== undefined && (e.cancelled.has(i) || !this.turns(e).has(i)))) return null;
-    if (!/outlook\.timezone="UTC"/.test(headers.prefer ?? '')) no(400, 'TestExpectsUtc', 'Lookout should always ask for UTC.');
+    if (!/outlook\.timezone="UTC"/.test(headers.prefer ?? '')) no(400, 'TestExpectsUtc', 'Outlookout should always ask for UTC.');
     const { start, end } = this.span(e, n === undefined ? undefined : i), when = { start: dt(start), end: dt(end) }, name = `AAk-${id}=`, master = `AAk-${key}=`;
     const body = /outlook\.body-content-type="text"/.test(headers.prefer ?? '') && /html/i.test(e.props.body.contentType) ? { contentType: 'text', content: String(e.props.body.content).replace(/<[^>]+>/g, '') } : e.props.body;
     const zone = e.props.recurrence ? { originalStartTimeZone: e.props.start.timeZone, originalEndTimeZone: e.props.end.timeZone } : {};
@@ -492,7 +492,7 @@ export class GraphServer {
     }
     const home = [...this.contacts].find(([, b]) => b.items.has(s[1]!)) ?? lost();
     if (method === 'DELETE') { this.dropItem('contacts', s[1]); return { status: 204 }; }
-    if (method === 'PATCH') { if (!body.displayName) no(400, 'LookoutShouldSendDisplayName'); this.putItem('contacts', home[0], check(body), s[1]); }
+    if (method === 'PATCH') { if (!body.displayName) no(400, 'OutlookoutShouldSendDisplayName'); this.putItem('contacts', home[0], check(body), s[1]); }
     return { status: 200, body: this.itemJson(home[1].items.get(s[1])!, q) };
   }
   private todo(method: string, path: string, s: string[], q: URLSearchParams, headers: Record<string, string>, body: any): Reply {
@@ -513,18 +513,18 @@ export class GraphServer {
 }
 function mime(text: string): Buffer { if (!/^[A-Za-z0-9+/=\r\n]+$/.test(text)) no(400, 'ErrorMimeContentInvalidBase64String', 'Invalid base64 string for MIME content.'); return Buffer.from(text, 'base64'); }
 
-// ---- a Lookout account connected to it -----------------------------------------------------------------------
+// ---- a Outlookout account connected to it -----------------------------------------------------------------------
 export class Connected {
   server: GraphServer; store: MailStore; account: string; provider!: GraphProvider;
   secret: Secret;
   arrived: { ids: number[]; folder: string; first: boolean }[] = [];
   statuses: Partial<AccountStatus>[] = [];
   refused: string[] = [];
-  /** Lookout is closed after this many more pauses. */
+  /** Outlookout is closed after this many more pauses. */
   stopIn = Infinity;
   private stopper = new AbortController();
   constructor(server: GraphServer, dir: string) { this.server = server; this.secret = { refreshToken: server.refresh, accessToken: server.access, expires: Date.now() + 3_600_000 }; this.store = new MailStore(dir); this.account = this.store.addAccount({ kind: 'graph', email: server.me, name: 'Me', config: {} }); this.reopen(); }
-  /** As if Lookout had been closed and started again. */
+  /** As if Outlookout had been closed and started again. */
   reopen() {
     this.stopper.abort(); this.stopper = new AbortController(); this.stopIn = Infinity;
     const { store, account: accountId } = this;
@@ -548,7 +548,7 @@ export class Connected {
   async body(key: string) { const m = this.msg(key)!, raw = await this.provider.fetchBody(m); this.store.saveBodies([{ id: m.id, raw }]); return raw; }
 }
 export async function connect(t: TestContext): Promise<Connected> {
-  const server = await new GraphServer().start(), dir = mkdtempSync(path.join(tmpdir(), 'lookout-graph-')), c = new Connected(server, dir);
+  const server = await new GraphServer().start(), dir = mkdtempSync(path.join(tmpdir(), 'outlookout-graph-')), c = new Connected(server, dir);
   t.after(async () => { await c.provider.close(); await server.close(); c.store.close(); rmSync(dir, { recursive: true, force: true }); });
   return c;
 }

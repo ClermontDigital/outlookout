@@ -10,7 +10,7 @@ import { fileName } from '../../src/engine/importers/export.ts';
 import { MailStore } from '../../src/engine/store/mailstore.ts';
 import type { JobProgress } from '../../src/shared/types.ts';
 
-const dir = mkdtempSync(path.join(tmpdir(), 'lookout-import-')), stores: MailStore[] = [];
+const dir = mkdtempSync(path.join(tmpdir(), 'outlookout-import-')), stores: MailStore[] = [];
 after(() => { for (const s of stores) s.close(); rmSync(dir, { recursive: true, force: true }); });
 let n = 0;
 function open() {
@@ -118,7 +118,7 @@ test('export and import again: the same bytes, flags and folders', async () => {
 
 test('hostile headers take no longer than any others', async () => {
   const x = (s: string, n = 1.5e6) => s.repeat(Math.ceil(n / s.length));
-  for (const [name, h] of Object.entries({ 'quotes around a label': `X-Gmail-Labels: ${x('" ')}x,${x(' "')}x`, 'spaces in a note': `Status:${x(' ')}x`, 'encoded words': `X-Gmail-Labels: ${x('=?')}`, 'folder parts': `X-Lookout-Folder: ${x('/%')}`, 'comments': `Received: a;${x('(')}`, 'one long name': x('a'), 'unsent marks': x('X-Unsent:\n') })) {
+  for (const [name, h] of Object.entries({ 'quotes around a label': `X-Gmail-Labels: ${x('" ')}x,${x(' "')}x`, 'spaces in a note': `Status:${x(' ')}x`, 'encoded words': `X-Gmail-Labels: ${x('=?')}`, 'folder parts': `X-Outlookout-Folder: ${x('/%')}`, 'comments': `Received: a;${x('(')}`, 'one long name': x('a'), 'unsent marks': x('X-Unsent:\n') })) {
     const started = performance.now(); await readMail(Buffer.from(`Subject: a\n${h}\n\nbody\n`), 5).catch(() => null); const took = performance.now() - started; assert.ok(took < 5000, `${name}: ${Math.round(took)} ms`);
   }
 });

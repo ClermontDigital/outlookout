@@ -7,7 +7,7 @@ const TAGS = 'a abbr address b bdi bdo big blockquote br caption center cite cod
 const ATTRS = 'href src alt title width height align valign bgcolor color face size border cellpadding cellspacing colspan rowspan style dir lang start type nowrap hspace vspace id'.split(' ');
 const STYLES = /^(color|background-color|direction|display|float|clear|width|height|(min|max)-(width|height)|line-height|letter-spacing|word-spacing|white-space(-collapse)?|word-break|overflow-wrap|vertical-align|list-style-(type|position)|table-layout|box-sizing|caption-side|text-wrap-mode|(font|text|margin|padding|border)(-.*)?)$/;
 /** Ids the engine and this editor use to find parts of a draft. Any other id is dropped. */
-export const QUOTE = 'lookout-quote', SIGNATURE = 'lookout-signature', BODY = 'lookout-body';
+export const QUOTE = 'outlookout-quote', SIGNATURE = 'outlookout-signature', BODY = 'outlookout-body';
 const IDS = new Set([QUOTE, SIGNATURE, BODY]);
 const LINK = /^(https?:\/\/|mailto:)/i;
 const PICTURE = /^(https?:\/\/|cid:|data:image\/(png|jpe?g|gif|webp|bmp);base64,)/i;

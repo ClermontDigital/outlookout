@@ -16,7 +16,7 @@ interface Events {
 }
 const BLOCKS = 'div, p, li, td, th, h1, h2, h3, h4, h5, h6, blockquote, pre';
 export const esc = (s: string) => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
-export const newCid = () => `${crypto.randomUUID()}@lookout`;
+export const newCid = () => `${crypto.randomUUID()}@outlookout`;
 const EMPTY = '<div><br></div>';
 const URL_AT_END = /(?:^|[\s(])((?:https?:\/\/|www\.)[^\s<>"]+[^\s<>".,;:!?)'\]]|[^\s<>()@,;:]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+)$/i;
 

@@ -10,7 +10,7 @@ import { Reminders } from '../../src/engine/reminders.ts';
 import { imapKey, MailStore, type RemoteMessage } from '../../src/engine/store/mailstore.ts';
 import type { MessageQuery } from '../../src/shared/types.ts';
 
-const temp = (t: { after(fn: () => void): void }) => { const d = mkdtempSync(path.join(tmpdir(), 'lookout-store-')); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
+const temp = (t: { after(fn: () => void): void }) => { const d = mkdtempSync(path.join(tmpdir(), 'outlookout-store-')); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
 const verify = async (f: string) => { const d = new DatabaseSync(f); try { return d.prepare('PRAGMA integrity_check').all().map(r => r.integrity_check as string).filter(x => x !== 'ok'); } catch (e) { return [(e as Error).message]; } finally { d.close(); } };
 const mail = (n: number, extra: Partial<RemoteMessage> = {}): RemoteMessage => ({ remoteId: `r${n}`, messageId: `<m${n}@example.com>`, subject: `Subject ${n}`, from: { name: `Sender ${n % 7}`, address: `s${n % 7}@example.com` }, to: [{ name: 'Me', address: 'me@example.com' }], received: Date.now() - n * 60_000, size: 1000, isRead: n % 3 !== 0, flag: 0, hasAttachments: n % 5 === 0, ...extra });
 const raw = (n: number) => Buffer.from(`From: Sender ${n} <s${n}@example.com>\r\nTo: me@example.com\r\nSubject: Subject ${n}\r\nMessage-ID: <m${n}@example.com>\r\nDate: Tue, 22 Dec 2026 10:00:00 +1000\r\n\r\nBody number ${n} ${'text '.repeat(200)}`);

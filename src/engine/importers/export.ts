@@ -23,7 +23,7 @@ function quoted(b: Buffer): Buffer[] {
 function mboxEntry(m: MessageRec, raw: Buffer, folder: string[]): Buffer {
   const d = new Date(m.received), who = /^[^\s@<>]+@[^\s@<>]+$/.test(m.fromAddr) ? m.fromAddr : 'MAILER-DAEMON';
   const mark = `From ${who} ${DAYS[d.getUTCDay()]} ${MONTHS[d.getUTCMonth()]} ${String(d.getUTCDate()).padStart(2)} ${two(d.getUTCHours())}:${two(d.getUTCMinutes())}:${two(d.getUTCSeconds())} ${d.getUTCFullYear()}\r\n`;
-  const notes = [`Status: ${m.isRead ? 'RO' : 'O'}`, `X-Status: ${m.isAnswered ? 'A' : ''}${m.flag === 1 ? 'F' : ''}${m.isDraft ? 'T' : ''}`, ...folder.length ? [`X-Lookout-Folder: ${encodeWords(folder.map(encodeURIComponent).join('/'))}`] : []].join('\r\n');
+  const notes = [`Status: ${m.isRead ? 'RO' : 'O'}`, `X-Status: ${m.isAnswered ? 'A' : ''}${m.flag === 1 ? 'F' : ''}${m.isDraft ? 'T' : ''}`, ...folder.length ? [`X-Outlookout-Folder: ${encodeWords(folder.map(encodeURIComponent).join('/'))}`] : []].join('\r\n');
   return Buffer.concat([Buffer.from(`${mark}${notes}\r\n`), ...quoted(raw), Buffer.from(raw.at(-1) === 10 ? '\r\n' : '\r\n\r\n')]);
 }
 

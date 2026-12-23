@@ -78,7 +78,7 @@ export function SearchBox() {
     if (!/^F\d+$/.test(e.key)) e.stopPropagation();
     if (e.key === 'ArrowDown' && open && hints.length) { e.preventDefault(); setAt(i => (i + 1) % hints.length); }
     else if (e.key === 'ArrowUp' && open && hints.length) { e.preventDefault(); setAt(i => (i <= 0 ? hints.length : i) - 1); }
-    else if (e.key === 'Enter') { if (at >= 0 && hints[at]) choose(hints[at]); else { save(text); run(text); setOpen(false); document.querySelector<HTMLElement>('.mw-list-scroll')?.focus(); void list.go('home'); } }
+    else if (e.key === 'Enter') { if (at >= 0 && hints[at]) choose(hints[at]); else { save(text); run(text); setOpen(false); document.querySelector<HTMLElement>('.mw-list-scroll')?.focus(); void list.first(); } }
     else if (e.key === 'ArrowDown') { e.preventDefault(); setOpen(true); }
     else if (e.key === 'Escape') { if (open && text && hints.length) setOpen(false); else { clear(); document.querySelector<HTMLElement>('.mw-list-scroll')?.focus(); } }
   };

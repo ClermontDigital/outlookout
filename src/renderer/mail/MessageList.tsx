@@ -155,7 +155,7 @@ export function MessageList() {
   const drag = (e: React.DragEvent) => {
     const i = hit(e), m = i < 0 ? undefined : l.row(i); if (!m) { e.preventDefault(); return; }
     const t = picked.has(m.id) ? act.selected() : act.only(m);
-    e.dataTransfer.effectAllowed = 'copyMove'; e.dataTransfer.setData('application/x-lookout-messages', JSON.stringify(t.ids));
+    e.dataTransfer.effectAllowed = 'copyMove'; e.dataTransfer.setData('application/x-outlookout-messages', JSON.stringify(t.ids));
     const ghost = document.createElement('div'); ghost.className = 'mw-drag-ghost'; ghost.textContent = t.ids.length === 1 ? subjectOf(m) : `${count(t.ids.length)} messages`;
     document.body.append(ghost); e.dataTransfer.setDragImage(ghost, 12, 12); setTimeout(() => ghost.remove());
   };

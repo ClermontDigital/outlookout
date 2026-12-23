@@ -83,7 +83,7 @@ export function useMailTabs(): RibbonTab[] {
         { label: 'Appearance', items: [{ id: 'theme', label: 'Theme', icon: 'color', size, tone: 'purple', menu: themeItems }, { id: 'skin', label: 'Skin', icon: 'paint_brush', size, tone: 'orange', menu: () => choice('skin', SKINS.map(s => [s.id, s.name])) },
           { id: 'ribbon-style', label: 'Ribbon Style', icon: 'layout_row_two', size, menu: () => choice('ribbon', [['classic', 'Classic ribbon'], ['simplified', 'Simplified ribbon']]) }] }] },
       { id: 'help', label: 'Help', groups: [{ label: 'Help', items: [{ id: 'shortcuts', label: 'Keyboard Shortcuts', icon: 'keyboard', size, tone: 'blue', run: () => openDialog('shortcuts') },
-        { id: 'health', label: 'Mailbox Health', icon: 'heart_pulse', size, tone: 'red', run: () => openDialog('health') }, { id: 'about', label: 'About Lookout', icon: 'info', size, run: () => openDialog('about') }] }] },
+        { id: 'health', label: 'Mailbox Health', icon: 'heart_pulse', size, tone: 'red', run: () => openDialog('health') }, { id: 'about', label: 'About Outlookout', icon: 'info', size, run: () => openDialog('about') }] }] },
     ];
   }, [selection, state, folders, categories, settings, query, accounts, last]);
 }
@@ -106,8 +106,10 @@ export function newFolder(accountId: string | undefined, parentId: number | null
 export function renameFolder(id: number) { if (!get().settings.folderPaneOpen) void saveSettings({ folderPaneOpen: true }); setUi({ naming: { kind: 'rename', id } }); }
 /** "2 subfolders and 86 messages", as far as there are any. */
 const contents = (all: Folder[], what = 'subfolder') => { const f = all.length - 1, m = all.reduce((n, x) => n + x.total, 0); return [f && plural(f, what), m && plural(m, 'message')].filter(Boolean).join(' and '); };
+/** The folders as they are now. This window hears of changes a moment later, and a question about deleting has to have it right. */
+const freshFolders = async () => { const folders = await call('folders.list').catch(() => null); if (folders) set({ folders }); };
 export async function deleteFolder(id: number) {
-  const f = folderById(id); if (!f || f.role) return;
+  await freshFolders(); const f = folderById(id); if (!f || f.role) return;
   const all = below(id), ids = new Set(all.map(x => x.id)), inside = contents(all), gone = inTrash(id), flat = get().folders.some(x => x.accountId === f.accountId && x.role === 'trash' && x.flat);
   const rules = gone ? [] : (await call('rules.list').catch(() => [])).filter(r => r.enabled && r.actions.moveTo && ids.has(r.actions.moveTo));
   const detail = gone ? inside ? `The folder and the ${inside} in it will be gone for good.` : 'It is empty, and will be gone for good.'
@@ -134,6 +136,6 @@ export function markAllRead(id: number) { void attempt(call('folders.markAllRead
 /** Deleted Items is emptied with the folders in it; of any other folder only its own mail goes. */
 export const canEmpty = (f: Folder) => f.total > 0 || f.role === 'trash' && below(f.id).length > 1;
 export async function emptyFolder(id: number) {
-  const f = folderById(id); if (!f) return;
+  await freshFolders(); const f = folderById(id); if (!f) return;
   if (await call('host.confirm', { message: `Permanently delete everything in ${f.name}?`, detail: `${f.role === 'trash' ? contents(below(id), 'folder') : plural(f.total, 'message')} will be gone for good.`, ok: 'Empty folder', danger: true }) && await attempt(call('folders.empty', id).then(() => true))) toast(`${f.name} is empty.`);
 }

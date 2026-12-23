@@ -18,7 +18,7 @@ const HOUR = 3_600_000;
 const ends = new WeakMap<TestContext, (() => unknown)[]>();
 /** Last one first. */
 const atEnd = (t: TestContext, fn: () => unknown) => { const all = ends.get(t) ?? []; if (!all.length) { ends.set(t, all); t.after(async () => { for (const f of all.reverse()) await f(); }); } all.push(fn); };
-const temp = (t: TestContext) => { const d = mkdtempSync(path.join(tmpdir(), 'lookout-queue-')); atEnd(t, () => rmSync(d, { recursive: true, force: true })); return d; };
+const temp = (t: TestContext) => { const d = mkdtempSync(path.join(tmpdir(), 'outlookout-queue-')); atEnd(t, () => rmSync(d, { recursive: true, force: true })); return d; };
 function open(t: TestContext, dir = temp(t)) {
   const s = new MailStore(dir); atEnd(t, () => { try { s.close(); } catch { /* closed already */ } });
   const id = s.accounts().find(a => a.kind === 'imap')?.id ?? s.addAccount({ kind: 'imap', email: 'me@example.com', name: 'Me', config: {}, secret: '{}' });

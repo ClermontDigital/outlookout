@@ -6,7 +6,7 @@ import { launch } from './app.ts';
 
 let app: ElectronApplication, page: Page;
 const MOD = process.platform === 'darwin' ? 'Meta' : 'Control', KEY = process.platform === 'darwin' ? '⌘Z' : 'Ctrl+Z';
-const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.lookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
+const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.outlookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
 const until = async (what: string, fn: () => Promise<unknown>, ms = 30_000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 40))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
 const row = (i: number) => page.locator(`.mw-row[data-index="${i}"]`), idAt = async (i: number) => Number((await row(i).getAttribute('id'))!.slice(2));
 const message = (id: number) => call<MessageDetail | null>('messages.get', id), folders = () => call<Folder[]>('folders.list');

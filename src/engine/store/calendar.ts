@@ -34,7 +34,7 @@ const skipped = (m: Row) => JSON.parse(m.skip) as number[];
 const plain = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const people = (r: Row) => (JSON.parse(r.attendees) as T.Attendee[]).map(a => `${a.name} ${a.address}`).join('\n');
 const gone = () => new Error('That event no longer exists.');
-const unread = () => new Error('Lookout is still reading this series. Try again in a few minutes.');
+const unread = () => new Error('Outlookout is still reading this series. Try again in a few minutes.');
 
 /** Events and series of events. How series are kept is told in docs/ARCHITECTURE.md. */
 export class Calendar {
@@ -80,7 +80,7 @@ export class Calendar {
   /** The series an event is part of. following: what it would be as a series of its own from this date on. */
   eventSeries(id: number, following = false): T.EventSeries {
     const r = this.event(id), m = r && this.series(r); if (!r) throw gone();
-    if (!m) throw new Error('Lookout knows only this date, not the series it came from.');
+    if (!m) throw new Error('Outlookout knows only this date, not the series it came from.');
     const day = following && m.rule && r.kind !== 'master' ? dayIn(m, r) : -Infinity, before = day > -Infinity ? countBefore(m, day) : 0, first = before ? onDate(m, dateOn(m, day) ?? { start: r.start, end: r.end, day }) : m;
     const repeat = repeatOf(m), place = m.all_day || !m.zone ? null : zoneName(m.zone), after = (d: number) => !before || d >= day;
     return {

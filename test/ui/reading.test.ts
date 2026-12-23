@@ -6,7 +6,7 @@ import { launch } from './app.ts';
 
 let app: ElectronApplication, page: Page;
 const problems: string[] = [], MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
-const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.lookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
+const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.outlookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
 const until = async (what: string, fn: () => Promise<unknown>, ms = 30_000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 40))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
 const row = (i: number) => page.locator(`.mw-row[data-index="${i}"]`), line = (name: string) => page.locator('.mw-line').filter({ has: page.getByText(name, { exact: true }) }).first();
 const picked = () => page.locator('.mw-row.mw-sel').evaluateAll(e => e.map(x => Number((x as HTMLElement).dataset.index)));
@@ -31,7 +31,7 @@ before(async () => {
   ({ app, page } = await launch()); page.setDefaultTimeout(30_000);
   page.on('pageerror', e => problems.push(e.message));
   // Looking inside a message with evaluate() leaves listeners of the test's own behind, and the sandbox refuses to run them.
-  page.on('console', m => { if (m.type() === 'error' && !/^Loading the image '.*Content Security Policy|^Blocked script execution in 'lookout:\/\/mail\//.test(m.text())) problems.push(m.text()); });
+  page.on('console', m => { if (m.type() === 'error' && !/^Loading the image '.*Content Security Policy|^Blocked script execution in 'outlookout:\/\/mail\//.test(m.text())) problems.push(m.text()); });
   await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 30_000 });
 });
 after(async () => { await app?.close(); });

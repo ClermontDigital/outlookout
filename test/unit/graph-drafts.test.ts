@@ -74,7 +74,7 @@ test('a draft that was open when the app stopped is finished at the next start w
     const { c, composer, id, key } = await start(t);
     if (typed) await write(composer, id, 'typed here'); else await composer.load(id);
     c.server.write(key, 'from the phone', 'a long evening of writing');
-    // Lookout stops without closing the window, and starts again.
+    // Outlookout stops without closing the window, and starts again.
     c.reopen();
     const next = new Composer(c.store);
     assert.deepEqual(next.unfinished(), [id]);

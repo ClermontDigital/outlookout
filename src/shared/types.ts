@@ -55,7 +55,7 @@ export interface AttachmentInfo { index: number; name: string; mime: string; siz
 export interface MessageDetail extends MessageRow {
   toList: Address[]; ccList: Address[]; bccList: Address[]; replyTo: Address[];
   attachments: AttachmentInfo[];
-  /** ready: body can be shown at lookout://mail/<id>. pending: being downloaded, wait for a body-ready event. */
+  /** ready: body can be shown at outlookout://mail/<id>. pending: being downloaded, wait for a body-ready event. */
   body: 'ready' | 'pending' | 'unavailable';
   bodyError?: string;
   hasRemoteImages: boolean;
@@ -254,10 +254,10 @@ export interface JobProgress {
 export interface Detected {
   kind: 'microsoft' | 'google' | 'imap' | 'unknown'; provider: string;
   config: AccountConfig; note?: string;
-  /** Microsoft only lets registered apps sign in, and this copy of Lookout doesn't have its registration's ID. */ needsId?: boolean;
+  /** Microsoft only lets registered apps sign in, and this copy of Outlookout doesn't have its registration's ID. */ needsId?: boolean;
 }
 
-export type LookoutEvent =
+export type OutlookoutEvent =
   | { type: 'folders' }
   | { type: 'accounts' }
   | { type: 'messages'; folderIds: number[] }

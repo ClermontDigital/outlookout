@@ -7,7 +7,7 @@ import type { WebContents } from 'electron';
  * message can reach them. What comes back is numbers, never anything from the message.
  */
 async function inside<A extends unknown[], R>(contents: WebContents, id: number, code: (...args: A) => R, args: A): Promise<R | null> {
-  const d = contents.debugger, shows = new RegExp(`^lookout://mail/${Number(id)}(\\?|$)`);
+  const d = contents.debugger, shows = new RegExp(`^outlookout://mail/${Number(id)}(\\?|$)`);
   let frame = '', session = '';
   const found = (_e: unknown, method: string, p: { sessionId: string; targetInfo: { url: string; targetId: string } }) => { if (method === 'Target.attachedToTarget' && shows.test(p.targetInfo.url)) { session = p.sessionId; frame = p.targetInfo.targetId; } };
   try { d.attach('1.3'); } catch { return null; /* the developer tools are open, or the window is closing */ }
@@ -15,7 +15,7 @@ async function inside<A extends unknown[], R>(contents: WebContents, id: number,
     d.on('message', found);
     await d.sendCommand('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
     if (!frame) return null;
-    const world = await d.sendCommand('Page.createIsolatedWorld', { frameId: frame, worldName: 'lookout' }, session) as { executionContextId: number };
+    const world = await d.sendCommand('Page.createIsolatedWorld', { frameId: frame, worldName: 'outlookout' }, session) as { executionContextId: number };
     const r = await d.sendCommand('Runtime.evaluate', { contextId: world.executionContextId, returnByValue: true, expression: `(${code})(...${JSON.stringify(args)})` }, session) as { result: { value?: R }; exceptionDetails?: unknown };
     return r.exceptionDetails ? null : r.result.value ?? null;
   } catch { return null; /* the message made way for another one */ }

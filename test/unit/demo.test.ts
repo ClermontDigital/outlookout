@@ -9,7 +9,7 @@ import { MailStore } from '../../src/engine/store/mailstore.ts';
 import { Pim } from '../../src/engine/store/pim.ts';
 
 const dirs: string[] = [];
-const open = () => { const d = mkdtempSync(path.join(tmpdir(), 'lookout-demo-')); dirs.push(d); return new MailStore(d); };
+const open = () => { const d = mkdtempSync(path.join(tmpdir(), 'outlookout-demo-')); dirs.push(d); return new MailStore(d); };
 after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 
 test('the sample mailbox is full, tidy and never in the future', async () => {
