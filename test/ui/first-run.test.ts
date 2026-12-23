@@ -18,3 +18,10 @@ test('an address leads to the page where you sign in', async () => {
   assert.equal(await dialog().getByLabel('Server').first().inputValue(), 'imap.mail.me.com');
   await button('Back').click(); await dialog().getByLabel('Email address').waitFor();
 });
+
+test('after "Not now" the empty list leads back to adding an account', async () => {
+  await button('Not now').click(); await dialog().waitFor({ state: 'detached' });
+  const list = page.locator('.mw-list-pane'); await list.getByText('No email account yet').waitFor();
+  assert.equal((await page.locator('.mw-status-text').innerText()).trim(), '');
+  await list.getByRole('button', { name: 'Add account' }).click(); await dialog().getByLabel('Email address').waitFor();
+});

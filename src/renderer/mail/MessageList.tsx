@@ -5,10 +5,10 @@ import type { Category, MessageRow, MessageSort } from '../../shared/types.ts';
 import { mod } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { useArrive, useGlide } from '../lib/motion.ts';
-import { get, useStore } from '../lib/store.ts';
+import { get, openDialog, useStore } from '../lib/store.ts';
 import { Avatar, openMenu, type MenuItem } from '../lib/ui.tsx';
 import * as act from './actions.ts';
-import { badge } from './folders.ts';
+import { badge, isMailbox } from './folders.ts';
 import { dueText, isOverdue } from './followup.ts';
 import { bytes, count, fullTime, listTime, senderOf, subjectOf, wideTime } from './format.ts';
 import { ScrollMap } from './geometry.ts';
@@ -174,7 +174,8 @@ export function MessageList() {
 }
 
 function Empty({ error, syncing, role }: { error: string; syncing: boolean; role: string | null }) {
-  const q = useStore(s => s.query);
+  const q = useStore(s => s.query), nobody = useStore(s => !s.accounts.some(isMailbox));
+  if (nobody && !error && !q.search) return <div className="mw-empty"><Icon name="mail_add" size={48} /><strong>No email account yet</strong><p>Add your email address, and your mail shows up here.</p><button type="button" className="btn primary" onClick={() => openDialog('add-account')}>Add account</button></div>;
   const [icon, title, text] = error ? ['warning', "The list couldn't be loaded", error]
     : q.search ? ['search', 'No results', q.scope === 'all' ? 'Try fewer words, or check the spelling.' : 'Try fewer words, or search all mailboxes.']
     : syncing ? ['arrow_sync', 'Getting your mail…', 'Messages will appear here as they arrive.']
