@@ -35,6 +35,7 @@ The tests damage these files on purpose, and kill the app over and over in the m
 - **Shared mailboxes.** Open info@ or accounts@ next to your own mailbox, answer from its address, and see its calendar.
 - **Your organisation's address list.** Type part of a colleague's name to find them, even if they aren't in your contacts.
 - **Automatic replies** for when you're away, with a different text for people outside your organisation.
+- **Conversations.** Turn them on in the View tab to see messages that belong together as one row, including your own answers from Sent Items.
 - **Search that explains itself.** Outlook's search words work (`from:`, `hasattachment:yes`, `received:last week`, `in:Projects`, `size:>5mb`). Found words are marked, each result says which folder it's in, and anything Outlookout didn't understand is named.
 - **Folders you can rearrange.** Drag them, or copy mail between them. A deleted folder goes to Deleted Items with everything in it, and you can bring it back.
 - **Follow-up flags** with a due date and a reminder. Flagged mail also shows in Tasks.
@@ -93,7 +94,6 @@ npm start       # your own mail
 
 ## Not done yet
 
-- Conversation view
 - Colleagues' calendars, and public folders
 - Automatic replies for accounts that aren't Microsoft 365 or Outlook.com
 - Encrypted or signed mail (S/MIME)

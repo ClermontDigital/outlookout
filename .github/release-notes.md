@@ -14,6 +14,7 @@
 **From 0.2.0 on, Outlookout keeps itself up to date.** It gets new versions in the background and installs them when you close it. If you have 0.1.0, install this version over it by hand, once. Your mail and accounts stay.
 
 - **Mac:** after an update your Mac may ask for the password you unlock it with, so that the new version can use your saved sign-in. Choose *Always Allow*. If you say no, your mail is still there, and you only have to sign in to your account again.
-- **If a new version doesn't start:** your mail is safe, because an update never touches it. Get the version before from the [list of releases](https://github.com/ClermontDigital/outlookout/releases) and install it over this one. Outlookout then waits for a version after the one that didn't work.
+- **If this version doesn't start:** your mail is safe. Outlookout looks for a newer version that repairs it, and you can also get one from the [list of releases](https://github.com/ClermontDigital/outlookout/releases).
+- **You can't go back to 0.1.0 with the same mail.** This version keeps track of conversations in its mail index, and 0.1.0 can't open that. It says so and changes nothing, and 0.2.0 opens your mail again.
 
 To check that a file is the one built here, compare it with `SHA256SUMS.txt`, or run `gh attestation verify <file> --repo ClermontDigital/outlookout`.
