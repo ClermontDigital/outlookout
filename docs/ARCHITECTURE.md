@@ -50,9 +50,13 @@ Every change is applied to the local store at once and queued in the `ops` table
 - **IMAP** compares message numbers, uses IDLE for new mail and CONDSTORE where the server has it, and copes with renumbered folders by matching on Message-ID, size, time, subject and sender together.
 - **Sending** marks a message as sending on disk first. If Lookout stops before hearing back, it asks you to check rather than risk sending twice.
 
+**Follow-up dates** (`flag_start`, `flag_due`) are days without a time, so they stay on the same day when the computer changes time zone. Microsoft 365 keeps them with the message. IMAP only knows whether a message is flagged, so there the dates live in the index and, for a rebuild, in the label of the message's content.
+
 ## Showing mail safely
 
 Messages are shown in a frame with its own address (`lookout://mail/<id>`), no scripts, no forms, no access to the app and a content policy that blocks remote content until you allow it. The interface pages run sandboxed with context isolation, and the main process accepts requests only from them. HTML that goes into the editor when you reply is cleaned with DOMPurify first.
+
+Paging with the space bar and finding words need to look inside that frame, which our own page can't do. The main process does it through the browser's debugging interface (`src/main/message-frame.ts`): it attaches for one call, runs a few lines of ours in a separate world the message can't reach, and gets numbers back, never text. The message itself still can't run anything.
 
 ## Appearance and movement
 
