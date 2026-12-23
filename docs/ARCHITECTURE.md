@@ -50,6 +50,9 @@ Every change is applied to the local store at once and queued in the `ops` table
 - **Microsoft 365** uses Microsoft Graph delta queries with immutable ids. The position is saved after every page, so an interrupted download carries on where it stopped.
 - **IMAP** compares message numbers, uses IDLE for new mail and CONDSTORE where the server has it, and copes with renumbered folders by matching on Message-ID, size, time, subject and sender together.
 - **Sending** marks a message as sending on disk first. If Lookout stops before hearing back, it asks you to check rather than risk sending twice. A time chosen with Send later is kept as `sendAt` in the envelope: a due time far ahead without it means the clock was wrong, and the message goes at once.
+- **A message the server won't hand over** is asked for again after 5 minutes, 30 minutes, 2 hours, 8 hours, and then daily, and at once when someone opens it. A folder or account that refuses everything rests for a while (`refusals.ts`), so it never holds up the others.
+- **Mail only this computer has** and mail whose number the server is changing both have no `remote_id`. `was_there` tells them apart: 1 means the server has had it, so if it's gone there it can go here too. With 0 it's never deleted by a sync.
+- **Undo** is a list of actions in `mailstore.ts`, each with the messages it was about, so a notice can take back its own action even when others came after it. What rules do never goes on it.
 
 ## The calendar
 
@@ -59,7 +62,7 @@ Every change is applied to the local store at once and queued in the `ops` table
 - **Changing "this and following"** ends the series before that date and starts a new one.
 - **An imported series keeps its rule** if Lookout can also show and edit that rule. Otherwise its dates become separate events, up to two years ahead.
 - **Invitations** (`invites.ts`) are matched to one entry by the meeting's id. The `invites` table holds the newest version seen and your answer, also for meetings that aren't in the calendar, so an older message never undoes a newer one.
-- **Reminders** (`reminders.ts`) come from sources: the calendar now, and anything else that can say what's due. Each source stores what was dismissed or put off, so a restart changes nothing.
+- **Reminders** (`reminders.ts`) come from sources: the calendar, flagged mail, and anything else that can say what's due. Each source stores what was dismissed or put off, so a restart changes nothing.
 
 **Follow-up dates** (`flag_start`, `flag_due`) are days without a time, so they stay on the same day when the computer changes time zone. Microsoft 365 keeps them with the message. IMAP only knows whether a message is flagged, so there the dates live in the index and, for a rebuild, in the label of the message's content.
 

@@ -31,12 +31,14 @@ The tests damage these files on purpose, and kill the app over and over in the m
 
 ## What it does
 
-- **Mail**: Microsoft 365 and Outlook.com, Gmail, and any IMAP provider, side by side. Ribbon, folder pane, reading pane, flags, categories, rules, a signature for each account, contact groups, and Outlook's search words (`from:`, `hasattachment:yes`, `received:last week`) and keyboard shortcuts.
+- **Mail**: Microsoft 365 and Outlook.com, Gmail, and any IMAP provider, side by side. Ribbon, folder pane, reading pane, categories, rules, a signature for each account, contact groups, and Outlook's search words (`from:`, `hasattachment:yes`, `received:last week`) and keyboard shortcuts.
+- **Follow-up flags** with a due date and a reminder. Flagged mail also shows in Tasks.
 - **Works offline.** Everything you do happens at once and is sent when there's a connection.
 - **Moves your old mail in.** Import `.pst` files (including damaged ones, as far as they can be read), `.mbox` and `.eml`, or a whole folder from Thunderbird or Apple Mail. Export to `.mbox` or `.eml` whenever you like.
-- **Calendar, People and Tasks**, kept in step with Microsoft 365.
-- **Send later**, at a time you choose, and **undo** for deletes, moves and sent mail.
+- **Calendar, People and Tasks**, kept in step with Microsoft 365. Repeating appointments, reminders with snooze, calendar search, and invitations that remember what you answered.
+- **Send later**, at a time you choose, and **undo** for deletes, moves, flags, categories and mail you've just sent. Lookout asks before you quit with mail still waiting to go.
 - **Themes and skins**: nine themes, three skins, or make your own from one colour and share it as a file.
+- **Easy to read.** Text from 80% to 150% in every window, and keyboard shortcuts throughout.
 - **Private.** No tracking, no ads, no Lookout server. Remote pictures are blocked until you ask for them.
 
 ## What it looks like
@@ -84,10 +86,12 @@ npm start       # your own mail
 
 ## Not done yet
 
+- Conversation view
+- Looking people up in your organisation's directory, and out-of-office replies
 - Shared mailboxes, other people's calendars, and public folders
-- Conversation view, and encrypted or signed mail (S/MIME)
+- Encrypted or signed mail (S/MIME)
 - On-premises Exchange (IMAP works if your server offers it)
-- Calendar and contacts for accounts that aren't Microsoft 365 stay on this computer
+- Calendar and contacts for accounts that aren't Microsoft 365 stay on this computer, and meetings in them can't invite people
 - Automatic updates, and signed installers
 
 ## Contributing
