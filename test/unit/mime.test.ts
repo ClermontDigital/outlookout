@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { Worker } from 'node:worker_threads';
 import { bodyDocument, buildMail, hasRemoteImages, htmlToText, innerHtml, parseMail, summarize } from '../../src/engine/mime.ts';
 import { readMailto } from '../../src/engine/compose.ts';
+import { canOpen, fileName } from '../../src/shared/unsafe.ts';
 
 const html = (h: string) => parseMail(Buffer.from(`From: a@example.com\r\nSubject: x\r\nContent-Type: text/html; charset=utf-8\r\n\r\n${h}`));
 const me = { name: 'Zoë "Z" O\'Neil', address: 'zoe@example.com' };
@@ -51,3 +53,53 @@ test('mailto links fill in a message but cannot attach files or inject markup', 
 });
 test('odd or broken mail never throws', async () => { for (const b of ['', '\0\0\0', 'no headers', 'Content-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\n', 'From: =?bad?x?=\r\nDate: nonsense\r\n\r\n', 'Subject: ' + 'a'.repeat(1e5) + '\r\n\r\nx']) { const s = await summarize(Buffer.from(b)); assert.ok(Number.isFinite(s.received)); } });
 test('text extraction', () => assert.equal(htmlToText('<style>x{}</style><p>One&nbsp;two</p><div>Three<br>Four &amp; five&#33;</div>'), 'One two\nThree\nFour & five!'));
+
+test('what is left when something is taken out never makes a new tag', async () => {
+  // What is right here is what a browser makes of it. test/ui/security.test.ts asks one, with thousands more.
+  for (const [h, body] of [
+    ['<<link>link rel=x><p>a</p>', '&lt;link rel=x><p>a</p>'], ['<<style>x</style>link rel=x>', '&lt;link rel=x>'], ['<<!-- -->link rel=x>', '&lt;link rel=x>'], ['<<!x>link rel=x>', '&lt;link rel=x>'],
+    ['<p>a</p><link rel=x y=', '<p>a</p>'], ['<p>a</p><img src="x', '<p>a</p>'], ['<li<style></style>nk rel=x>', '<li<style>nk rel=x>'], ['<p title="<body>">a</p><link rel=x>', '<p title="<body>">a</p>'],
+    ['<a\u00a0title="><link rel=x>">a</a>', '<a\u00a0title=">">a</a>'], ['<!--><link rel=x>a-->', 'a-->'], ['<xmp><a title="</xmp><link rel=x>">a</a>', '<a title="</xmp><link rel=x>">a</a>'], ['a<style>b<p>c', 'a'], ['<object><p>a', '<p>a'],
+  ]) assert.equal(innerHtml(await html(h!)).body.trim(), body);
+  assert.equal(innerHtml(await html('<p>1 < 2 and <b>3</b> > 2</p>')).body.trim(), '<p>1 &lt; 2 and <b>3</b> > 2</p>');
+  assert.equal(htmlToText('<p title="a > b">if 1 < 2</p>'), 'if 1 < 2');
+});
+test('all of a message is shown, also when several pages were put into one', async () => {
+  const { body } = innerHtml(await html('<html><head><title>t</title></head><body bgcolor=red><p>One</p></body></html><p>Two</p><html><body><p>Three</p></body></html>'));
+  assert.deepEqual(body.match(/One|Two|Three/g), ['One', 'Two', 'Three']); assert.doesNotMatch(body, /<\/?(html|body|title)/);
+});
+test('making text lighter for a dark theme keeps it inside its own attribute', async () => {
+  const doc = bodyDocument(await html('<p style=color:red onx=1>a</p><p style=\'color:red" onx="1\'>b</p><p style="font-family:&quot;Arial&quot;;color:red">c</p>'), 1, { dark: true });
+  assert.match(doc, /<p style="color:oklch\(from red max\(l,\.78\) c h\)" onx=1>a/); assert.match(doc, /<p style="[^"]*">b/); assert.match(doc, /<p style="font-family:&#34;Arial&#34;;color:oklch\([^"]*\)">c/);
+  assert.doesNotMatch(bodyDocument(await html(`<img src='cid:a%27onx=1'>`), 1, {}), /onx=1/);
+});
+test('a printed message is kept apart from the names and date above it', async () => {
+  const doc = bodyDocument(await html('<style>.lk-head{display:none}</style></div></template></div></div><p>Hi</p>'), 1, { print: true, header: '<div class="lk-head">REAL</div>' });
+  const inside = /<body><div class="lk-head">REAL<\/div><div class="lk-message"><div><template shadowrootmode="open">(.*)<\/template><\/div><\/div><\/body><\/html>$/s.exec(doc)?.[1];
+  assert.match(inside!, /<p>Hi<\/p>/); assert.match(inside!, /\.lk-head\{display:none\}/); assert.doesNotMatch(inside!, /template/); assert.doesNotMatch(doc.slice(0, doc.indexOf('REAL')), /display:none/);
+});
+test('marks that turn text around are taken out of names and addresses', async () => {
+  const p = await parseMail(Buffer.from('From: "\u202Emoc.lapyap@ecivres" <drop@evil.example>\r\nTo: "A\u2066b\u2069" <\u202Emoc@x.example>\r\nSubject: x\r\nContent-Type: application/octet-stream; name="fdp.\u202Efdp.exe"\r\nContent-Disposition: attachment\r\n\r\nx'));
+  assert.deepEqual([p.from.name, p.to[0]!.name], ['moc.lapyap@ecivres', 'Ab']); assert.doesNotMatch(JSON.stringify([p.from, p.to, p.parts.map(x => x.name)]), /[\u202a-\u202e\u2066-\u2069]/);
+});
+test('only ordinary documents, pictures, recordings and archives open straight from a message', () => {
+  for (const n of ['a.pdf', 'Plan.DOCX', 'old.xls', 'photo.JPG', 'talk.mp3', 'clip.mov', 'all.zip', 'Message.eml', 'a.b.csv', 'Übersicht 第1.pdf', 'invite.ics', 'x.pdf.', 'x.pdf ']) assert.equal(canOpen(n), true, n);
+  for (const n of ['evil.reg', 'evil.reg.', 'evil.reg ', 'evil.inf. .', 'a.pdf.exe', 'a.pdf\u202Eexe', 'a.exe:x.pdf:$DATA', 'pdf', '.pdf', '', 'a', 'a.pdf\u00a0', ...'html htm svg xhtml mht docm xlsm xlsb pptm dotm slk iqy one xml rdp library-ms searchConnector-ms search-ms appref-ms application appinstaller website webloc inetloc fileloc tool command sh py pyw psm1 ps1 xbap mobileconfig theme themepack scf gadget ws wsf js vbs hta lnk url iso img vhd dmg pkg mpkg app applescript scpt terminal workflow jar msi exe com bat cmd scr cpl dll chm m3u ps swf ttf webarchive'.split(' ').map(x => `a.${x}`)].filter(x => x !== 'a.exe:x.pdf:$DATA')) assert.equal(canOpen(n), false, n);
+  assert.equal(fileName('../../a\\b:c?.txt. .'), '_.._a_b_c_.txt'); assert.equal(fileName('...'), 'attachment');
+});
+
+/** Reads a message in a thread that is stopped when its time is up, since nothing else can interrupt slow code. */
+const quickly = (h: string, seconds = 6) => new Promise<void>((ok, no) => {
+  const w = new Worker(`const { workerData: d, parentPort } = require('node:worker_threads'); (async () => {
+    const m = await import(d.mime), u = await import(d.unsafe), p = { html: d.h, text: d.h, parts: [] };
+    m.previewOf(p); m.hasRemoteImages(p); m.bodyDocument(p, 1, {}); m.bodyDocument(p, 1, { dark: true }); m.bodyDocument({ ...p, html: null }, 1, {}); u.canOpen(d.h);
+    await m.buildMail({ from: { name: '', address: 'a@b.example' }, to: [], cc: [], bcc: [], subject: '', html: d.h, importance: 1, readReceipt: false, files: [] }); parentPort.postMessage(1);
+  })()`, { eval: true, workerData: { mime: new URL('../../src/engine/mime.ts', import.meta.url).href, unsafe: new URL('../../src/shared/unsafe.ts', import.meta.url).href, h } });
+  const t = setTimeout(() => { void w.terminate(); no(new Error(`still running after ${seconds} seconds`)); }, seconds * 1000);
+  w.on('message', () => { clearTimeout(t); void w.terminate(); ok(); }); w.on('error', e => { clearTimeout(t); no(e); });
+});
+const LONG = 600_000, many = (x: string) => x.repeat(LONG / x.length), gap = ' '.repeat(LONG);
+for (const [what, h] of Object.entries({
+  'openings': many('<'), 'line breaks that never close': many('<br'), 'comments that never close': many('<!--'), 'page starts': many('<body'), 'styles that never close': many('<style>'), 'objects that never close': many('<object>'), 'quotes that never close': many(`<a b="'`), 'pictures that never close': many('<img '),
+  'a gap before an address': `<img src=${gap}>`, 'a gap inside a style': `<p style="background:url(${gap}">`, 'a gap between colours': `<p style="background:x${gap}y">`, 'a gap before a colour': `<td bgcolor=${gap}>`, 'dots and spaces': `a${many('. ')}x`,
+})) test(`made to be slow: ${what}`, () => quickly(h));
