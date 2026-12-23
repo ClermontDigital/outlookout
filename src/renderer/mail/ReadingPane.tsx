@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { Address, AttachmentInfo, MessageDetail, MessageRow } from '../../shared/types.ts';
+import type { Address, Answer, AttachmentInfo, MessageDetail, MessageRow } from '../../shared/types.ts';
+import { Answers, SAID } from '../calendar/Answers.tsx';
 import { call, on } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { useArrive } from '../lib/motion.ts';
@@ -24,7 +25,7 @@ export function useDetail(id: number | null) {
     const load = (bump = 0) => call('messages.get', id).then(d => { if (!live) return; if (d) keep(d); setState(s => ({ id, detail: d, missing: !d, error: '', body: s.body + bump })); },
       e => { if (live) setState(s => ({ ...s, id, error: (e as Error).message })); });
     void load();
-    const offs = [on('body-ready', e => { if (e.id === id) void load(1); }), on('messages', e => { const f = recent.get(id)?.folderId; if (f === undefined || e.folderIds.includes(f)) void load(); }), on('engine', e => { if (e.state === 'ready') void load(); })];
+    const offs = [on('body-ready', e => { if (e.id === id) void load(1); }), on('messages', e => { const f = recent.get(id)?.folderId; if (f === undefined || e.folderIds.includes(f)) void load(); }), on('calendar', () => { if (recent.get(id)?.invite) void load(); }), on('engine', e => { if (e.state === 'ready') void load(); })];
     return () => { live = false; for (const off of offs) off(); };
   }, [id]);
   const mine = state.id === id;
@@ -99,17 +100,23 @@ function Attachments({ m }: { m: MessageDetail }) {
   </div>;
 }
 
+const ANSWERED = { accepted: 'Accepted', tentative: 'Tentatively accepted', declined: 'Declined' };
 function Invite({ m }: { m: MessageDetail }) {
-  const [busy, setBusy] = useState(''), i = m.invite!;
-  const answer = async (r: 'accepted' | 'tentative' | 'declined', said: string) => { setBusy(r); try { await call('invites.respond', m.id, r); toast(`${said}. ${i.organizer ? 'The organizer has been told.' : ''}`.trim()); } catch (e) { toast((e as Error).message, { error: true }); } setBusy(''); };
+  const i = m.invite!, off = i.method === 'CANCEL' || i.since === 'cancelled', open = i.method === 'REQUEST' && !i.since, id = i.eventId;
+  const answer = async (a: Answer) => {
+    const told = await attempt(call('invites.respond', m.id, a)); if (told === undefined) return;
+    const who = get().accounts.find(x => x.id === m.accountId)?.kind !== 'local' && i.organizer;
+    toast(!told ? 'That was your answer already.' : [`${ANSWERED[a]}.`, who && 'The organizer will be told.', a === 'declined' && id !== null && 'It’s no longer in your calendar.'].filter(Boolean).join(' '));
+  };
+  const remove = async () => { if (await attempt(call('events.delete', id!).then(() => true))) toast('Removed from your calendar', { action: { label: 'Undo', run: () => void attempt(call('events.restore', id!)) } }); };
   return <div className="mw-invite">
-    <Icon name={i.method === 'CANCEL' ? 'calendar_cancel' : 'calendar'} size={24} />
+    <Icon name={off ? 'calendar_cancel' : 'calendar'} size={24} />
     <div className="mw-invite-when"><b className="mw-num">{span(i.start, i.end, i.allDay)}{i.recurring && ' (repeats)'}</b>{i.location && <span className="selectable">{i.location}</span>}
-      {i.method === 'CANCEL' ? <span>This meeting has been cancelled.</span> : i.organizer && <span>Organized by {i.organizer}</span>}</div>
-    {i.method === 'REQUEST' && <div className="mw-invite-actions">
-      <Button icon="checkmark" className="mw-yes" disabled={!!busy} onClick={() => void answer('accepted', 'Accepted')}>Accept</Button><Button icon="question_circle" disabled={!!busy} onClick={() => void answer('tentative', 'Tentatively accepted')}>Tentative</Button>
-      <Button icon="dismiss" className="mw-no" disabled={!!busy} onClick={() => void answer('declined', 'Declined')}>Decline</Button></div>}
-    <button type="button" className="mw-link" onClick={() => set({ module: 'calendar' })} hidden={!document.querySelector('.mw-main-window')}>Open calendar</button>
+      {i.organizer && <span>Organized by {i.organizer}</span>}
+      <strong role="status">{off ? i.method === 'CANCEL' ? 'This meeting has been cancelled.' : 'This meeting has since been cancelled.' : i.since === 'changed' ? 'A later message changed this meeting. Answer that one instead.' : open && i.answer ? SAID[i.answer] : ''}</strong></div>
+    {open && <Answers said={i.answer} onAnswer={answer} />}
+    {off && id !== null && <Button icon="delete" onClick={() => void remove()}>Remove from calendar</Button>}
+    <button type="button" className="mw-link" onClick={() => void import('../calendar/store.ts').then(c => c.showDay(i.start, id))} hidden={!document.querySelector('.mw-main-window')}>Open calendar</button>
   </div>;
 }
 
