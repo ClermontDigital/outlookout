@@ -36,6 +36,7 @@
 .date-popup { width: 240px; } .date-popup > .btn { width: 100%; }
 
 .date-field { position: relative; display: inline-flex; width: 168px; } .date-field input { width: 100%; padding-right: 32px; } .date-field .icon-btn { position: absolute; right: 2px; top: 2px; color: var(--text2); }
+.follow-up { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px 16px; align-items: center; } .follow-up > .check { margin: 0; } .follow-up > .inline { display: flex; gap: 8px; min-height: 32px; } .follow-up > .field-error { grid-column: 2; }
 .time-field { display: inline-flex; width: 104px; } .time-field input { width: 100%; }
 input[aria-invalid=true] { border-color: var(--danger) !important; }
 .tokens { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 32px; max-height: 96px; padding: 3px 4px; overflow: auto; background: var(--list-bg); border: 1px solid var(--border); border-bottom-color: var(--text3); border-radius: var(--radius); cursor: text; } .tokens:focus-within { border-bottom: 2px solid var(--accent); padding-bottom: 2px; }

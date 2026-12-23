@@ -108,10 +108,49 @@ CREATE TABLE rules(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, ena
 CREATE INDEX departed_hash ON departed(content_hash) WHERE content_hash IS NOT NULL;
 CREATE INDEX messages_shard ON messages(content_shard, content_hash) WHERE content_hash IS NOT NULL;
 CREATE INDEX draft_files_hash ON draft_files(content_hash);
+`, `
+-- A series is its 'master' row: the first date, a rule as iCalendar writes them, and the zone whose clock it goes by.
+-- here=1: its dates are worked out from that as they are looked at, so only the ones changed by themselves have rows,
+-- and those that were deleted are listed in skip. here=0: a server listed the dates, and every one has a row.
+ALTER TABLE events ADD COLUMN rule TEXT;
+ALTER TABLE events ADD COLUMN zone TEXT;
+ALTER TABLE events ADD COLUMN here INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE events ADD COLUMN skip TEXT NOT NULL DEFAULT '[]';
+-- For one date of a series: the series, unless the server's master_id says it, and which day of it this is or was.
+ALTER TABLE events ADD COLUMN series INTEGER REFERENCES events(id) ON DELETE CASCADE;
+ALTER TABLE events ADD COLUMN day INTEGER;
+ALTER TABLE events ADD COLUMN response TEXT; -- to someone else's meeting: none, accepted, tentative, declined
+ALTER TABLE events ADD COLUMN cancelled INTEGER NOT NULL DEFAULT 0;
+-- reminded is 1 when dealt with, and for a series with here=1 the start of the last date that was. snooze_of: which date waits.
+ALTER TABLE events ADD COLUMN snooze INTEGER;
+ALTER TABLE events ADD COLUMN snooze_of INTEGER;
+CREATE UNIQUE INDEX events_series ON events(series, day);
+CREATE INDEX events_master ON events(account_id, master_id) WHERE master_id IS NOT NULL;
+CREATE INDEX events_here ON events(start) WHERE here = 1;
+UPDATE events SET reminded=1 WHERE end < CAST(strftime('%s','now') AS INTEGER) * 1000;
+-- Series read from a server before this lack their rule. Reading the calendar again brings it.
+DELETE FROM kv WHERE key LIKE 'graph:%:calendar';
+
+-- The newest edition of every meeting that came by mail, and what was answered, also when it isn't in the calendar.
+CREATE TABLE invites(
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, uid TEXT NOT NULL, organizer TEXT NOT NULL,
+  date INTEGER NOT NULL, -- one date of a series: its original start. 0: all of it
+  sequence INTEGER NOT NULL, stamp INTEGER NOT NULL, cancelled INTEGER NOT NULL DEFAULT 0, answer TEXT,
+  PRIMARY KEY(account_id, uid, organizer, date)) WITHOUT ROWID;
+`, `
+ALTER TABLE messages ADD COLUMN flag_start TEXT; -- a day: 2027-03-09
+ALTER TABLE messages ADD COLUMN flag_due TEXT;
+ALTER TABLE messages ADD COLUMN remind_at INTEGER;
+CREATE INDEX messages_remind ON messages(remind_at) WHERE remind_at IS NOT NULL;
+`, `
+ALTER TABLE messages ADD COLUMN was_there INTEGER NOT NULL DEFAULT 0; -- 1: remote_id is empty, but the server has had this one: it is being moved, or the folder was renumbered
+-- Given up on after one refusal, which may have passed since. body_state 2 is now only for what no server has.
+UPDATE messages SET body_state = 0 WHERE body_state = 2 AND remote_id IS NOT NULL;
+UPDATE messages SET was_there = 1 WHERE remote_id IS NULL AND id IN (SELECT message_id FROM ops WHERE kind = 'move') AND id NOT IN (SELECT message_id FROM ops WHERE kind IN ('append', 'draft') AND message_id IS NOT NULL);
 `];
 
-export function migrate(db: Db) {
+export function migrate(db: Db, to = MIGRATIONS.length) {
   const from = Number(db.get('PRAGMA user_version')!.user_version);
   if (from > MIGRATIONS.length) throw new Error('This mailbox was last used by a newer version of Lookout. Please update Lookout.');
-  for (let v = from; v < MIGRATIONS.length; v++) db.tx(() => { db.exec(MIGRATIONS[v]!); db.exec(`PRAGMA user_version=${v + 1}`); });
+  for (let v = from; v < to; v++) db.tx(() => { db.exec(MIGRATIONS[v]!); db.exec(`PRAGMA user_version=${v + 1}`); });
 }

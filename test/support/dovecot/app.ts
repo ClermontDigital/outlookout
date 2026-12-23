@@ -17,7 +17,7 @@ const FAST: ImapOptions = { retryMs: [20, 50, 100, 200], pollMs: 150, settleMs: 
 export class App {
   dir = mkdtempSync(path.join(tmpdir(), 'lookout-imap-'));
   store!: MailStore; id!: string; provider!: ImapProvider; stop!: AbortController;
-  arrived: { ids: number[]; folder: string; first: boolean }[] = []; progress: string[] = [];
+  arrived: { ids: number[]; folder: string; first: boolean }[] = []; progress: string[] = []; refused: string[] = [];
   onBreathe: () => unknown = () => {};
   secret = { password };
   readonly server: Dovecot; readonly user: string; options: ImapOptions;
@@ -43,6 +43,7 @@ export class App {
       try { await this.provider.execute(op); this.store.opDone(op.id); }
       catch (e) {
         if ((e as MailError).kind === 'gone') { this.store.opDone(op.id); continue; }
+        if ((e as MailError).kind === 'rejected' && op.kind === 'move') { this.refused.push((e as Error).message); this.store.undoMove(op); this.store.opDone(op.id); continue; }
         if ((e as MailError).kind === 'retry') { this.store.opRetry(op.id, String(e), 0); return; }
         throw e;
       }

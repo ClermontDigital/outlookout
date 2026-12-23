@@ -1,6 +1,10 @@
 import type { Address, MessageRow } from '../../shared/types.ts';
+import { zone } from '../lib/zone.ts';
 
-const fmt = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(undefined, o);
+const fmt = (o: Intl.DateTimeFormatOptions) => {
+  let made = '', f: Intl.DateTimeFormat;
+  return { format: (t: number) => { const z = zone(); if (z !== made) { made = z; f = new Intl.DateTimeFormat(undefined, o); } return f.format(t); } };
+};
 const TIME = fmt({ hour: 'numeric', minute: '2-digit' }), WEEK = fmt({ weekday: 'short', day: 'numeric', month: 'numeric' });
 const DATE = fmt({ day: '2-digit', month: '2-digit', year: 'numeric' }), FULL = fmt({ weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
 const WIDE = fmt({ weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -15,6 +19,12 @@ export function listTime(t: number, now = Date.now()) {
 export const wideTime = (t: number) => WIDE.format(t).replace(/,/g, '');
 export const fullTime = (t: number) => FULL.format(t);
 export const clock = (t: number) => TIME.format(t);
+const NEAR = fmt({ weekday: 'long', day: 'numeric', month: 'long' }), FAR = fmt({ weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+/** For a moment still to come, inside a sentence: "tomorrow at 08:00", "on Monday, 28 December at 08:00". */
+export function whenText(t: number, now = Date.now()) {
+  const days = Math.round((midnight(t) - midnight(now)) / DAY);
+  return `${days === 0 ? 'today' : days === 1 ? 'tomorrow' : `on ${(new Date(t).getFullYear() === new Date(now).getFullYear() ? NEAR : FAR).format(t)}`} at ${clock(t)}`;
+}
 export function span(start: number, end: number, allDay: boolean) {
   const day = fmt({ weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
   if (allDay) return midnight(end - 1) > midnight(start) ? `${day.format(start)} – ${day.format(end - 1)}` : `${day.format(start)} (all day)`;

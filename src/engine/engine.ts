@@ -2,11 +2,12 @@ import type { EngineApi, Handlers } from '../shared/api.ts';
 import type { HealthStatus, LookoutEvent, MessageDetail, MessageQuery } from '../shared/types.ts';
 import { canOpen } from '../shared/unsafe.ts';
 import { Composer } from './compose.ts';
-import { buildReply, readInvite } from './ics.ts';
 import { Jobs } from './importers/index.ts';
 import { runVerify } from './importers/worker-client.ts';
+import { Invites, type Invitation } from './invites.ts';
 import { Manager } from './manager.ts';
-import { bodyDocument, buildMail, esc, hasRemoteImages, newMessageId, parseMail, previewOf, summarize, textOf, type Parsed } from './mime.ts';
+import { bodyDocument, esc, hasRemoteImages, parseMail, previewOf, summarize, together, textOf, type Parsed } from './mime.ts';
+import { Reminders } from './reminders.ts';
 import { isDamage, isStorage, trouble, type Row } from './store/db.ts';
 import { ContentAway, sha256 } from './store/content.ts';
 import { MailStore, type Change, type Secret } from './store/mailstore.ts';
@@ -14,6 +15,7 @@ import { Pim } from './store/pim.ts';
 import { checkLogin, detect } from './sync/detect.ts';
 import { GRAPH_SCOPES, GraphProvider } from './sync/graph.ts';
 import { ImapProvider } from './sync/imap.ts';
+import { pause } from './sync/imap-line.ts';
 import { freshToken, GOOGLE_SCOPES, MICROSOFT_MAIL_SCOPES, signIn } from './sync/oauth.ts';
 
 export interface EngineOptions {
@@ -31,7 +33,7 @@ const BLOCKED = { test: (name: string) => !canOpen(name) };
 const tick = (ms = 0) => new Promise<void>(r => ms ? setTimeout(r, ms) : setImmediate(r));
 
 export function createEngine(o: EngineOptions) {
-  const store = new MailStore(o.dataDir, { hung: o.hung }), composer = new Composer(store), pim = new Pim(store);
+  const store = new MailStore(o.dataDir, { hung: o.hung }), composer = new Composer(store), pim = new Pim(store), invites = new Invites(store, pim), reminders = new Reminders([pim.reminders, store.reminders]);
   let stopping = false, checking = false;
   const halt = new AbortController(), leftovers = o.fresh ? composer.unfinished() : [];
   /** Damage to the index: have every byte of it checked at the next start, which is now. */
@@ -46,20 +48,22 @@ export function createEngine(o: EngineOptions) {
     if (c.messages.length) o.emit({ type: 'messages', folderIds: [...new Set(c.messages)] });
     if (c.folders) o.emit({ type: 'folders' });
     if (c.accounts) o.emit({ type: 'accounts' });
-    if (c.calendar) o.emit({ type: 'calendar' });
+    if (c.calendar) { o.emit({ type: 'calendar' }); remind(); }
     if (c.contacts) o.emit({ type: 'contacts' });
-    if (c.tasks) o.emit({ type: 'tasks' });
+    if (c.tasks) { o.emit({ type: 'tasks' }); remind(); }
   };
   store.onChange = c => {
     if (c.body) o.emit({ type: 'body-ready', id: c.body });
     pending = { ...pending, ...Object.fromEntries(Object.entries(c).filter(([, v]) => v)), messages: [...pending.messages, ...(c.messages ?? [])] };
     timer ??= setTimeout(send, 120);
   };
+  /** Whatever is due, whenever that changes. */
+  const remind = () => { const r = reminders.check(Date.now()); if (r) o.emit({ type: 'reminders', ...r }); };
   store.vault.onEvent = () => o.emit({ type: 'health' });
 
+  const appId = (provider: 'microsoft' | 'google') => { const s = store.settings(); return provider === 'microsoft' ? s.microsoftClientId || process.env.LOOKOUT_MS_CLIENT_ID : s.googleClientId || process.env.LOOKOUT_GOOGLE_CLIENT_ID; };
   const oauth = (provider: 'microsoft' | 'google') => {
-    const s = store.settings();
-    const clientId = provider === 'microsoft' ? s.microsoftClientId || process.env.LOOKOUT_MS_CLIENT_ID : s.googleClientId || process.env.LOOKOUT_GOOGLE_CLIENT_ID;
+    const s = store.settings(), clientId = appId(provider);
     if (!clientId) throw new Error(`Signing in with ${provider === 'microsoft' ? 'Microsoft' : 'Google'} needs to be set up once for this copy of Lookout. Add the application ID under Options, Advanced.`);
     return { provider, clientId, clientSecret: provider === 'google' ? s.googleClientSecret || undefined : undefined };
   };
@@ -76,7 +80,7 @@ export function createEngine(o: EngineOptions) {
   const jobs = new Jobs(store, job => o.emit({ type: 'job', job }));
 
   // ---- background upkeep ----------------------------------------------------------------------------
-  const every = (ms: number, fn: () => unknown, first = ms) => { void (async () => { await tick(first); while (!stopping) { let wait = ms; try { await fn(); } catch (e) { fatal(e); wait = Math.max(ms, 30_000); } await tick(wait); } })(); };
+  const every = (ms: number, fn: () => unknown, first = ms) => { void (async () => { await pause(first, halt.signal); while (!stopping) { let wait = ms; try { await fn(); } catch (e) { fatal(e); wait = Math.max(ms, 30_000); } await pause(wait, halt.signal); } })(); };
   async function indexSome(): Promise<boolean> {
     if (store.search.off) return false;
     const rows = store.db.all<Row>('SELECT id, subject, from_name, from_addr, recipients, body_state, content_hash FROM messages WHERE index_state=0 ORDER BY received DESC LIMIT 40');
@@ -84,11 +88,12 @@ export function createEngine(o: EngineOptions) {
     const docs = [], done: { id: number; state: number; preview?: string; files?: boolean; hash: string | null }[] = [];
     for (const r of rows) {
       const to = Object.values(JSON.parse(r.recipients) as Record<string, { name: string; address: string }[]>).flat().map(a => `${a.name} ${a.address}`).join(' ');
-      let body = '', files = '', extra: { preview?: string; files?: boolean } = {};
+      let body = '', files = '', invite: Invitation | null = null, extra: { preview?: string; files?: boolean } = {};
       if (r.body_state === 1 && r.content_hash) {
         let raw: Buffer | null = null; try { raw = store.raw(r.id); } catch (e) { if (!(e instanceof ContentAway)) throw e; } // indexed again when its file is back
-        if (raw) try { await store.careful.read(r.content_hash, async () => { const p = await parseMail(raw); body = textOf(p).slice(0, 400_000); files = p.parts.map(x => x.name).join(' '); extra = { preview: previewOf(p), files: p.parts.some(x => !x.inline && !/^text\/calendar/.test(x.mime)) }; }); } catch { /* unreadable mail is still findable by its headers */ }
+        if (raw) try { await store.careful.read(r.content_hash, async () => { const p = await parseMail(raw); body = textOf(p).slice(0, 400_000); files = p.parts.map(x => x.name).join(' '); extra = { preview: previewOf(p), files: p.parts.some(x => !x.inline && !/^text\/calendar/.test(x.mime)) }; invite = invites.read(p); }); } catch { /* unreadable mail is still findable by its headers */ }
       }
+      if (invite) invites.arrived(store.message(r.id)!, invite);
       docs.push({ id: r.id as number, subject: r.subject as string, sender: `${r.from_name} ${r.from_addr}`, recipients: to, body, files });
       done.push({ id: r.id, state: body ? 2 : 1, hash: r.content_hash, ...extra });
       await tick();
@@ -118,19 +123,20 @@ export function createEngine(o: EngineOptions) {
     every(HOUR, async () => { if (Date.now() - (store.vault.backups()[0]?.at ?? 0) > 6 * HOUR && store.stats().messages) await backup(); }, 3 * 60_000);
     every(24 * HOUR, () => store.tidy(), 20 * 60_000);
     every(60_000, async () => {
+      store.diary.save();
       await store.watchFiles();
       if (!store.vault.restored && store.strangers().length) await (mending = putBack(() => {}).then(() => {}, e => { if (!isStorage(e)) throw e; }));
     }, 3000);
-    every(30_000, () => { for (const event of pim.dueReminders(Date.now())) o.emit({ type: 'reminder', event }); }, 5000);
+    every(15_000, remind, 3000);
     void store.finishRemovals().then(async () => { if (store.kv('forget')) await forget(); }).catch(fatal);
     void (async () => { for (const id of leftovers) if (!stopping && composer.unfinished().includes(id)) await composer.close(id).catch(fatal); })();
     if (!o.demo) manager.start();
     // Sample mailboxes have no server, so sending just files the message.
     else every(1000, () => {
-      for (const x of store.db.all<Row>('SELECT message_id id, account_id a, envelope FROM outbox WHERE send_after<=?', Date.now())) {
-        const sent = store.role(x.a, 'sent').id, from = store.message(x.id)!.folderId, e = JSON.parse(x.envelope);
-        store.db.tx(() => { store.db.run('DELETE FROM outbox WHERE message_id=?', x.id); store.db.run('UPDATE messages SET folder_id=?, received=? WHERE id=?', sent, Date.now(), x.id); });
-        store.relabel([x.id]);
+      for (const x of store.due()) {
+        const id = x.message_id as number, sent = store.role(x.account_id, 'sent').id, from = store.message(id)!.folderId, e = JSON.parse(x.envelope);
+        store.db.tx(() => { store.db.run('DELETE FROM outbox WHERE message_id=?', id); store.db.run('UPDATE messages SET folder_id=?, received=? WHERE id=?', sent, Date.now(), id); });
+        store.relabel([id]);
         if (e.sourceId && e.mode !== 'new') store.setAnswered(e.sourceId, e.mode === 'forward' ? 'forwarded' : 'answered');
         store.onChange({ messages: [from, sent], folders: true });
       }
@@ -187,6 +193,15 @@ export function createEngine(o: EngineOptions) {
     if (f) store.view(q.folder);
     if (f && Date.now() - (f.at ?? 0) > 20_000 && store.account(f.a).kind === 'graph') manager.wake('quick', f.a);
   };
+  /** Of messages picked together some may never have been opened, so they may still have to come from the server. */
+  const arrived = async (ids: number[]) => {
+    const asked = new Set<number>();
+    for (const end = Date.now() + 30_000; ; await tick(100)) {
+      const missing = store.messages(ids).filter(m => m.bodyState === 0 && m.remoteId); if (!missing.length) return;
+      if (stopping || Date.now() > end || missing.some(m => /^(offline|auth|error)$/.test(manager.status(m.accountId).state))) throw new Error(`${missing.length === 1 ? 'One of these messages hasn\'t' : `${missing.length} of these messages haven't`} been downloaded yet. Check your connection, then try again.`);
+      if (!missing.some(m => asked.has(m.id))) for (const m of missing.slice(0, 20).reverse()) { asked.add(m.id); manager.fetchSoon(m.accountId, m.id); }
+    }
+  };
   const searching = <T>(q: MessageQuery, fn: () => T): T => q.search?.trim() ? store.search.guard(fn) : fn();
 
   let browser = new AbortController();
@@ -195,7 +210,12 @@ export function createEngine(o: EngineOptions) {
 
   const api: Handlers<EngineApi> = {
     'accounts.list': () => store.accounts().map(a => ({ ...a, status: manager.status(a.id) })),
-    'accounts.detect': email => detect(email),
+    'accounts.detect': async email => {
+      const d = await detect(email);
+      if ((d.kind !== 'microsoft' && d.kind !== 'google') || appId(d.kind)) return d;
+      // Google also takes a password made for one app. Microsoft takes no passwords at all.
+      return d.kind === 'google' ? { ...d, kind: 'imap', config: { ...d.config, auth: 'password' } } : { ...d, needsId: true };
+    },
     'accounts.addImap': async input => {
       const email = input.email.trim();
       if (store.accounts().some(a => a.email.toLowerCase() === email.toLowerCase())) throw new Error('That account is already set up.');
@@ -246,24 +266,25 @@ export function createEngine(o: EngineOptions) {
       let p: Pick<MessageDetail, 'attachments' | 'hasRemoteImages' | 'invite'> | null = null, error: string | null = null;
       if (m.bodyState === 1) try {
         p = await parsed(id, p => {
-          const invite = p.calendar ? readInvite(p.calendar) : null;
+          const i = invites.read(p), invite = i && { ...i.info, ...(invites.arrived(m, i), invites.state(m, i)) };
           return { invite, hasRemoteImages: hasRemoteImages(p), attachments: p.parts.map((x, index) => ({ index, name: x.name, mime: x.mime, size: x.size, inline: x.inline || (invite !== null && /^text\/calendar/i.test(x.mime)), blocked: BLOCKED.test(x.name) })) };
         });
       } catch (e) { if (isDamage(e)) throw e; error = (e as Error).message; }
-      if (!p && m.bodyState === 0) manager.fetchSoon(m.accountId, id);
+      const trying = m.bodyState !== 1 && m.remoteId !== null && manager.fetchSoon(m.accountId, id), why = error ?? store.db.get<Row>('SELECT body_error e FROM messages WHERE id=?', id)?.e ?? undefined;
       const { remoteId: _r, uid: _u, messageId: _m, bodyState: _b, content: _c, ...row } = m;
       return { ...row, toList: r.to, ccList: r.cc, bccList: r.bcc, replyTo: r.replyTo, attachments: [], hasRemoteImages: false, invite: null, ...p,
-        body: p ? 'ready' : error || m.bodyState === 2 ? 'unavailable' : 'pending', bodyError: error ?? store.db.get<Row>('SELECT body_error e FROM messages WHERE id=?', id)?.e ?? undefined,
-        outbox: ob ? { state: ob.state, error: ob.error ?? undefined, sendAfter: ob.send_after } : undefined } satisfies MessageDetail;
+        body: p ? 'ready' : error || m.bodyState === 2 || why && !trying ? 'unavailable' : 'pending', bodyError: why,
+        outbox: ob ? { state: ob.state, error: ob.error ?? undefined, sendAfter: ob.send_after, sendAt: row.sendAt } : undefined } satisfies MessageDetail;
     },
-    'messages.setRead': (ids, v, quiet) => store.setRead(ids, v, !quiet), 'messages.setFlag': (ids, f) => store.setFlag(ids, f), 'messages.setCategories': (ids, c) => store.setCategoriesOf(ids, c),
+    'messages.setRead': (ids, v, quiet) => store.setRead(ids, v, !quiet), 'messages.setFlag': (ids, f, when) => store.setFlag(ids, f, when), 'messages.setCategories': (ids, c) => store.setCategoriesOf(ids, c), 'messages.categorize': (ids, n) => store.categorize(ids, n),
     'messages.move': (ids, f) => store.move(ids, f), 'messages.archive': ids => store.archive(ids), 'messages.junk': (ids, j) => store.junk(ids, j), 'messages.delete': (ids, p) => store.remove(ids, p),
-    'messages.undo': () => store.undo(), 'messages.related': id => store.related(id),
+    'messages.undoable': () => store.undoable(), 'messages.undo': id => store.undo(id), 'messages.related': id => store.related(id),
     'messages.source': async id => { const raw = store.raw(id); if (!raw) throw new Error('This message is still downloading. Try again in a moment.'); return raw.toString('utf8').slice(0, 5e6); },
 
-    'compose.create': i => composer.create(i), 'compose.load': id => composer.load(id), 'compose.save': d => composer.save(d), 'compose.attach': (id, f) => composer.attach(id, f), 'compose.detach': (id, f) => composer.detach(id, f),
-    'compose.send': id => composer.send(id), 'compose.recall': id => composer.recall(id), 'compose.close': id => { const p: Promise<void> = composer.close(id).catch(fatal).finally(() => closing.delete(p)); closing.add(p); }, 'compose.discard': id => composer.discard(id),
-    'compose.retry': id => { store.db.run("UPDATE outbox SET state='queued', error=NULL, attempts=0, send_after=? WHERE message_id=? AND state<>'sending'", Date.now(), id); store.onChange({ body: id }); },
+    'compose.create': async i => { if (i.attach) await arrived(i.attach); return composer.create(i); }, 'compose.load': id => composer.load(id), 'compose.save': d => composer.save(d), 'compose.attach': (id, f) => composer.attach(id, f), 'compose.detach': (id, f) => composer.detach(id, f), 'compose.file': (id, f) => composer.attached(id, f),
+    'compose.send': (id, at) => composer.send(id, at), 'compose.reschedule': (id, at) => composer.reschedule(id, at), 'compose.recall': id => composer.recall(id), 'compose.close': id => { const p: Promise<void> = composer.close(id).catch(fatal).finally(() => closing.delete(p)); closing.add(p); }, 'compose.discard': id => composer.discard(id),
+    'compose.retry': id => { store.db.run("UPDATE outbox SET state='queued', error=NULL, attempts=0, send_after=?, envelope=json_remove(envelope,'$.sendAt') WHERE message_id=? AND state<>'sending'", Date.now(), id); store.onChange({ body: id }); },
+    'outbox.unsent': async () => { await composer.queued(); return store.unsent(); }, 'outbox.sendNow': () => store.sendNow(),
 
     'attachments.read': async (id, i) => { const p = await need(id, p => p.parts[i]); if (!p) throw new Error('That attachment could not be found.'); return { name: p.name, mime: p.mime, data: p.data }; },
     'body.html': (id, opts) => need(id, p => {
@@ -271,27 +292,17 @@ export function createEngine(o: EngineOptions) {
       const header = opts.print ? `<div class="lk-head"><h1>${esc(p.subject || '(no subject)')}</h1><b>From:</b> ${who([p.from])}<br><b>Sent:</b> ${esc(new Date(store.message(id)!.received).toLocaleString())}<br><b>To:</b> ${who(p.to)}${p.cc.length ? `<br><b>Cc:</b> ${who(p.cc)}` : ''}</div>` : undefined;
       return bodyDocument(p, id, { ...opts, header });
     }),
+    'body.print': async ids => { await arrived(ids); const docs: string[] = []; for (const id of ids) docs.push(await api['body.html'](id, { print: true })); return together(docs); },
     'body.part': async (id, cid) => { const f = composer.file(id, cid); if (f) return f; const p = await parsed(id, p => p.parts.find(x => x.cid === cid)); return p ? { mime: p.mime, data: p.data } : null; },
 
-    'contacts.list': s => pim.contacts(s), 'contacts.save': c => pim.saveContact(c), 'contacts.delete': id => pim.deleteContact(id), 'contacts.suggest': p => pim.suggest(p),
-    'events.range': (a, b) => pim.events(a, b), 'events.save': e => pim.saveEvent(e), 'events.delete': id => pim.deleteEvent(id),
-    'invites.respond': async (messageId, response) => {
-      const m = store.message(messageId)!, a = store.account(m.accountId), { calendar, invite } = await need(messageId, p => ({ calendar: p.calendar, invite: p.calendar && readInvite(p.calendar) }));
-      if (!calendar || !invite) throw new Error('This message has no meeting invitation.');
-      if (a.kind === 'graph') store.queue(a.id, 'event-respond', null, null, { uid: invite.uid, response, messageId });
-      else {
-        if (response !== 'declined') pim.saveEvent({ accountId: a.id, subject: invite.subject, location: invite.location, notes: '', start: invite.start, end: invite.end, allDay: invite.allDay, showAs: response === 'tentative' ? 'tentative' : 'busy', category: '', reminderMinutes: 15, attendees: [] });
-        const word = { accepted: 'Accepted', tentative: 'Tentative', declined: 'Declined' }[response];
-        if (a.kind === 'imap' && invite.organizer) {
-          const raw = await buildMail({ from: { name: a.name, address: a.email }, to: [{ name: '', address: invite.organizer }], cc: [], bcc: [], subject: `${word}: ${invite.subject}`, html: `<p>${word}: ${esc(invite.subject)}</p>`, importance: 1, readReceipt: false, messageId: newMessageId(a.email), files: [{ name: 'invite.ics', mime: 'text/calendar; method=REPLY; charset=utf-8', data: Buffer.from(buildReply(calendar, { name: a.name, address: a.email }, response)) }] });
-          const out = store.role(a.id, 'outbox'), s = await summarize(raw), id = store.insert(a.id, out.id, { ...s, isRead: true, flag: 0, received: Date.now() });
-          store.saveBodies([{ id, raw }]);
-          store.db.run('INSERT INTO outbox(message_id,account_id,state,send_after,envelope) VALUES(?,?,?,?,?)', id, a.id, 'queued', Date.now(), JSON.stringify({ from: a.email, to: [invite.organizer], mode: 'new', sourceId: null }));
-          store.onChange({ messages: [out.id], folders: true });
-        }
-      }
-      store.setAnswered(messageId, 'answered');
+    'contacts.list': s => pim.contacts(s), 'contacts.save': c => pim.saveContact(c), 'contacts.delete': id => pim.deleteContact(id), 'contacts.suggest': p => pim.suggest(p), 'groups.list': () => pim.groups(), 'groups.save': g => pim.saveGroup(g), 'groups.delete': id => pim.deleteGroup(id),
+    'events.range': (a, b) => pim.events(a, b), 'events.get': id => pim.getEvent(id), 'events.series': (id, following) => pim.eventSeries(id, following), 'events.search': text => pim.searchEvents(text),
+    'events.save': (e, part) => pim.saveEvent(e, part), 'events.delete': (id, part) => pim.deleteEvent(id, part), 'events.restore': id => pim.restoreEvent(id), 'events.respond': (id, answer) => invites.answerEvent(id, answer),
+    'invites.respond': async (messageId, answer) => {
+      const m = store.message(messageId)!, i = await need(messageId, p => invites.read(p)); if (!i) throw new Error('This message has no meeting invitation.');
+      return invites.answer(m, i, answer);
     },
+    'reminders.list': () => reminders.due(Date.now()), 'reminders.snooze': (keys, until) => { reminders.set(keys, until); remind(); }, 'reminders.dismiss': keys => { reminders.set(keys, null); remind(); },
     'tasks.list': () => pim.tasks(), 'tasks.save': t => pim.saveTask(t), 'tasks.delete': id => pim.deleteTask(id),
     'rules.list': () => manager.rules.list(), 'rules.save': r => manager.rules.save(r), 'rules.delete': id => manager.rules.delete(id), 'rules.run': (id, f) => manager.rules.run(id, f),
     'categories.list': () => store.categories(), 'categories.save': c => store.setCategories(c),

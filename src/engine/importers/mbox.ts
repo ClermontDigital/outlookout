@@ -1,7 +1,7 @@
-import { open, stat } from 'node:fs/promises';
+import { open, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { MailStore } from '../store/mailstore.ts';
-import { Intake, type Run } from './intake.ts';
+import { Intake, StoreTrouble, type Run } from './intake.ts';
 import type { Tally } from './pst.ts';
 import { looksLikeMail, MAX_MESSAGE, readMail } from './raw.ts';
 
@@ -54,21 +54,46 @@ export async function* split(file: string, size: number, chunk = 1 << 20): Async
   } finally { await f.close(); }
 }
 
+interface Box { file: string; size: number; changed: number; folder: string[] }
+const box = async (file: string, folder: string[]): Promise<Box> => { const i = await stat(file); return { file, size: i.size, changed: Math.round(i.mtimeMs), folder }; };
+const startsLikeOne = async (file: string) => { const f = await open(file, 'r'); try { const b = Buffer.alloc(5); return (await f.read(b, 0, 5, 0)).bytesRead === 5 && b.toString('latin1') === 'From '; } finally { await f.close(); } };
+/**
+ * The mailboxes in a folder. Apple Mail exports "Name.mbox" as a folder with the mailbox inside. Thunderbird keeps "Name"
+ * without an ending, and what is below it in "Name.sbd".
+ */
+async function* boxes(dir: string, folder: string[] = []): AsyncGenerator<Box> {
+  const all = (await readdir(dir, { withFileTypes: true })).filter(e => !e.name.startsWith('.')).sort((a, b) => a.name.localeCompare(b.name));
+  for (const e of all) {
+    const at = path.join(dir, e.name), name = e.name.replace(/\.(mbox|mbx)$/i, '');
+    if (!e.isFile() || /\.(msf|eml|emlx)$/i.test(name)) continue;
+    if (name !== e.name || await startsLikeOne(at).catch(() => false)) yield box(at, e.name === 'mbox' && folder.length ? folder : [...folder, name]);
+  }
+  for (const e of all) if (e.isDirectory() && folder.length < 40) yield* boxes(path.join(dir, e.name), [...folder, e.name.replace(/\.(mbox|sbd)$/i, '')]);
+}
+
+/** A mailbox file, or a folder with any number of them. */
 export async function importMbox(store: MailStore, given: string, run: Run, tally: Tally): Promise<void> {
-  // What Apple Mail exports as "Name.mbox" is a folder with the mailbox inside.
-  let file = given, info = await stat(file); if (info.isDirectory()) { file = path.join(file, 'mbox'); info = await stat(file).catch(() => { throw new Error('There is no mailbox in that folder.'); }); }
-  if (!info.size) return;
-  let intake: Intake | null = null, done = 0;
+  const files: Box[] = [], whole = (await stat(given)).isDirectory(), inside = whole && await stat(path.join(given, 'mbox')).then(i => i.isFile(), () => false);
+  if (inside) files.push(await box(path.join(given, 'mbox'), [])); else if (!whole) files.push(await box(given, []));
+  else for await (const b of boxes(given)) { files.push(b); run.signal.throwIfAborted(); }
+  if (!files.length) throw new Error('There is no mailbox in that folder.');
+  const all = files.reduce((n, f) => n + f.size, 0); let intake: Intake | null = null, done = 0, before = 0;
   try {
-    for await (const m of split(file, info.size)) {
-      if (!intake) { if (!m.mark && !(m.raw && looksLikeMail(m.raw))) throw new Error('This is not a mailbox file, or it is one of a kind Lookout does not know.'); intake = new Intake(store, run, path.resolve(given)); }
-      const total = Math.max(++done, Math.round(done * info.size / Math.max(1, m.at))); // a guess from the average so far, exact at the end
-      if (!m.raw || !looksLikeMail(m.raw)) tally.unreadable++;
-      else {
-        const stamp = Date.parse(m.mark.replace(/^From \S+ +/, '').replace(/^(\w{3} \w{3} +\d+ [\d:]+) (\d{4})$/, '$1 $2 UTC')), r = await readMail(m.raw, stamp > 0 ? stamp : Math.round(info.mtimeMs)).catch(() => null);
-        if (!r) tally.unreadable++; else if (!r.deleted) await intake.add(r.folder, r.raw, r.meta);
-      }
-      run.progress(done, total); run.signal.throwIfAborted();
+    for (const b of files) {
+      let first = true;
+      if (b.size) try { for await (const m of split(b.file, b.size)) {
+        // One file that turns out to be something else doesn't hold up the others in the folder.
+        if (first && !m.mark && !(m.raw && looksLikeMail(m.raw))) { if (files.length > 1) { tally.unreadable++; break; } throw new Error('This is not a mailbox file, or it is one of a kind Lookout does not know.'); }
+        first = false; intake ??= new Intake(store, run, path.resolve(given));
+        const total = Math.max(++done, Math.round(done * all / Math.max(1, before + m.at))); // a guess from the average so far, exact at the end
+        if (!m.raw || !looksLikeMail(m.raw)) tally.unreadable++;
+        else {
+          const stamp = Date.parse(m.mark.replace(/^From \S+ +/, '').replace(/^(\w{3} \w{3} +\d+ [\d:]+) (\d{4})$/, '$1 $2 UTC')), r = await readMail(m.raw, stamp > 0 ? stamp : b.changed).catch(() => null);
+          if (!r) tally.unreadable++; else if (!r.deleted) await intake.add([...b.folder, ...r.folder], r.raw, r.meta);
+        }
+        run.progress(done, total); run.signal.throwIfAborted();
+      } } catch (e) { if (files.length === 1 || run.signal.aborted || !(e as { code?: string }).code || e instanceof StoreTrouble) throw e; tally.unreadable++; } // can't be opened
+      before += b.size;
     }
     await intake?.flush();
   } finally { if (intake) { tally.messages += intake.added; tally.known += intake.known; intake.tell(); } }

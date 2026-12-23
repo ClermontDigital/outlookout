@@ -1,9 +1,13 @@
-import type { Task } from '../../shared/types.ts';
+import type { FollowUp, Task } from '../../shared/types.ts';
 import { call } from '../lib/api.ts';
 import { attempt, get as app, toast } from '../lib/store.ts';
 import type { MenuItem } from '../lib/ui.tsx';
+import { offerUndo } from '../lib/undo.ts';
 import { createRows, createStore } from '../lib/rows.ts';
 import * as L from '../calendar/layout.ts';
+import { followItems } from '../mail/actions.ts';
+
+export { dueText } from '../mail/followup.ts';
 
 export type TaskView = 'today' | 'flagged' | 'all' | 'done';
 interface TasksState {
@@ -33,6 +37,9 @@ export function add(subject: string) {
   if (view === 'done' || view === 'flagged') setView('all');
   void tasks.save({ ...input, id: 0, messageId: null }, () => call('tasks.save', input));
 }
+/** A flagged message keeps its days with the message, not in a task. */
+export const follow = (t: Task, when: Partial<FollowUp> = {}) => { const next = { ...t, done: false, due: when.flagDue === undefined ? t.due : when.flagDue }; return tasks.save(next, async () => { await call('messages.setFlag', [t.messageId!], 1, when); return next; }); };
+export const followMenu = (t: Task): MenuItem[] => followItems((flag, when) => void (flag === 1 ? follow(t, when) : flag ? complete(t, true) : remove(t)), () => call('messages.get', t.messageId!), true);
 export async function complete(t: Task, done = !t.done) {
   if (done) { todo.set({ leaving: [...todo.get().leaving, t.id] }); setTimeout(() => todo.set({ leaving: todo.get().leaving.filter(id => id !== t.id) }), 2500); }
   else todo.set({ leaving: todo.get().leaving.filter(id => id !== t.id) });
@@ -41,10 +48,16 @@ export async function complete(t: Task, done = !t.done) {
 }
 export async function remove(t: Task) {
   const { messageId, id: _, ...input } = t;
-  const undo = messageId === null ? () => void tasks.save({ ...t, id: 0 }, () => call('tasks.save', input)) : () => void attempt(call('messages.setFlag', [messageId], 1));
-  if (!await tasks.remove(t.id, () => messageId === null ? call('tasks.delete', t.id) : call('messages.setFlag', [messageId], 0))) return;
+  if (messageId !== null) {
+    let flag: number | null = null;
+    if (!await tasks.remove(t.id, async () => { flag = await call('messages.setFlag', [messageId], 0); })) return;
+    if (todo.get().selected === t.id) todo.set({ selected: null });
+    offerUndo('Flag removed. The message is still in your mailbox.', flag); return;
+  }
+  const undo = () => void tasks.save({ ...t, id: 0 }, () => call('tasks.save', input));
+  if (!await tasks.remove(t.id, () => call('tasks.delete', t.id))) return;
   if (todo.get().selected === t.id) todo.set({ selected: null });
-  toast(messageId === null ? `Deleted ${t.subject || 'the task'}` : 'Flag removed. The message is still in your mailbox.', { action: { label: 'Undo', run: undo } });
+  toast(`Deleted ${t.subject || 'the task'}`, { action: { label: 'Undo', run: undo } });
 }
 export const openMessage = (t: Task) => { if (t.messageId !== null) void attempt(call('host.openMessage', t.messageId)); };
 
@@ -63,19 +76,12 @@ export function dueMenu(t: Task, anchor: Element): MenuItem[] {
   return [...rest.reverse().map(c => ({ label: c.label, icon: c.icon, shortcut: day.format(c.due!), run: () => void change(t, { due: c.due }) })),
     { label: 'Choose a date…', icon: 'calendar_month', run: () => todo.set({ picking: { task: t, anchor } }) }, 'separator', { label: none!.label, icon: 'dismiss', disabled: t.due === null, run: () => void change(t, { due: null }) }];
 }
-export function dueText(due: number, now: number) {
-  const n = L.daysBetween(now, due), d = new Date(due);
-  if (n === 0) return 'Today';
-  if (n === 1) return 'Tomorrow';
-  if (n === -1) return 'Yesterday';
-  return new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: d.getFullYear() === new Date(now).getFullYear() ? undefined : 'numeric' }).format(due);
-}
 export function taskMenu(t: Task, anchor: Element): MenuItem[] {
   const own = t.messageId === null;
   return [
     ...(own ? [] : [{ label: 'Open message', icon: 'mail_read', run: () => openMessage(t) }]),
     { label: t.done ? 'Mark as not complete' : 'Mark complete', icon: 'checkmark_circle', run: () => void complete(t) },
-    ...(own ? [{ label: 'Due', icon: 'calendar_month', items: dueMenu(t, anchor) }, { label: 'High importance', icon: 'star', checked: t.importance === 2, run: () => void change(t, { importance: t.importance === 2 ? 1 : 2 }) }] : []),
+    ...(own ? [{ label: 'Due', icon: 'calendar_month', items: dueMenu(t, anchor) }, { label: 'High importance', icon: 'star', checked: t.importance === 2, run: () => void change(t, { importance: t.importance === 2 ? 1 : 2 }) }] : [{ label: 'Follow up', icon: 'calendar_month', items: followMenu(t).slice(0, 8) }]),
     'separator', own ? { label: 'Delete', icon: 'delete', danger: true, run: () => void remove(t) } : { label: 'Remove flag', icon: 'flag_off', run: () => void remove(t) },
   ];
 }

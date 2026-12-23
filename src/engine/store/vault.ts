@@ -67,7 +67,7 @@ export class Vault {
     if (existsSync(this.indexFile)) {
       const db = this.openExisting(clean, suspect);
       if (db) return this.ready(db);
-    } else if (!this.backups().length && !this.hasContent() && !existsSync(this.quarantineDir)) {
+    } else if (!this.backups().length && !this.hasContent() && !existsSync(this.quarantineDir) && !existsSync(path.join(path.dirname(this.indexFile), 'profile.json'))) {
       const db = new Db(this.indexFile); migrate(db); return this.ready(db); // brand new mailbox
     }
     this.replace();

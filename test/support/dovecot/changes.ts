@@ -5,6 +5,7 @@ import { after, test } from 'node:test';
 import type { ImapFlow } from 'imapflow';
 import { Composer } from '../../../src/engine/compose.ts';
 import { summarize } from '../../../src/engine/mime.ts';
+import { MailError } from '../../../src/engine/provider.ts';
 import { app, matches, newUser, truth, type App } from './app.ts';
 import { startDovecot, type Flavour, type Seed } from './server.ts';
 
@@ -70,6 +71,33 @@ export async function changes(flavour: Flavour) {
     assert.deepEqual(await real('Later'), ['m1 read flagged']); assert.deepEqual((await real('Work')).sort(), ['Work1 unread', 'Work2 unread']); assert.deepEqual(await real('Archive'), ['m4 unread']);
     assert.deepEqual(await real(flavour === 'full' ? 'Fresher/Inside' : 'Fresher.Inside'), ['m5 unread']); assert.deepEqual(await real('Trash'), ['m6 unread']);
     const inbox = await real('INBOX'); assert.ok(inbox.includes('m3 unread') && inbox.includes('meanwhile unread') && !inbox.includes('m2 unread')); assert.equal(inbox.length, 20 - 6 + 1);
+  });
+
+  test('a folder renamed on a phone while mail was on its way out of it', { skip }, async t => {
+    const { a, c, real, settle } = await begin(t, 3, { Work: 8, Other: 1 }), other = a.folder('Other').id, [w1, w2, w3, w4] = ids(a, 'Work', 'Work1', 'Work2', 'Work3', 'Work4') as [number, number, number, number];
+    a.store.setFlag([w1], 1); a.store.move([w1, w2, w3], other); a.store.setRead([w2], true); a.store.remove([w4]); await c.mailboxRename(`${top}Work`, `${top}Projects`); await settle();
+    assert.deepEqual((await real('Other')).sort(), ['Other1 unread', 'Work1 unread flagged', 'Work2 read', 'Work3 unread']); assert.equal((await real('Projects')).length, 4); assert.deepEqual(await real('Trash'), ['Work4 unread']);
+    assert.deepEqual([w1, w2, w3, w4].map(i => a.store.message(i)?.folderId), [other, other, other, a.role('trash').id], 'the same messages as before');
+  });
+
+  test('a folder deleted on a phone while mail was on its way out of it, or into it', { skip }, async t => {
+    const { a, c, real, settle } = await begin(t, 3, { Work: 30, Other: 1, Later: 1 }), other = a.folder('Other').id, m1 = a.find('Inbox', 'm1').id;
+    a.store.move(a.rows('Work').map(r => r.id), other); a.store.move([m1], a.folder('Later').id); a.store.setFlag([m1], 1); await c.mailboxDelete(`${top}Work`); await c.mailboxDelete(`${top}Later`); await settle();
+    assert.deepEqual(await real('Other'), ['Other1 unread']); assert.deepEqual((await real('INBOX')).sort(), ['m1 unread flagged', 'm2 unread', 'm3 unread']); assert.equal(a.find('Inbox', 'm1').id, m1); assert.equal(a.refused.length, 1);
+  });
+
+  test('a copy the full mailbox refused stays here when the server renumbers its folder', { skip }, async t => {
+    const { a, c, settle } = await begin(t, 1, { Work: 0, Sent: 2 }), sent = a.role('sent');
+    const id = a.store.insert(a.id, sent.id, { subject: 'Contract', from: { name: 'Me', address: 'me@example.com' }, to: [], messageId: '<contract@example.com>', received: START, size: 1, isRead: true, flag: 0, hasAttachments: false });
+    a.store.saveBodies([{ id, raw: Buffer.from('From: Me <me@example.com>\r\nSubject: Contract\r\nMessage-ID: <contract@example.com>\r\n\r\nThe only copy.\r\n') }]);
+    await replace(c, sent.remoteId!); await a.sync(); await a.sync(); assert.deepEqual(a.subjects('Sent'), ['Contract']); assert.match(String(a.store.raw(id)), /The only copy/);
+    a.store.move([id], a.folder('Work').id); await settle(); assert.ok(a.find('Work', 'Contract').uid, 'and moving it is another chance for the server to have it');
+  });
+
+  test('a message the server refuses to move is where it was, with the flag it got since', { skip }, async t => {
+    const { a, settle } = await begin(t, 3), m1 = a.find('Inbox', 'm1').id, run = a.provider.execute.bind(a.provider);
+    a.provider.execute = async op => { if (op.kind === 'move') throw new MailError('rejected', 'The mailbox is full.'); return run(op); };
+    a.store.move([m1], a.folder('Work').id); a.store.setFlag([m1], 1); await settle(); assert.deepEqual([a.find('Inbox', 'm1').id, a.find('Inbox', 'm1').flag, a.rows('Work').length], [m1, 1, 0]);
   });
 
   test('filing a sent message, with its date and marks, exactly once', { skip }, async t => {

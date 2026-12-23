@@ -18,10 +18,10 @@ type Result = { items: Item[]; bad: number; error?: string; aside?: string[] };
 async function ours(file: string, all: boolean): Promise<Result> {
   const { PstReader } = await import('../../src/engine/importers/pst-items.ts'), out: Result = { items: [], bad: 0 };
   try {
-    const r = new PstReader(file, undefined, Date.UTC(2026, 0, 1)), view = (i: PstItem): Item | null => {
+    const r = new PstReader(file), view = (i: PstItem): Item | null => {
       // A message's own words and files. Addresses may differ when what they were looked up in is gone.
       if (i.type === 'message') { const text = Buffer.from(i.raw).toString('latin1'); return [hash(text.replace(/^(?:(?:from|to|cc|bcc|sender):|attendee[;:])[^\r\n]*(\r\n[ \t][^\r\n]*)*\r\n/gim, '').replace(/--=_[\w.-]+|boundary="[^"]*"/g, '')), i.damaged, `${i.path.join('/')}: ${i.meta.subject}`.slice(0, 80)]; }
-      if (i.type === 'events') return [hash(JSON.stringify(i.events.map(e => ({ ...e, organizer: '', attendees: e.attendees.length })))), i.damaged, i.events[0]?.subject ?? ''];
+      if (i.type === 'events') return [hash(JSON.stringify([i.series ?? null, i.events.map(e => ({ ...e, organizer: '', attendees: e.attendees.length }))])), i.damaged, i.events[0]?.subject ?? ''];
       return i.type === 'contact' ? [hash(JSON.stringify(i.contact)), i.damaged, i.contact.name] : i.type === 'task' ? [hash(JSON.stringify(i.task)), i.damaged, i.task.subject] : null;
     };
     for (const i of r.items()) { if (i.type === 'bad') out.bad++; const v = view(i); if (v) out.items.push(v); }

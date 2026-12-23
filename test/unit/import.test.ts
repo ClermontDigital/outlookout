@@ -57,6 +57,16 @@ test('Gmail: labels become folders', async () => {
   const [a] = s.all('Archived'); assert.equal(a!.isRead, true); const inbox = s.store.db.get<{ id: number }>("SELECT id FROM messages WHERE subject='a'")!; assert.deepEqual([s.store.message(inbox.id)!.isRead, s.store.message(inbox.id)!.flag], [false, 1]);
 });
 
+test('a folder of mailboxes: Apple Mail, Thunderbird, and what else lies there', async () => {
+  const s = open(), one = (n: string) => `${MARK}${mail(n)}\n`; file('apple/Work.mbox/mbox', one('w') + one('w2')); file('apple/Work.mbox/table_of_contents', Buffer.from([0, 1, 2])); file('apple/Empty.mbox/mbox', '');
+  file('bird/Inbox', one('i')); file('bird/Inbox.msf', '// <!-- <mdb:mork'); file('bird/Inbox.sbd/Jobs', one('j')); file('bird/Inbox.sbd/Jobs.msf', 'x'); file('bird/Plain.mbox', one('p')); file('bird/Tenders v1.2', one('t')); file('bird/Odd.mbox', Buffer.from('\x89PNG\r\n\x1a\n0000')); file('bird/readme', 'From here on'.slice(5)); mkdirSync(path.join(dir, 'none'));
+  assert.equal((await s.finish(s.jobs.startImport('mbox', [path.join(dir, 'apple/Work.mbox')]))).message, 'Imported 2 messages.');
+  assert.equal((await s.finish(s.jobs.startImport('mbox', [path.join(dir, 'apple')]))).message, 'Imported 2 messages.');
+  const end = await s.finish(s.jobs.startImport('mbox', [path.join(dir, 'bird')])); assert.equal(end.message, 'Imported 4 messages. 1 item could not be read.');
+  assert.deepEqual(s.tree(), { Work: 2, 'apple/Work': 2, 'bird/Inbox': 1, 'bird/Inbox/Jobs': 1, 'bird/Plain': 1, 'bird/Tenders v1.2': 1 });
+  assert.equal((await s.finish(s.jobs.startImport('mbox', [path.join(dir, 'none')]))).message, 'There is no mailbox in that folder.');
+});
+
 test('importing again adds nothing, even after the file was used elsewhere, and a second file with the same name stays separate', async () => {
   const s = open(), text = `${MARK}Status: O\n${mail('a')}\n${MARK}${mail('b')}\n`, p = file('one/Mail.mbox', text);
   await s.finish(s.jobs.startImport('mbox', [p])); writeFileSync(p, text.replace('Status: O', 'Status: RO') + `${MARK}${mail('c')}\n`);

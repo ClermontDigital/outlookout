@@ -1,6 +1,6 @@
 .cw { display: flex; flex-direction: column; height: 100%; min-width: 0; background: var(--app-bg); }
-.cw-title { display: flex; flex: none; align-items: center; justify-content: center; height: var(--title-h); padding: 0 138px 0 14px; background: var(--title-bg); color: var(--title-fg); font-family: var(--font-brand); app-region: drag; }
-.cw-title.mac { padding: 0 84px; } .cw-title > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cw-title { display: flex; flex: none; align-items: center; justify-content: center; height: var(--title-h); padding: 0 calc(138px / var(--text-size, 1)) 0 14px; background: var(--title-bg); color: var(--title-fg); font-family: var(--font-brand); app-region: drag; }
+.cw-title.mac { padding: 0 calc(84px / var(--text-size, 1)); } .cw-title > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cw .ribbon { flex: none; }
 .cw-card { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; margin: var(--gap) var(--gap) 0; background: var(--reading-bg); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
 :root[data-skin=classic] .cw-card { border-width: 0; } :root[data-skin=soft] .cw-card { border-color: transparent; box-shadow: var(--shadow); }
@@ -14,6 +14,8 @@
 .cw-head { display: flex; flex: none; gap: 10px; max-height: 45%; padding: 10px 14px 4px 12px; overflow: auto; }
 .cw-send { display: flex; flex: none; flex-direction: column; align-items: center; justify-content: center; gap: 4px; width: 64px; height: 68px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--ribbon-bg); position: sticky; top: 0; }
 .cw-send > svg { color: var(--accent); } .cw-send:hover:not(:disabled) { background: var(--hover); border-color: var(--accent); }
+.cw-sends { position: sticky; top: 0; display: flex; flex: none; flex-direction: column; height: max-content; } .cw-sends .cw-send { position: static; border-radius: var(--radius) var(--radius) 0 0; }
+.cw-later { display: grid; place-items: center; height: 18px; margin-top: -1px; padding: 0; border: 1px solid var(--border); border-radius: 0 0 var(--radius) var(--radius); background: var(--ribbon-bg); color: var(--text2); } .cw-later:hover:not(:disabled) { background: var(--hover); border-color: var(--accent); }
 .cw-fields { flex: 1; min-width: 0; }
 .cw-row { display: flex; align-items: flex-start; gap: 8px; min-height: 34px; padding: 2px 0; }
 .cw-label { flex: none; width: 66px; height: 29px; padding: 0 6px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--ribbon-bg); text-align: center; line-height: 27px; } button.cw-label:hover { background: var(--hover); }
@@ -31,14 +33,14 @@
 .cw-suggest li { display: flex; align-items: center; gap: 10px; padding: 5px 8px; border-radius: var(--radius); } .cw-suggest li[aria-selected=true] { background: var(--selected); } .cw-suggest li > span:last-child { min-width: 0; } .cw-suggest b, .cw-suggest small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; } .cw-suggest small { color: var(--text2); font-size: 12px; }
 
 .cw-files { display: flex; flex: none; flex-wrap: wrap; gap: 6px; max-height: 112px; margin: 4px 0 0; padding: 4px 14px 6px 12px; overflow: auto; list-style: none; }
-.cw-files li { display: flex; align-items: center; gap: 8px; width: 216px; height: 42px; padding: 0 4px 0 8px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--pane-bg); } .cw-files li:hover { background: var(--hover); } .cw-files li > svg { flex: none; color: var(--accent); } .cw-files li > span { flex: 1; min-width: 0; } .cw-files b, .cw-files small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; line-height: 1.25; } .cw-files small { font-size: 12px; color: var(--text2); } .cw-files .busy { color: var(--text2); }
+.cw-files li { display: flex; align-items: center; gap: 4px; width: 216px; height: 42px; padding: 0 4px 0 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--pane-bg); } .cw-files li:hover { background: var(--hover); } .cw-file { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; height: 100%; padding: 0 0 0 8px; border: 0; border-radius: var(--radius); background: none; color: inherit; text-align: left; } .cw-files li:has(.cw-file:focus) { background: var(--selected); } .cw-file > svg { flex: none; color: var(--accent); } .cw-file > svg.unsafe { color: var(--danger); } .cw-file > span, .cw-files .busy > span { flex: 1; min-width: 0; } .cw-files b, .cw-files small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; line-height: 1.25; } .cw-files small { font-size: 12px; color: var(--text2); } .cw-files .busy { padding-left: 8px; color: var(--text2); }
 
 /* In a short window the address lines and the text scroll together, so neither is squeezed out. */
 @media (max-height: 580px) { .cw-card { overflow: auto; } .cw-head { max-height: none; } .cw .cw-page { flex: 1 0 auto; overflow: visible; } .cw-notice.bad { position: sticky; top: 0; bottom: 0; z-index: 2; } }
 
 /* The page being written. Containment keeps quoted mail from drawing over the rest of the window. */
 .cw-page { flex: 1; min-height: 90px; padding: 14px 18px 40px; overflow: auto; outline: 0; color: #000; background: #fff; color-scheme: light; contain: paint; isolation: isolate; line-height: normal; overflow-wrap: break-word; }
-.cw-page :where(p, h1, h2, h3, h4, h5, h6, blockquote, ul, ol, dl, pre, figure) { margin: revert; } .cw-page :where(*) { box-sizing: revert; } .cw-page a { color: #0563c1; } .cw-page img { max-width: 100%; height: auto; } .cw-page img[data-remote] { min-width: 24px; min-height: 24px; border: 1px dashed #8a8a8a; background: #f3f3f3; }
+.cw-page :where(p, h1, h2, h3, h4, h5, h6, blockquote, ul, ol, dl, pre, figure) { margin: revert; } .cw-page, .cw-page :where(p, div, li, td, th, h1, h2, h3, h4, h5, h6, blockquote, pre):not([dir], [dir] *) { unicode-bidi: plaintext; } .cw-page :where(*) { box-sizing: revert; } .cw-page a { color: #0563c1; } .cw-page img { max-width: 100%; height: auto; } .cw-page img[data-remote] { min-width: 24px; min-height: 24px; border: 1px dashed #8a8a8a; background: #f3f3f3; }
 .cw-page.small { min-height: 130px; max-height: 260px; padding: 10px 12px; border: 1px solid var(--border); border-top: 0; border-radius: 0 0 var(--radius) var(--radius); }
 .cw-page ::selection { background: #b3d7ff; color: #000; }
 /* Dark themes: turn the light page over instead of recolouring it, so what's sent stays black on white. Pictures are turned back. */

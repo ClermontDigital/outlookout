@@ -12,6 +12,7 @@ import { checksum, PstFile, signature } from '../../src/engine/importers/pst-fil
 import { DAMAGED, PstReader, RECOVERED, type PstItem } from '../../src/engine/importers/pst-items.ts';
 import { streamPst } from '../../src/engine/importers/worker-client.ts';
 import { MailStore } from '../../src/engine/store/mailstore.ts';
+import { Pim } from '../../src/engine/store/pim.ts';
 import type { JobProgress } from '../../src/shared/types.ts';
 import { ansi, bin, bool, int, PUBLIC, text, time, writePst, type Item, type Layout, type Props, type Pst } from '../support/pst-writer.ts';
 
@@ -20,7 +21,7 @@ let n = 0; const save = (b: Buffer, name = `t${++n}.pst`) => { const p = path.jo
 const SENT = Date.UTC(2015, 5, 9, 1, 2, 3), DAY = 86_400_000;
 const person = (name: string, address: string, kind = 1): Props => ({ 0x3001: text(name), 0x3002: text('SMTP'), 0x3003: text(address), 0x39fe: text(address), 0xc15: int(kind) });
 const note = (subject: string, more: Props = {}, rest: Partial<Item> = {}): Item => ({ props: { 0x1a: text('IPM.Note'), 0x37: text(subject), 0x39: time(SENT), 0xe06: time(SENT + 5000), 0xe07: int(1), 0x42: text('Ann'), 0x64: text('SMTP'), 0x65: text('ann@example.com'), 0x1000: text(`Body of ${subject}\r\n`), ...more }, to: [person('Bob', 'bob@example.com')], ...rest });
-const read = (spec: Pst | Buffer) => { const r = new PstReader(save(Buffer.isBuffer(spec) ? spec : writePst(spec)), undefined, SENT); try { return { items: [...r.items()], plan: r.plan }; } finally { r.close(); } };
+const read = (spec: Pst | Buffer) => { const r = new PstReader(save(Buffer.isBuffer(spec) ? spec : writePst(spec))); try { return { items: [...r.items()], plan: r.plan }; } finally { r.close(); } };
 const mails = (items: PstItem[]) => items.filter(i => i.type === 'message');
 const one = async (item: Item) => { const [m] = mails(read({ folders: [{ name: 'Inbox', items: [item] }] }).items); assert.ok(m, 'a message'); return { ...m, mail: await simpleParser(Buffer.from(m.raw), { skipImageLinks: true, skipTextToHtml: true, skipHtmlToText: true }), text: Buffer.from(m.raw).toString('latin1') }; };
 const noise = (length: number, seed = 1) => { const b = Buffer.alloc(length); for (let i = 0; i < length; i++) { seed = (seed * 1103515245 + 12345) % 2147483648; b[i] = seed >> 16; } return b; };
@@ -86,9 +87,9 @@ const pim: Pst = { names, folders: [
   { name: 'Hidden', hidden: true, items: [note('no')] }, { name: 'Quick Step Settings', kind: 'IPF.Configuration', items: [note('no')] }] };
 
 test('calendar, contacts and tasks', () => {
-  const { items } = read(pim), [series, holiday] = items.filter(i => i.type === 'events').map(i => i.events), at = (y: number, m: number, d: number, h = 0, min = 0) => Date.UTC(y, m, d, h, min);
-  assert.deepEqual(series!.map(e => [e.subject, e.start, e.end]), [['Stand-up', at(2015, 9, 20, 8), at(2015, 9, 20, 8, 30)], ['Stand-up', at(2015, 9, 27, 9), at(2015, 9, 27, 9, 30)], ['Later', at(2015, 10, 10, 14), at(2015, 10, 10, 15)], ['Stand-up', at(2015, 10, 17, 9), at(2015, 10, 17, 9, 30)]], 'summer time ends between the first two'); assert.equal(series![0]!.location, 'Room 1'); assert.equal(series![0]!.reminderMinutes, 10);
-  assert.deepEqual([holiday![0]!.allDay, new Date(holiday![0]!.start).toDateString(), new Date(holiday![0]!.end).toDateString(), new Date(holiday![0]!.start).getHours()], [true, 'Fri Dec 25 2015', 'Sat Dec 26 2015', 0]);
+  const { items } = read(pim), [first, second] = items.filter(i => i.type === 'events'), series = first!.events, holiday = second!.events, at = (y: number, m: number, d: number, h = 0, min = 0) => Date.UTC(y, m, d, h, min);
+  assert.deepEqual(series.map(e => [e.subject, e.start, e.end, e.day]), [['Stand-up', at(2015, 9, 20, 8), at(2015, 9, 20, 8, 30), undefined], ['Later', at(2015, 10, 10, 14), at(2015, 10, 10, 15), at(2015, 10, 10) / DAY]]); assert.deepEqual(first!.series, { rule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=TU;WKST=SU;UNTIL=20151117', zone: 'Europe/Dublin', skip: [at(2015, 10, 3) / DAY] }); assert.equal(second!.series, undefined); assert.equal(series[0]!.location, 'Room 1'); assert.equal(series[0]!.reminderMinutes, 10);
+  assert.deepEqual([holiday[0]!.allDay, new Date(holiday[0]!.start).toDateString(), new Date(holiday[0]!.end).toDateString(), new Date(holiday[0]!.start).getHours()], [true, 'Fri Dec 25 2015', 'Sat Dec 26 2015', 0]);
   const c = items.find(i => i.type === 'contact')!.contact, t = items.find(i => i.type === 'task')!.task; assert.deepEqual([c.name, c.company, c.emails, c.phones], ['Ann Lee', 'Lee & Co', ['ann@example.com'], [{ label: 'Mobile', number: '0400 000 000' }]]); assert.deepEqual([t.subject, new Date(t.due!).toDateString(), t.done], ['Call Bob', 'Wed Jul 01 2015', true]);
   assert.deepEqual(mails(items).map(m => [m.meta.subject, m.meta.categories]), [['tagged', ['AB', 'CD']]]); assert.deepEqual(items.filter(i => i.type === 'folder').map(i => i.path[0]), ['Inbox']);
 });
@@ -158,7 +159,7 @@ test('hostile messages: megabytes made to trip up a pattern take no longer than 
     'at signs in a contact': { props: { 0x1a: text('IPM.Contact'), 0x3001: text('A'), 0x3003: text(`${x('@')} `), 0x39fe: text(`${x('@')} `) } }, 'the notes of an entry': { props: { 0x1a: text('IPM.Appointment'), 0x37: text('A'), 0x60: time(SENT), 0x61: time(SENT + 1), 0x1013: bin(Buffer.from(x('<meta'))), 0x3fde: int(65001) } },
   };
   for (const [name, item] of Object.entries(cases)) {
-    const file = save(writePst({ names, folders: [{ name: 'Inbox', items: [item] }] })), started = performance.now(), r = new PstReader(file, undefined, SENT); let got: PstItem[]; try { got = [...r.items()]; } finally { r.close(); }
+    const file = save(writePst({ names, folders: [{ name: 'Inbox', items: [item] }] })), started = performance.now(), r = new PstReader(file); let got: PstItem[]; try { got = [...r.items()]; } finally { r.close(); }
     const took = performance.now() - started; assert.ok(took < 5000, `${name}: ${Math.round(took)} ms`); assert.ok(got.every(i => i.type !== 'bad' && !('damaged' in i && i.damaged)), name);
   }
 });
@@ -173,7 +174,10 @@ const fresh = () => { const store = new MailStore(path.join(dir, `store-${++n}`)
 test('a whole import through the worker, twice, leaving the original untouched', async () => {
   const s = fresh(), spec = many(); spec.folders.push(...pim.folders); spec.names = pim.names; spec.password = 12345; const file = save(writePst(spec), 'Old mail.pst'); utimesSync(file, 1000, 1000); const before = createHash('md5').update(readFileSync(file)).digest('hex');
   let end = await s.run(file); assert.equal(end.state, 'done', end.message); assert.equal(end.message, 'Imported 351 messages, 2 calendar entries, 1 contact and 1 task.'); assert.deepEqual(s.tree(), { 'Old mail/Inbox': 301, 'Old mail/Sent Items': 50 }); assert.equal(end.total, 351);
-  assert.equal(s.store.db.get('SELECT COUNT(*) n FROM events')!.n, 5); assert.equal(s.store.db.get('SELECT COUNT(*) n FROM events WHERE reminded=0')!.n, 0, 'no reminders for things long past');
+  const cal = new Pim(s.store), at = (m: number, d: number, h: number, min = 0) => Date.UTC(2015, m, d, h, min), days = () => cal.events(at(8, 1, 0), at(10, 30, 0)).map(e => [e.subject, e.start, e.end]);
+  assert.deepEqual(days(), [['Stand-up', at(9, 20, 8), at(9, 20, 8, 30)], ['Stand-up', at(9, 27, 9), at(9, 27, 9, 30)], ['Later', at(10, 10, 14), at(10, 10, 15)], ['Stand-up', at(10, 17, 9), at(10, 17, 9, 30)]], 'summer time ends between the first two');
+  assert.equal(s.store.db.get('SELECT COUNT(*) n FROM events')!.n, 3, 'a series is kept as one'); assert.equal(cal.dueReminders(Date.now()).length, 0, 'no reminders for things long past');
+  const { repeat, changed, zone } = cal.eventSeries(cal.events(at(9, 20, 0), at(9, 21, 0))[0]!.id); assert.deepEqual([repeat!.every, repeat!.days, repeat!.until, changed, zone], ['week', [2], '2015-11-17', 2, 'Europe/Dublin']);
   end = await s.run(file); assert.equal(end.message, 'Nothing new was found. 355 duplicates were left out.'); assert.deepEqual(s.tree(), { 'Old mail/Inbox': 301, 'Old mail/Sent Items': 50 });
   assert.equal(createHash('md5').update(readFileSync(file)).digest('hex'), before); assert.equal(statSync(file).mtimeMs, 1_000_000); assert.ok(s.jobs.filter(j => j.state === 'running').length < 60); s.store.close();
 });

@@ -1,9 +1,11 @@
 import { statfs } from 'node:fs/promises';
 import type { AccountStatus, LookoutEvent } from '../shared/types.ts';
+import { ago, LONGEST } from './clock.ts';
 import { MailError, type Context, type Envelope, type Provider } from './provider.ts';
 import { isDamage, isStorage, trouble, type Row } from './store/db.ts';
 import type { FolderRec, MailStore, Secret } from './store/mailstore.ts';
 import { parseMail } from './mime.ts';
+import { Refusals } from './refusals.ts';
 import { Rules } from './rules.ts';
 
 export interface ManagerOptions {
@@ -30,6 +32,9 @@ class Runner {
   private wantQuick = false;
   private lastFull = 0;
   private urgent: number[] = [];
+  private refusals = new Refusals();
+  /** Messages someone opened that couldn't be fetched, and when that was. They go first when it's time to try again. */
+  private missed = new Map<number, number>();
   private awaitingRules = new Set<number>();
   private finished: Promise<unknown> = Promise.resolve();
   private secretCache: Secret | null = null;
@@ -65,8 +70,21 @@ class Runner {
     await Promise.race([this.drop(), sleep(1000)]); await Promise.race([this.finished, sleep(2000)]);
   }
   /** Something needs doing now: a local change to send, or the person pressed Send/Receive. */
-  wake(what: 'ops' | 'quick' | 'full') { if (what === 'full') this.wantFull = true; if (what === 'quick') this.wantQuick = true; this.nudge.abort(); this.bodyNudge.abort(); }
-  fetchSoon(id: number) { this.urgent = [id, ...this.urgent.filter(x => x !== id)].slice(0, 20); this.bodyNudge.abort(); }
+  wake(what: 'ops' | 'quick' | 'full') {
+    if (what === 'full') {
+      this.wantFull = true; this.refusals.forget(); this.o.store.retryBodies(this.id);
+      const again = [...this.missed.keys()].reverse(); this.missed.clear();
+      for (const id of again) this.o.store.onChange({ body: id }); // whoever is looking at it asks for it
+    }
+    if (what === 'quick') this.wantQuick = true;
+    this.nudge.abort(); this.bodyNudge.abort();
+  }
+  /** False if that failed just now, so there is something to say instead of another try. */
+  fetchSoon(id: number): boolean {
+    if (performance.now() - (this.missed.get(id) ?? -Infinity) < 30_000) return false;
+    this.urgent = [id, ...this.urgent.filter(x => x !== id)].slice(0, 20); this.bodyNudge.abort();
+    return true;
+  }
   signedIn() { this.secretCache = null; void this.drop(); this.wake('full'); }
 
   private setStatus(s: Partial<AccountStatus>) {
@@ -102,7 +120,7 @@ class Runner {
       try {
         const p = await this.use();
         await this.flush();
-        const full = this.wantFull || Date.now() - this.lastFull > FULL_EVERY;
+        const full = this.wantFull || ago(this.lastFull) > FULL_EVERY;
         if (full || this.wantQuick || !this.nudgedForOpsOnly) {
           this.wantFull = this.wantQuick = false;
           if (full) this.setStatus({ state: 'syncing', message: this.lastFull ? 'Checking for mail…' : 'Downloading your mail…' });
@@ -165,6 +183,10 @@ class Runner {
     if (fresh.length && this.o.store.settings().notifications) this.o.emit({ type: 'new-mail', messages: fresh });
   }
 
+  private next(limit: number) {
+    const { store } = this.o, resting = this.refusals.resting(), first = this.missed.size ? store.wanted(this.id, 20, resting, [...this.missed.keys()]) : [];
+    return first.length ? first : store.wanted(this.id, limit, resting);
+  }
   /** Fill in message content in the background, newest first, with whatever is on screen jumping the queue. */
   private async bodies() {
     const { signal } = this.stopper, { store } = this.o, lanes = store.account(this.id).kind === 'graph' ? 3 : 8;
@@ -173,7 +195,7 @@ class Runner {
       this.bodyNudge = new AbortController();
       const urgent = store.messages(this.urgent.splice(0)).filter(m => m.bodyState !== 1 && m.remoteId);
       if (count++ % 20 === 0) { const d = await statfs(store.dir); low = d.bavail * d.bsize < 1.5 * 2 ** 30; if (low) this.setStatus({ message: 'This computer is almost out of disk space, so older messages are not being downloaded.' }); }
-      const batch = urgent.length ? urgent : low || this.status.state === 'auth' ? [] : store.wanted(this.id, lanes * 8);
+      const batch = urgent.length ? urgent : low || this.status.state === 'auth' || this.refusals.paused ? [] : this.next(lanes * 8);
       if (!batch.length) { await sleep(30_000, AbortSignal.any([signal, this.bodyNudge.signal])); continue; }
       const queue = [...batch], done: { id: number; raw: Buffer }[] = [];
       let pause = 0;
@@ -181,13 +203,14 @@ class Runner {
       await Promise.all(Array.from({ length: Math.min(lanes, queue.length) }, async () => {
         for (let m = queue.shift(); m && !pause && !signal.aborted; m = queue.shift()) {
           if (this.urgent.length) { queue.length = 0; }
-          try { done.push({ id: m.id, raw: await (await this.use()).fetchBody(m) }); if (urgent.length || done.length >= 8 || done.reduce((n, d) => n + d.raw.length, 0) > 8e6) save(); }
+          if (!urgent.length && (this.refusals.paused || this.refusals.resting().includes(m.folderId))) continue;
+          try { done.push({ id: m.id, raw: await (await this.use()).fetchBody(m) }); this.refusals.answered(m.id, m.folderId); this.missed.delete(m.id); if (urgent.length || done.length >= 8 || done.reduce((n, d) => n + d.raw.length, 0) > 8e6) save(); }
           catch (e) {
             if (isStorage(e)) { pause = 1; throw e; }
             const err = e instanceof MailError ? e : new MailError('retry', 'This message could not be downloaded. Trying again shortly.');
-            if (err.kind === 'gone') store.bodyFailed(m.id, 'This message is no longer on the server.');
-            else if (err.kind === 'rejected') store.bodyFailed(m.id, err.message);
-            else { if (urgent.length) store.bodyFailed(m.id, err.message, 15_000); else if (err.kind === 'retry') store.bodyFailed(m.id, err.message, 60_000); pause = err.retryAfter ?? (err.kind === 'retry' ? 1000 : 15_000); }
+            if (urgent.length) { this.missed.delete(m.id); this.missed.set(m.id, performance.now()); if (this.missed.size > 20) this.missed.delete(this.missed.keys().next().value!); }
+            if (err.kind === 'gone' || err.kind === 'rejected') store.bodyFailed(m.id, err.kind === 'gone' ? 'This message is no longer on the server.' : err.message, this.refusals.refused(m.id, m.folderId));
+            else { if (urgent.length) store.bodyFailed(m.id, err.message, err.retryAfter ?? 15_000); else if (err.kind === 'retry') store.bodyFailed(m.id, err.message, 60_000); pause = err.retryAfter ?? (err.kind === 'retry' ? 1000 : 15_000); }
           }
         }
       }));
@@ -208,7 +231,7 @@ class Runner {
     this.swept = true;
     while (!signal.aborted) {
       this.writeResults(); this.fileAccepted();
-      const o = this.closing ? undefined : store.db.get<Row>("SELECT * FROM outbox WHERE account_id=? AND state='queued' AND send_after<=? ORDER BY send_after LIMIT 1", this.id, Date.now());
+      const o = this.closing ? undefined : store.due(this.id)[0];
       if (!o) { await sleep(1000, signal); continue; }
       const id = o.message_id as number, envelope = JSON.parse(o.envelope) as Envelope, raw = store.raw(id);
       if (!raw) { again(id, 'failed', 'The contents of this message could not be read.'); continue; }
@@ -220,7 +243,7 @@ class Runner {
         const err = e as MailError & { uncertain?: boolean };
         if (err.uncertain) again(id, 'uncertain', 'The connection dropped just as this was being sent, so it may or may not have gone. Check Sent Items before sending it again.');
         else if (err.kind === 'rejected' || err.kind === 'gone') again(id, 'failed', err.message);
-        else again(id, 'queued', err.kind ? err.message : 'This could not be sent yet. Trying again shortly.', err.retryAfter ?? Math.min(5000 * 2 ** Math.min(o.attempts, 6), 5 * 60_000));
+        else again(id, 'queued', err.kind ? err.message : 'This could not be sent yet. Trying again shortly.', Math.min(err.retryAfter ?? 5000 * 2 ** Math.min(o.attempts, 6), err.retryAfter ? LONGEST : 5 * 60_000));
         if (err.kind === 'auth') this.setStatus({ state: 'auth', message: err.message });
       } finally { this.sending = null; }
       this.fileAccepted();
@@ -265,6 +288,6 @@ export class Manager {
   async stop() { await Promise.all([...this.runners.values()].map(r => r.stop())); }
   status(id: string): AccountStatus { return this.runners.get(id)?.status ?? { state: 'idle' }; }
   wake(what: 'ops' | 'quick' | 'full', id?: string) { for (const [k, r] of this.runners) if (!id || k === id) r.wake(what); }
-  fetchSoon(accountId: string, messageId: number) { this.runners.get(accountId)?.fetchSoon(messageId); }
+  fetchSoon(accountId: string, messageId: number): boolean { return this.runners.get(accountId)?.fetchSoon(messageId) ?? false; }
   signedIn(id: string) { const r = this.runners.get(id); if (r) r.signedIn(); else this.add(id); }
 }

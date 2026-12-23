@@ -30,20 +30,20 @@ function Result({ job, noun, done }: { job: JobProgress; noun: string; done: str
 }
 const over = (j: JobProgress | null): j is JobProgress => !!j && j.state !== 'running';
 
-const KINDS = { pst: ['Outlook data file', '.pst or .ost, including ones Outlook says are damaged', 'database'], mbox: ['Mailbox file', '.mbox, from Thunderbird, Apple Mail or Gmail', 'mail_multiple'], eml: ['Single messages', '.eml files', 'mail'] } as const;
+const KINDS = { pst: ['Outlook data file', '.pst or .ost, including ones Outlook says are damaged', 'database'], mbox: ['Mailbox file', '.mbox from Gmail, or a folder from Thunderbird or Apple Mail', 'mail_multiple'], eml: ['Single messages', '.eml files, or a folder full of them', 'mail'] } as const;
 type Kind = keyof typeof KINDS;
 
 export function Import({ kind: asked, onClose }: { kind?: Kind; onClose: () => void }) {
   const { job, id, follow } = useJob();
   const [kind, setKind] = useState<Kind>(asked ?? 'pst'), [error, setError] = useState('');
-  const start = async () => {
+  const start = async (folder = false) => {
     setError('');
-    try { const files = await call('host.pickFiles', kind); if (files.length) follow(await call('import.start', kind, files.map(f => f.path))); } catch (e) { setError((e as Error).message); }
+    try { const files = await call('host.pickFiles', kind, folder); if (files.length) follow(await call('import.start', kind, files.map(f => f.path))); } catch (e) { setError((e as Error).message); }
   };
   if (id) return <Dialog title="Import mail" width={500} onClose={onClose} footer={over(job) ? <><Button onClick={() => follow(null)}>Import more</Button><Button primary autoFocus onClick={onClose}>Done</Button></> : <><Button onClick={() => void attempt(call('jobs.cancel', id))}>Stop</Button><Button primary onClick={onClose}>Continue in the background</Button></>}>
     {over(job) ? <Result job={job} noun="messages" done="Import finished" /> : <Progress job={job} noun="messages" />}
   </Dialog>;
-  return <Dialog title="Import mail" width={500} onClose={onClose} footer={<><Button onClick={onClose}>Cancel</Button><Button primary onClick={() => void start()}>Choose files…</Button></>}>
+  return <Dialog title="Import mail" width={500} onClose={onClose} footer={<><Button onClick={onClose}>Cancel</Button>{kind !== 'pst' && <Button onClick={() => void start(true)}>Choose a folder…</Button>}<Button primary onClick={() => void start()}>Choose files…</Button></>}>
     <p className="lead">The files you choose are only read, never changed.</p>
     <div role="radiogroup" aria-label="What to import" className="choices">{(Object.keys(KINDS) as Kind[]).map(k => <label key={k} className="choice"><input type="radio" name="kind" checked={k === kind} onChange={() => setKind(k)} /><Icon name={KINDS[k][2]} size={24} /><span><b>{KINDS[k][0]}</b><small>{KINDS[k][1]}</small></span></label>)}</div>
     {error && <p className="field-error" role="alert">{error}</p>}

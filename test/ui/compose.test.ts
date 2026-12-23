@@ -1,6 +1,6 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { ElectronApplication, Page } from 'playwright-core';
@@ -204,18 +204,65 @@ test('a draft that is only looked at stays exactly as it was saved', async () =>
   await call(main, 'compose.discard', id);
 });
 
+/** What the next file dialog answers, in place of a person choosing something in it. */
+const choose = (...filePaths: string[]) => app.evaluate(({ dialog }, filePaths) => { const real = dialog.showOpenDialog; Object.assign(dialog, { showOpenDialog: async () => { Object.assign(dialog, { showOpenDialog: real }); return { canceled: false, filePaths }; } }); }, filePaths);
+
 test('files dropped on the window are attached; a promised attachment is asked about', async () => {
   const { w, id } = await open({ mode: 'new', to: [{ name: 'Ana', address: 'ana@example.com' }] });
   await w.getByRole('textbox', { name: 'Subject' }).fill('Plans');
   await text(w).click(); await text(w).pressSequentially('The plan is attached.');
   await w.keyboard.press(`${MOD}+Enter`);
-  await w.getByRole('heading', { name: 'Did you forget an attachment?' }).waitFor();
-  await w.getByRole('button', { name: 'Don’t send' }).click();
+  const forgot = w.getByRole('heading', { name: 'Did you forget an attachment?' }); await forgot.waitFor();
+  // Enter is what a hurried person presses, so it must not send.
+  assert.equal(await w.evaluate(() => document.activeElement?.textContent), 'Don’t send');
+  await w.keyboard.press('Enter'); await forgot.waitFor({ state: 'detached' });
+  // The file can be attached from there, and the message waits to be looked over.
+  const dir = mkdtempSync(path.join(tmpdir(), 'lookout-attach-')), file = path.join(dir, 'chosen.txt'); writeFileSync(file, 'the plan');
+  await choose(file); await w.keyboard.press(`${MOD}+Enter`); await w.getByRole('button', { name: 'Attach a file…' }).click();
+  await w.locator('.cw-files').getByText('chosen.txt').waitFor(); await forgot.waitFor({ state: 'detached' });
+  assert.equal((await call<MessageRow>(main, 'messages.get', id)).isDraft, true, 'it is still being written');
+  await w.getByRole('button', { name: 'Remove chosen.txt' }).click(); await until('it to go', async () => !(await call<Draft>(main, 'compose.load', id)).attachments.length);
+  rmSync(dir, { recursive: true, force: true });
   await w.locator('.cw-head').evaluate(el => { const d = new DataTransfer(); d.items.add(new File(['hello'], 'plan.txt', { type: 'text/plain' })); el.dispatchEvent(new DragEvent('drop', { dataTransfer: d, bubbles: true, cancelable: true })); });
   await w.locator('.cw-files').getByText('plan.txt').waitFor();
   assert.deepEqual((await call<Draft>(main, 'compose.load', id)).attachments.map(a => [a.name, a.size]), [['plan.txt', 5]]);
   await w.getByRole('button', { name: 'Remove plan.txt' }).click();
   await until('it to go', async () => !(await call<Draft>(main, 'compose.load', id)).attachments.length);
+  await call(main, 'compose.discard', id); await w.close({ runBeforeUnload: false });
+});
+
+test('an attached file can be opened, saved and removed before the message goes', async () => {
+  const opened = () => app.evaluate(() => (globalThis as { opened?: string[] }).opened!);
+  await app.evaluate(({ shell }) => { const g = globalThis as { opened?: string[]; realOpen?: unknown }; g.opened = []; g.realOpen = shell.openPath; Object.assign(shell, { openPath: async (f: string) => { g.opened!.push(f); return ''; } }); });
+  const { w, id } = await open({ mode: 'new' }), drop = (...names: string[]) => w.locator('.cw-head').evaluate((el, names) => { const d = new DataTransfer(); for (const n of names) d.items.add(new File([`this is ${n}`], n)); el.dispatchEvent(new DragEvent('drop', { dataTransfer: d, bubbles: true, cancelable: true })); }, names);
+  await drop('plan.pdf', 'setup.exe', 'notes.txt'); await until('the files', async () => await w.locator('.cw-file').count() === 3);
+  const file = (n: string) => w.getByRole('button', { name: new RegExp(`^${n}`) }), focused = () => w.evaluate(() => document.activeElement?.querySelector('b')?.textContent ?? document.activeElement?.getAttribute('aria-label'));
+
+  await file('plan.pdf').click(); await w.waitForTimeout(150);
+  assert.deepEqual(await opened(), [], 'one click only selects');
+  await file('plan.pdf').dblclick(); await until('the file to open', async () => (await opened()).length === 1);
+  assert.equal(path.basename((await opened())[0]!), 'plan.pdf'); assert.equal(readFileSync((await opened())[0]!, 'utf8'), 'this is plan.pdf', 'what is opened is what will be sent');
+  await w.keyboard.press('Enter'); await until('Enter to open it', async () => (await opened()).length === 2);
+
+  // The same rule as for files other people send: what could start a program has to be saved first.
+  await file('setup.exe').dblclick(); const menu = w.getByRole('menu'); await menu.waitFor();
+  assert.equal(await menu.getByRole('menuitem', { name: 'Open' }).getAttribute('aria-disabled'), 'true');
+  await assert.rejects(call(main, 'host.openAttached', id, (await call<Draft>(main, 'compose.load', id)).attachments[1]!.id), /could be unsafe/);
+  await w.keyboard.press('Escape'); assert.equal((await opened()).length, 2);
+
+  const dir = mkdtempSync(path.join(tmpdir(), 'lookout-save-')), to = path.join(dir, 'kept.txt');
+  await app.evaluate(({ dialog }, filePath) => { const real = dialog.showSaveDialog; Object.assign(dialog, { showSaveDialog: async () => { Object.assign(dialog, { showSaveDialog: real }); return { canceled: false, filePath }; } }); }, to);
+  await file('notes.txt').click({ button: 'right' }); await w.getByRole('menuitem', { name: 'Save as…' }).click();
+  await w.getByText(`Saved to ${to}`).waitFor(); assert.equal(readFileSync(to, 'utf8'), 'this is notes.txt'); rmSync(dir, { recursive: true, force: true });
+
+  await file('setup.exe').focus(); await w.keyboard.press('Delete'); await until('it to go', async () => await w.locator('.cw-file').count() === 2);
+  assert.equal(await focused(), 'notes.txt', 'the focus goes to the next file');
+  await file('notes.txt').click({ button: 'right' }); await w.getByRole('menuitem', { name: 'Remove' }).click(); await until('it to go', async () => await w.locator('.cw-file').count() === 1);
+  await until('the focus', async () => await focused() === 'plan.pdf');
+  await w.keyboard.press('Backspace'); await until('the last one to go', async () => !await w.locator('.cw-file').count());
+  assert.equal(await focused(), 'Message', 'and to the text when none are left');
+  assert.deepEqual((await call<Draft>(main, 'compose.load', id)).attachments, []);
+  await app.evaluate(({ shell }) => { Object.assign(shell, { openPath: (globalThis as { realOpen?: unknown }).realOpen }); });
   await call(main, 'compose.discard', id); await w.close({ runBeforeUnload: false });
 });
 
@@ -247,6 +294,48 @@ test('sending can be undone from the main window', async () => {
   assert.equal((await text(back).innerText()).trim(), 'Lunch?');
   assert.deepEqual(await back.locator('.cw-token > span').allInnerTexts(), ['Ana']);
   await call(main, 'compose.discard', Number(new URL(back.url()).searchParams.get('id')) || id); await back.close({ runBeforeUnload: false });
+});
+
+test('a message can be sent later: it waits in the Outbox, says when it goes, and the time can be changed or the message taken back', async () => {
+  const outbox = (await folder('outbox')).find(f => f.name === 'Outbox')!, sendAt = async () => (await call<MessageRow | null>(main, 'messages.get', id))?.sendAt;
+  const { w, id } = await open({ mode: 'new', to: [{ name: 'Ana', address: 'ana@example.com' }] }), dialog = w.locator('dialog[open]');
+  await text(w).click(); await text(w).pressSequentially('Happy new year!');
+  // The same questions as for ordinary mail come first.
+  await w.getByRole('button', { name: 'More ways to send' }).click(); await w.getByRole('menuitem', { name: 'Send later…' }).click();
+  await w.getByRole('heading', { name: 'Send without a subject?' }).waitFor(); await w.keyboard.press('Enter'); await dialog.waitFor({ state: 'detached' });
+  await w.getByRole('textbox', { name: 'Subject' }).fill('New year');
+  await w.getByRole('tab', { name: 'Options' }).click(); await w.locator('.ribbon').getByRole('button', { name: 'Delay Delivery' }).click();
+  await dialog.getByText(/has to be open on this computer/).waitFor(); await w.keyboard.press('Escape'); await dialog.waitFor({ state: 'detached' });
+  assert.equal(await sendAt(), undefined, 'cancelled: still being written'); assert.ok(!w.isClosed());
+  await w.locator('.ribbon').getByRole('button', { name: 'Delay Delivery' }).click(); await dialog.getByText('Another time').waitFor();
+  await dialog.getByRole('textbox', { name: 'Date' }).fill('1/1/2020'); await w.keyboard.press('Enter');
+  await dialog.getByText('That time has already passed').waitFor(); assert.ok(await dialog.getByRole('button', { name: 'Send later' }).isDisabled());
+  const year = new Date().getFullYear() + 1, day = new Date(year, 0, 5); // a fixed day, whatever today is
+  await dialog.getByRole('textbox', { name: 'Date' }).fill(await w.evaluate(t => new Intl.DateTimeFormat(undefined, { dateStyle: 'short' }).format(t), day.getTime())); await w.keyboard.press('Enter');
+  await dialog.getByRole('combobox', { name: 'Time' }).fill('09:15'); await w.keyboard.press('Enter');
+  await dialog.locator('[role=status]').getByText('5 January').or(dialog.locator('[role=status]').getByText('January 5')).waitFor();
+  await dialog.getByRole('button', { name: 'Send later' }).click(); await gone(w);
+  assert.equal(await sendAt(), new Date(year, 0, 5, 9, 15).getTime());
+  await main.getByText(/Your message will be sent on .*Until then it waits in the Outbox/).waitFor();
+
+  const box = main.locator('.mw-line').filter({ has: main.getByText('Outbox', { exact: true }) }).first();
+  await main.evaluate(() => { for (const b of document.querySelectorAll<HTMLElement>('[role=treeitem][aria-expanded=false]')) b.click(); });
+  await box.click(); const row = main.locator(`#m-${id}`); await row.getByText(/^Goes on /).waitFor(); assert.match((await row.getAttribute('aria-label'))!, /Goes on /);
+  await row.click(); const bar = main.locator('.mw-infobar', { hasText: 'This message will be sent on' }); await bar.waitFor();
+  // Deleting it means it never goes, so that is asked first and never called moving to Deleted Items.
+  const asked = await app.evaluate(({ dialog }) => { const g = globalThis as { asked?: string }, real = dialog.showMessageBox; Object.assign(dialog, { showMessageBox: async (...a: unknown[]) => { g.asked = (a.at(-1) as { message: string }).message; Object.assign(dialog, { showMessageBox: real }); return { response: 1 }; } }); return true; });
+  assert.ok(asked); await main.keyboard.press('Delete'); await until('the question', () => app.evaluate(() => (globalThis as { asked?: string }).asked)); assert.equal(await app.evaluate(() => (globalThis as { asked?: string }).asked), 'Delete this message without sending?'); assert.ok(await exists(id));
+  await bar.getByRole('button', { name: 'Change the time…' }).click(); const change = main.locator('dialog[open]');
+  assert.equal(await change.getByRole('combobox', { name: 'Time' }).inputValue().then(v => /9:15/.test(v)), true, 'starts from the time it has');
+  await change.getByText('Tomorrow morning').click(); await change.getByRole('button', { name: 'Change' }).click();
+  await main.locator('.mw-infobar', { hasText: 'This message will be sent tomorrow at' }).waitFor(); await row.getByText(/^Goes tomorrow at /).waitFor();
+  const t = new Date(); t.setDate(t.getDate() + 1); t.setHours(8, 0, 0, 0); assert.equal(await sendAt(), t.getTime());
+
+  const [back] = await Promise.all([app.waitForEvent('window'), main.getByRole('button', { name: 'Stop and edit' }).click()]); watch(back); await text(back).waitFor();
+  assert.equal((await call<MessageRow>(main, 'messages.get', id)).isDraft, true); assert.equal((await text(back).innerText()).trim(), 'Happy new year!');
+  await back.getByRole('button', { name: 'More ways to send' }).click(); await back.getByRole('menuitem', { name: 'Send later…' }).click(); await back.locator('dialog[open]').getByRole('button', { name: 'Send later' }).click(); await gone(back);
+  await row.click(); await main.getByRole('button', { name: 'Send now' }).click(); await until('it to go', async () => (await call<MessageRow>(main, 'messages.get', id)).folderId !== outbox.id);
+  await call(main, 'messages.delete', [id], true); await main.locator('.mw-line').filter({ has: main.getByText('All Inboxes', { exact: true }) }).first().click();
 });
 
 test('nothing jumps or gets in the way while people and files are added', async () => {
@@ -290,7 +379,7 @@ test('a reply that goes somewhere other than the sender says so, and shows the r
     mail('plain', ['From: Ann <ann@example.com>', 'To: you@harrowfinch.example', 'Reply-To: Ann at work <Ann@example.com>']),
   ];
   // Only files picked in a dialog are read, so pick them. The stand-in puts the real dialog back as it is used.
-  await app.evaluate(({ dialog }, filePaths) => { const real = dialog.showOpenDialog; Object.assign(dialog, { showOpenDialog: async () => { Object.assign(dialog, { showOpenDialog: real }); return { canceled: false, filePaths }; } }); }, files);
+  await choose(...files);
   await call(main, 'host.pickFiles', 'eml'); await call(main, 'import.start', 'eml', files);
   const find = async (n: string) => { for (const f of await call<Folder[]>(main, 'folders.list')) if (f.name === 'Imported messages') return (await inFolder(f.id)).find(m => m.subject === `Reply test ${n}`); };
   const reply = async (n: string) => { await until(`${n} to arrive`, () => find(n), 15_000); return open({ mode: 'reply', sourceId: (await find(n))!.id }); };
@@ -329,7 +418,7 @@ async function pretend(answers: Record<string, unknown>) {
 test('people picked from the address book, dragged to Cc, and a new From are all saved', async () => {
   const { w, id } = await open({ mode: 'new' });
   await w.getByRole('button', { name: 'To…' }).click();
-  await w.locator('.names [role=option]').first().click(); await w.locator('.names [role=option]').nth(2).click({ modifiers: [MOD] });
+  const people = w.locator('.names [role=option]').filter({ hasNotText: 'Group,' }); await people.first().click(); await people.nth(2).click({ modifiers: [MOD] });
   await w.getByRole('button', { name: 'To →' }).click(); await w.getByRole('button', { name: 'OK', exact: true }).click();
   assert.equal(await w.locator('.cw-token').count(), 2);
   await w.locator('.cw-token').first().dragTo(w.getByRole('combobox', { name: 'Cc', exact: true }));
@@ -340,6 +429,58 @@ test('people picked from the address book, dragged to Cc, and a new From are all
   await w.getByRole('tab', { name: 'Options' }).click(); await w.locator('.ribbon').getByRole('button', { name: 'Discard' }).click();
   await w.locator('dialog[open]').getByRole('button', { name: 'Discard' }).click(); await gone(w);
   await until('the draft to go', async () => !await exists(id));
+});
+
+test('a group is chosen like a person, and everyone in it is added once', async () => {
+  const p = (name: string) => ({ name, address: `${name.toLowerCase()}@example.com` }), id = (await call<{ id: number }>(main, 'groups.save', { name: 'Quarry visit', members: [p('Ana'), p('Ben'), p('Cleo')] })).id;
+  const { w } = await open({ mode: 'new', to: [p('Ben')] }), box = (n: string) => w.getByRole('combobox', { name: n, exact: true }), tokens = (n: string) => w.locator('.cw-row').filter({ has: box(n) }).locator('.cw-token').evaluateAll(all => all.map(e => e.getAttribute('aria-label')!.split(' ')[0]));
+  // From the suggestions, while typing.
+  await box('To').pressSequentially('visi'); await w.getByRole('option', { name: /Quarry visit.*3 people: Ana, Ben, Cleo/ }).waitFor(); await w.keyboard.press('ArrowUp'); await w.keyboard.press('Enter');
+  assert.deepEqual(await tokens('To'), ['Ben', 'Ana', 'Cleo'], 'who was there already isn\'t added again');
+  // By its whole name, without waiting for anything.
+  await box('Cc').fill('quarry VISIT'); await w.keyboard.press(';'); await until('the group', async () => (await tokens('Cc')).join() === 'Ana,Ben,Cleo');
+  // From the address book.
+  await w.getByRole('button', { name: 'Cc…' }).click(); await w.getByRole('combobox', { name: 'Search your address book' }).fill('quarry'); const row = w.locator('.names [role=option]', { hasText: 'Quarry visit' }); await row.getByText('Group, 3 people').waitFor(); await row.click();
+  await w.getByRole('button', { name: 'Bcc →' }).click(); await w.getByRole('button', { name: 'OK', exact: true }).click(); await until('Bcc', async () => (await tokens('Bcc')).join() === 'Ana,Ben,Cleo');
+  await call(main, 'groups.delete', id); await w.close({ runBeforeUnload: false });
+});
+
+test('the signature follows the From account, unless the person changed it or took it out', async () => {
+  const [a, b] = (await call<{ id: string; email: string }[]>(main, 'accounts.list')).filter(x => x.email) as [{ id: string; email: string }, { id: string; email: string }];
+  const signatures = [{ id: 'a', name: 'Studio', html: `<div>Robin, <a href="https://studio.example/">studio</a></div><div><img src="data:image/png;base64,${PNG}" alt="logo" width="10"></div>` }, { id: 'b', name: 'Home', html: '<div>Love,</div><div>Robin</div>' }];
+  await call(main, 'settings.set', { signatures, signatureFor: { [a.id]: { new: 'a', reply: null }, [b.id]: { new: 'b', reply: 'b' } } });
+  const signed = (w: Page) => w.locator('#lookout-signature').allInnerTexts().then(x => x.map(s => s.trim().replace(/\s+/g, ' '))), from = (w: Page) => w.getByRole('combobox', { name: 'From' });
+  let { w, id } = await open({ mode: 'new', accountId: a.id });
+  assert.deepEqual(await signed(w), ['Robin, studio']);
+  await from(w).selectOption(b.id); assert.deepEqual(await signed(w), ['Love, Robin']);
+  await from(w).selectOption(a.id); assert.deepEqual(await signed(w), ['Robin, studio']); assert.equal(await w.locator('#lookout-signature img').count(), 1);
+  await text(w).click(); await w.keyboard.press(`${MOD}+${process.platform === 'darwin' ? 'ArrowUp' : 'Home'}`); await w.keyboard.type('Above it');
+  await closeWindow(w); await gone(w);
+  // Its picture and links are kept in another way by now, and it still counts as the one that was put there.
+  w = await reopen(id); assert.deepEqual(await signed(w), ['Robin, studio']);
+  await from(w).selectOption(b.id); assert.deepEqual(await signed(w), ['Love, Robin']); assert.match(await text(w).innerText(), /Above it/);
+  await w.locator('#lookout-signature div').last().click(); await w.keyboard.press('End'); await w.keyboard.type(' and the dog');
+  await from(w).selectOption(a.id); assert.deepEqual(await signed(w), ['Love, Robin and the dog'], 'one they changed stays');
+  await call(main, 'compose.discard', id); await w.close({ runBeforeUnload: false });
+
+  ({ w, id } = await open({ mode: 'new', accountId: a.id }));
+  await w.locator('.ribbon').getByRole('button', { name: 'Signature' }).click(); await w.getByRole('menuitem', { name: 'No signature' }).click();
+  await from(w).selectOption(b.id); assert.deepEqual(await signed(w), [], 'taken out stays out');
+  await call(main, 'compose.discard', id); await w.close({ runBeforeUnload: false });
+
+  // A reply from an account without one gets the other account's when it is sent from there, above the quoted message.
+  const mail = (await call<MessageRow[]>(main, 'messages.page', { folder: (await folder('inbox')).find(f => f.accountId === a.id)!.id, filter: 'all', sort: 'date', desc: true }, 0, 1))[0]!;
+  ({ w, id } = await open({ mode: 'reply', sourceId: mail.id })); assert.deepEqual(await signed(w), []);
+  await from(w).selectOption(b.id); assert.deepEqual(await signed(w), ['Love, Robin']); assert.ok(await w.evaluate(() => document.querySelector('#lookout-signature')!.compareDocumentPosition(document.querySelector('#lookout-quote')!) & Node.DOCUMENT_POSITION_FOLLOWING));
+  await call(main, 'compose.discard', id); await w.close({ runBeforeUnload: false });
+
+  // Chosen under Options, for each account.
+  await app.evaluate(({ BrowserWindow }) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('event', { type: 'command', command: 'dialog:options {"page":"compose"}' }); });
+  await main.getByRole('combobox', { name: `Signature for replies and forwards from ${a.email}` }).selectOption({ label: 'Studio' });
+  await until('the choice', async () => (await call<{ signatureFor: Record<string, unknown> }>(main, 'settings.get')).signatureFor[a.id] && JSON.stringify((await call<{ signatureFor: Record<string, unknown> }>(main, 'settings.get')).signatureFor[a.id]) === '{"new":"a","reply":"a"}');
+  await main.getByRole('combobox', { name: 'Signature to edit' }).selectOption({ label: 'Studio' }); await main.locator('dialog[open]').getByRole('button', { name: 'Delete' }).click();
+  await until('it to be out of use', async () => JSON.stringify((await call<{ signatureFor: Record<string, unknown> }>(main, 'settings.get')).signatureFor[a.id]) === '{"new":null,"reply":null}');
+  await main.keyboard.press('Escape'); await call(main, 'settings.set', { signatures: [], signatureFor: {} });
 });
 
 test('replying to a crowd is checked first', async () => {
@@ -406,11 +547,11 @@ test('formatting, links and lists', async () => {
 
 test('every dialog opens, takes the focus, and closes with Escape', async () => {
   const inbox = (await folder('inbox'))[0]!, m = await firstMail();
-  const all: [string, object?][] = [['add-account'], ['options'], ['options', { page: 'appearance' }], ['options', { page: 'compose' }], ['rules'], ['rules', { fromMessage: m.id }], ['categories'], ['new-folder', { accountId: inbox.accountId, parentId: null }], ['rename-folder', { id: inbox.id }], ['move-to', { ids: [m.id] }], ['health'], ['reauth', { accountId: inbox.accountId }], ['shortcuts'], ['about'], ['import'], ['export', { folderId: inbox.id }], ['recipients', {}]];
+  const all: [string, object?][] = [['add-account'], ['options'], ['options', { page: 'appearance' }], ['options', { page: 'compose' }], ['rules'], ['rules', { fromMessage: m.id }], ['categories'], ['new-folder', { accountId: inbox.accountId, parentId: null }], ['rename-folder', { id: inbox.id }], ['move-to', { ids: [m.id] }], ['health'], ['reauth', { accountId: inbox.accountId }], ['shortcuts'], ['about'], ['import'], ['export', { folderId: inbox.id }], ['recipients', {}], ['send-later'], ['send-later', { at: Date.now() + 7 * 86_400_000 }]];
   for (const [name, props] of all) {
     await app.evaluate(({ BrowserWindow }, c) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('event', { type: 'command', command: c }); }, `dialog:${name}${props ? ` ${JSON.stringify(props)}` : ''}`);
     const d = main.locator('dialog[open]'); await d.waitFor();
-    assert.ok(await d.evaluate(e => e.contains(document.activeElement) && document.activeElement?.getAttribute('aria-label') !== 'Close'), `${name}: focus starts on something useful`);
+    await until(`${name}: focus to start on something useful`, () => d.evaluate(e => e.contains(document.activeElement) && document.activeElement?.getAttribute('aria-label') !== 'Close'));
     await main.keyboard.press('Escape'); await until(`${name} to close`, async () => !await d.count());
   }
 });

@@ -2,8 +2,9 @@ import { useMemo, useRef, useState } from 'react';
 import type { Folder } from '../../shared/types.ts';
 import { call } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
-import { attempt, toast, useStore } from '../lib/store.ts';
+import { attempt, useStore } from '../lib/store.ts';
 import { Button, Field } from '../lib/ui.tsx';
+import { offerUndo } from '../lib/undo.ts';
 import { accountLabel } from './Accounts.tsx';
 import { Dialog } from './Frame.tsx';
 import { plural } from '../mail/format.ts';
@@ -50,7 +51,7 @@ export function MoveTo({ ids, onClose }: { ids: number[]; onClose: () => void })
   const move = async () => {
     if (to === null) return;
     onClose();
-    if (await attempt(call('messages.move', ids, to).then(() => true))) toast(`${plural(ids.length, 'message')} moved to ${folders.find(f => f.id === to)?.name}.`, { action: { label: 'Undo', run: () => void attempt(call('messages.undo')) } });
+    const undo = await attempt(call('messages.move', ids, to)); if (undo !== undefined) offerUndo(`${plural(ids.length, 'message')} moved to ${folders.find(f => f.id === to)?.name}`, undo);
   };
   return <Dialog title={ids.length === 1 ? 'Move message' : `Move ${plural(ids.length, 'message')}`} width={440} onClose={onClose} footer={<><Button onClick={onClose}>Cancel</Button><Button primary disabled={to === null} onClick={() => void move()}>Move</Button></>}>
     <FolderPicker value={to} onChange={setTo} onChoose={() => void move()} />

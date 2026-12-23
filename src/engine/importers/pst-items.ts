@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import type { Address, Attendee, CalendarEvent, ContactInput, FlagState, Importance, TaskInput } from '../../shared/types.ts';
-import { escapeText, expand, type Repeating, type Rule } from '../ics.ts';
+import { escapeText, expand, writeRule, type Repeating, type Rule } from '../ics.ts';
 import { htmlToText } from '../mime.ts';
 import { LOCAL, UTC, wallIn, zone, zoneFromCities, zoneName } from '../timezones.ts';
 import { buildMime, encodeWords, mailbox, mailboxes, mailDate, type FilePart } from './build.ts';
@@ -11,12 +11,15 @@ import type { Meta } from './save.ts';
 
 // Turns what is inside an Outlook data file into ordinary messages, events, contacts and tasks. Runs in the worker.
 
-export interface PstEvent { uid: string; series: boolean; subject: string; location: string; notes: string; start: number; end: number; allDay: boolean; showAs: CalendarEvent['showAs']; category: string; reminderMinutes: number | null; attendees: Attendee[]; organizer: string; isMeeting: boolean }
+export interface PstEvent { uid: string; subject: string; location: string; notes: string; start: number; end: number; allDay: boolean; showAs: CalendarEvent['showAs']; category: string; reminderMinutes: number | null; attendees: Attendee[]; organizer: string; isMeeting: boolean; /** For a date that differs from its series: which day of it this was. */ day?: number }
+/** How an entry repeats, as iCalendar writes it, whose clock that goes by (null: this computer's), and the days without it. */
+export interface PstSeries { rule: string; zone: string | null; skip: number[] }
 export type PstItem = { at: number } & (
   | { type: 'folder'; path: string[] }
   | { type: 'message'; path: string[]; raw: Uint8Array; gz: Uint8Array; meta: Meta; damaged: boolean }
   | { type: 'contact'; contact: Omit<ContactInput, 'id' | 'accountId'>; damaged: boolean }
-  | { type: 'events'; events: PstEvent[]; damaged: boolean }
+  /** One entry, and after it the dates of its series that are different. */
+  | { type: 'events'; events: PstEvent[]; series?: PstSeries; damaged: boolean }
   | { type: 'task'; task: Omit<TaskInput, 'id' | 'accountId'>; damaged: boolean }
   | { type: 'skipped' }
   /** Something the file lists but that could not be brought back. */
@@ -25,7 +28,7 @@ export interface PstPlan { total: number; damaged: boolean; memory: number }
 
 // Messages are written by strangers. In a pattern that is given a whole body or header, nothing repeated may run past the
 // place where the next match could start: that is how a small message can take minutes.
-const DAY = 86_400_000, MAX_FILE = 500 * 2 ** 20, YEARS_AHEAD = 2, HEAD = 8192;
+const DAY = 86_400_000, MAX_FILE = 500 * 2 ** 20, HEAD = 8192;
 export const DAMAGED = 'Damaged in original file', RECOVERED = 'Recovered items';
 const APPT = '0220060000000000c000000000000046', COMMON = '0820060000000000c000000000000046', PEOPLE = '0420060000000000c000000000000046', TASKS = '0320060000000000c000000000000046', MEETING = '90dad86e0b451b1098da00aa003f1305', STRINGS = '2903020000000000c000000000000046';
 const INTERNAL_CLASS = /^IPF\.(Configuration|Files|SkypeTeams|Contact\.(MeContact|RecipientCache|GalContacts|OrganizationalContacts|PeopleCentric|Company|MOC)|Note\.SocialConnector)/i;
@@ -90,10 +93,9 @@ export class PstReader {
   private places: Place[];
   /** Addresses learned along the way for people the file otherwise knows only by an internal Exchange name. */
   private known = new Map<string, string>();
-  private now: number;
 
-  constructor(name: string, progress?: Progress, now = Date.now()) {
-    this.now = now; this.file = new PstFile(name, progress);
+  constructor(name: string, progress?: Progress) {
+    this.file = new PstFile(name, progress);
     this.names = new Names(this.file);
     this.places = survey(this.file);
     this.plan = { total: this.places.reduce((n, p) => n + p.ids.length + p.missing, 0), damaged: this.file.damaged, memory: this.file.memory };
@@ -120,7 +122,7 @@ export class PstReader {
     const p = this.file.props(node), kind = p.text(0x1a), hurt = () => this.file.faults > before; if (this.file.doubt(id)) this.file.faults++;
     if (!this.names.sound && /^IPM\.(Appointment|Contact|DistList|Task|Schedule)/i.test(kind)) this.file.faults++;
     if (!place.deleted) {
-      if (/^IPM\.Appointment/i.test(kind)) { const events = this.events(p); return { type: 'events', events, damaged: hurt() }; }
+      if (/^IPM\.Appointment/i.test(kind)) { const found = this.events(p); return { type: 'events', ...found, damaged: hurt() }; }
       if (/^IPM\.(Contact|AbchPerson|DistList)/i.test(kind)) { const contact = this.contact(p); return contact ? { type: 'contact', contact, damaged: hurt() } : { type: 'skipped' }; }
       if (/^IPM\.Task($|\.)/i.test(kind)) { const task = this.task(p); return { type: 'task', task, damaged: hurt() }; }
       if (/^IPM\.(Network|Configuration|Microsoft\.)/i.test(kind)) return { type: 'skipped' };
@@ -217,44 +219,45 @@ export class PstReader {
     const c = Buffer.from(b); c.fill(0, 16, 20); return c.toString('hex').toUpperCase();
   }
   private notes(p: Props) { const { html, text } = this.body(p); return (text ?? (html ? htmlToText(html) : '')).trim().slice(0, 100_000); }
-  private events(p: Props): PstEvent[] {
+  private events(p: Props): { events: PstEvent[]; series?: PstSeries } {
     const appt = (n: number) => this.names.id(APPT, n), common = (n: number) => this.names.id(COMMON, n);
     const start = p.date(appt(0x820d)) ?? p.date(common(0x8516)) ?? p.date(0x60), end = p.date(appt(0x820e)) ?? p.date(common(0x8517)) ?? p.date(0x61) ?? start; if (start === null || end === null) throw new PstError('This calendar entry has no date.');
     const allDay = p.flag(appt(0x8215)), attendees: Attendee[] = [], table = p.heap.subs.get(0x692), meeting = Boolean((p.num(appt(0x8217)) ?? 0) & 1);
     const boss = this.address(p.text(0x42) || p.text(0xc1a), '', p.text(0x65) || p.text(0xc1f), p.text(0x5d02) || p.text(0x5d01));
     if (table && meeting) try { for (const r of this.file.heap(table).rows()) { r.codepage = p.codepage; const a = this.address(r.text(0x3001), r.text(0x3002), r.text(0x3003), r.text(0x39fe)); attendees.push({ ...a, response: (r.num(0x5ffd) ?? 0) & 2 ? 'organizer' : (['none', 'organizer', 'tentative', 'accepted', 'declined'] as const)[r.num(0x5fff) ?? 0] ?? 'none' }); if (attendees.length > 2000) break; } } catch (e) { onlyDamage(e); this.file.faults++; }
     const base: PstEvent = {
-      uid: this.uid(p) ?? '', series: false, subject: title(p), location: p.text(appt(0x8208)), notes: this.notes(p), start, end: Math.max(start, end), allDay, showAs: (['free', 'tentative', 'busy', 'oof', 'elsewhere'] as const)[p.num(appt(0x8205)) ?? 2] ?? 'busy',
+      uid: this.uid(p) ?? '', subject: title(p), location: p.text(appt(0x8208)), notes: this.notes(p), start, end: Math.max(start, end), allDay, showAs: (['free', 'tentative', 'busy', 'oof', 'elsewhere'] as const)[p.num(appt(0x8205)) ?? 2] ?? 'busy',
       category: p.texts(this.names.id(STRINGS, 'Keywords'))[0] ?? '', reminderMinutes: p.flag(common(0x8503)) ? Math.max(0, Math.min(40_320, p.num(common(0x8501)) ?? 15)) : null, attendees, organizer: meeting ? boss.address || boss.name : '', isMeeting: meeting,
     };
     // All-day entries mean a date, not a moment, so they stay on that date wherever the file came from.
     const place = this.place(p), date = (t: number) => LOCAL(Math.round((place ? wallIn(place, t) : t) / DAY) * DAY), pattern = p.bytes(appt(0x8216));
-    if (pattern && (p.flag(appt(0x8223)) || pattern.length > 40)) try { const all = this.series(pattern, base, place, p.codepage); if (all.length) return all; } catch { this.file.faults++; }
-    return [allDay ? { ...base, start: date(start), end: Math.max(date(end), LOCAL(Math.round((place ? wallIn(place, start) : start) / DAY) * DAY + DAY)) } : base];
+    if (pattern && (p.flag(appt(0x8223)) || pattern.length > 40)) try { const all = this.series(pattern, base, place, p.codepage); if (all) return all; } catch { this.file.faults++; }
+    return { events: [allDay ? { ...base, start: date(start), end: Math.max(date(end), LOCAL(Math.round((place ? wallIn(place, start) : start) / DAY) * DAY + DAY)) } : base] };
   }
   /** Where the entry was made: from the zone's own name if it is there, otherwise from the menu text. */
   private place(p: Props): string | null {
     for (const id of [0x8260, 0x825e]) { const b = p.bytes(this.names.id(APPT, id)); if (b && b.length > 8) { const name = zoneName(b.toString('utf16le', 8, Math.min(b.length, 8 + b.readUInt16LE(6) * 2))); if (name) return name; } }
     const text = p.text(this.names.id(APPT, 0x8234)); return text ? zoneName(text) ?? zoneFromCities(text) : null;
   }
-  /** [MS-OXOCAL] AppointmentRecurrencePattern, written out as separate events from the first to two years from now. */
-  private series(b: Buffer, base: PstEvent, place: string | null, codepage: number): PstEvent[] {
+  /** [MS-OXOCAL] AppointmentRecurrencePattern. null if it isn't one that can be brought over. */
+  private series(b: Buffer, base: PstEvent, place: string | null, codepage: number): { events: PstEvent[]; series: PstSeries } | null {
     let o = 4; const u2 = () => { o += 2; return b.readUInt16LE(o - 2); }, u4 = () => { o += 4; return b.readUInt32LE(o - 4); }, wall = (minutes: number) => minutes * 60_000 - 11_644_473_600_000, days = (n: number) => Array.from({ length: Math.min(n, Math.floor((b.length - o) / 4)) }, u4);
     const often = u2(), type = u2(); u2(); u4(); const period = u4(); u4();
     const mask = type === 0 ? 0 : u4(), nth = type === 3 || type === 11 ? u4() : 0, ends = u4(), count = u4(), week = u4(), dropped = days(u4()); days(u4()); const first = u4(), last = u4(); o += 8; const from = u4(), to = u4();
     const byDay = Array.from({ length: 7 }, (_, day) => ({ n: 0, day })).filter(d => mask & (1 << d.day)), yearly = often === 0x200d;
     const rule: Rule = { freq: type === 0 ? 'DAILY' : type === 1 ? 'WEEKLY' : 'MONTHLY', interval: type === 0 ? Math.max(1, Math.round(period / 1440)) : often === 0x200a && type === 1 ? 1 : Math.max(1, period), weekStart: week < 7 ? week : 0, until: ends === 0x2023 || last === 0x5ae980df ? undefined : { at: wall(last) + DAY - 1, wall: true } };
     if (type === 1) rule.byDay = byDay; else if (type === 3) { rule.byDay = byDay; rule.bySetPos = [nth >= 5 ? -1 : nth]; } else if (type === 2 || type === 4) { rule.byMonthDay = type === 4 || mask >= 31 ? [-1] : [mask]; if (type === 2 && mask > 28 && mask < 31) { rule.byMonthDay = [28, 29, mask].filter((d, i, a) => a.indexOf(d) === i); rule.bySetPos = [-1]; } }
-    else if (type !== 0) return []; // lunar calendars
+    else if (type !== 0) return null; // lunar calendars
     if (yearly && rule.interval % 12) rule.interval = 12; if (ends === 0x2022 && count > 0 && last === 0x5ae980df) rule.count = count;
     const timed: Repeating = { wall: wall(first) + from * 60_000, zone: base.allDay ? LOCAL : place ? zone(place) : LOCAL, rule, length: Math.max(0, to - from) * 60_000, skipDays: new Set(dropped.map(d => Math.floor(wall(d) / DAY))) };
-    const ahead = this.now + YEARS_AHEAD * 365 * DAY, out: PstEvent[] = expand(timed, -1e15, ahead, 2000).map(x => ({ ...base, series: true, ...x }));
+    const begins = timed.zone(timed.wall), out: PstEvent[] = [{ ...base, start: begins, end: Math.max(begins, timed.zone(timed.wall + timed.length)) }], moved = new Set<number>();
     for (let n = o + 2 <= b.length ? u2() : 0; n > 0 && o + 14 <= b.length; n--) {
-      const s = wall(u4()), e = wall(u4()); u4(); const has = u2(), change: Partial<PstEvent> = {}, words = () => { u2(); const len = u2(), t = decodeText(b.subarray(o, o + len), codepage); o += len; return t; };
+      const s = wall(u4()), e = wall(u4()), day = Math.floor(wall(u4()) / DAY), has = u2(), change: Partial<PstEvent> = {}, words = () => { u2(); const len = u2(), t = decodeText(b.subarray(o, o + len), codepage); o += len; return t; };
       if (has & 1) change.subject = words(); if (has & 2) u4(); if (has & 4) change.reminderMinutes = u4(); if (has & 8 && !u4()) change.reminderMinutes = null; if (has & 16) change.location = words(); if (has & 32) change.showAs = (['free', 'tentative', 'busy', 'oof', 'elsewhere'] as const)[u4()] ?? base.showAs; if (has & 64) u4(); if (has & 128) change.allDay = Boolean(u4()); if (has & 256) u4();
-      const start = timed.zone(s), end = timed.zone(e); if (end >= start && start < ahead) out.push({ ...base, ...change, series: true, start, end });
+      const start = timed.zone(s), end = timed.zone(e); if (end >= start && !moved.has(day)) { moved.add(day); out.push({ ...base, ...change, start, end, day }); }
     }
-    return out.sort((a, b) => a.start - b.start);
+    if (out.length === 1 && !expand(timed, -1e15, 1e15, 1).length) return null;
+    return { events: out, series: { rule: writeRule(rule), zone: base.allDay ? null : place, skip: [...timed.skipDays!].filter(d => !moved.has(d)) } };
   }
   private contact(p: Props): Omit<ContactInput, 'id' | 'accountId'> | null {
     const own = (n: number) => p.text(this.names.id(PEOPLE, n)), emails: string[] = [], add = (s: string) => { const e = s.trim(); if (isAddress(e) && !emails.some(x => x.toLowerCase() === e.toLowerCase())) emails.push(e); };

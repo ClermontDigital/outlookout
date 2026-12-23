@@ -40,16 +40,18 @@ export class Rules {
   apply(ids: number[], body = ''): number[] {
     const rules = this.list().filter(r => r.enabled);
     if (!rules.length) return ids;
-    return ids.filter(id => {
+    return this.store.aside(() => ids.filter(id => {
       const folder = this.store.message(id)?.folderId;
       for (const r of rules) { const m = this.store.message(id); if (!m) return false; if (this.matches(r, m, body)) { this.act(r, m); if (r.stop || r.actions.delete) break; } }
       return this.store.message(id)?.folderId === folder;
-    });
+    }));
   }
   run(id: number, folderId: number): number {
     const r = this.list().find(x => x.id === id); if (!r) return 0;
-    let n = 0;
-    for (const { id: mid } of this.store.db.all<{ id: number }>('SELECT id FROM messages WHERE folder_id=?', folderId)) { const m = this.store.message(mid); if (m && this.matches(r, m, '') && this.act(r, m)) n++; }
-    return n;
+    return this.store.aside(() => {
+      let n = 0;
+      for (const { id: mid } of this.store.db.all<{ id: number }>('SELECT id FROM messages WHERE folder_id=?', folderId)) { const m = this.store.message(mid); if (m && this.matches(r, m, '') && this.act(r, m)) n++; }
+      return n;
+    });
   }
 }

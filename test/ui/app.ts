@@ -25,6 +25,9 @@ export async function launch(opts: { demo?: boolean; data?: string; args?: strin
   });
   if (!opts.data) folders.add(data);
   running.add(app); app.on('close', () => running.delete(app));
+  // As when the computer shuts down, so mail a test left in the Outbox doesn't bring up the question about it. Quit from within the app to see that.
+  const close = app.close.bind(app);
+  app.close = async () => { if (running.has(app)) await app.evaluate(({ powerMonitor }) => { powerMonitor.emit('shutdown'); }).catch(() => {}); await close(); };
   const page = await app.firstWindow();
   await page.waitForLoadState('domcontentloaded');
   return { app, page, data };

@@ -26,6 +26,22 @@ test('a reply goes where the message asks, with names that cannot turn an addres
   assert.deepEqual(blank.to.map(a => a.address), ['ann@example.com'], 'a reply address that is empty is passed over');
 });
 
+test('a reply to someone whose account is also in this app goes to them, and reply all leaves nobody out', async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'lookout-reply-')), store = new MailStore(dir), composer = new Composer(store);
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const [sam, kim] = ['sam', 'kim'].map(n => store.addAccount({ kind: 'imap', email: `${n}@example.com`, name: n, config: {}, secret: '{}' })) as [string, string];
+  let n = 0;
+  const reply = async (account: string, mode: 'reply' | 'replyAll', from: string, to: string) => {
+    const box = store.role(account, 'inbox').id, id = store.insert(account, box, { messageId: `<${++n}@example.com>`, subject: 'Dinner?', from: { name: '', address: from }, to: [], received: Date.now(), size: 1, isRead: true, flag: 0, hasAttachments: false });
+    store.saveBodies([{ id, raw: Buffer.from([`From: ${from}`, `To: ${to}`, 'Subject: Dinner?', `Message-ID: <${n}@example.com>`, '', 'Hi'].join('\r\n')) }]);
+    const d = await composer.create({ mode, sourceId: id }); return [d.to, d.cc].map(l => l.map(a => a.address));
+  };
+  assert.deepEqual(await reply(sam, 'reply', 'kim@example.com', 'sam@example.com'), [['kim@example.com'], []]);
+  assert.deepEqual(await reply(sam, 'replyAll', 'bob@example.com', 'Sam@Example.com, kim@example.com, al@example.com'), [['bob@example.com'], ['kim@example.com', 'al@example.com']]);
+  assert.deepEqual(await reply(kim, 'reply', 'kim@example.com', 'sam@example.com'), [['sam@example.com'], []], 'what Kim wrote herself carries on with whoever she wrote to');
+  assert.deepEqual(await reply(store.localId(), 'reply', 'kim@example.com', 'bob@example.com'), [['bob@example.com'], []], 'an imported archive does not say whose it is, so every address here counts as one\'s own');
+});
+
 test('names that show somebody else\'s address are recognised', () => {
   const says = (name: string, address = 'drop@evil.example') => misleads({ name, address });
   for (const name of ['service@paypal.com', 'PayPal (service@paypal.com)', '"service@paypal.com"', 'service\uFF20paypal.com', '\u202Eservice@paypal.com', 'service @ paypal.com', 'drop@evil.example service@paypal.com', 'service@paypal.com.']) assert.ok(says(name), name);

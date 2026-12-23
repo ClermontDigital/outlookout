@@ -32,25 +32,35 @@ export interface EngineApi {
   'messages.get': (id: number) => Promise<T.MessageDetail | null>;
   /** quiet: an automatic change (opened long enough), so Undo skips over it. */
   'messages.setRead': (ids: number[], read: boolean, quiet?: boolean) => void;
-  'messages.setFlag': (ids: number[], flag: T.FlagState) => void;
+  /** This and the four below return what to give messages.undo to take back exactly this, or null if there is nothing to take back.
+   *  when: dates that are left out stay as they are. Clearing the flag clears them. */
+  'messages.setFlag': (ids: number[], flag: T.FlagState, when?: Partial<T.FollowUp>) => number | null;
   'messages.setCategories': (ids: number[], categories: string[]) => void;
-  'messages.move': (ids: number[], folderId: number) => void;
-  'messages.archive': (ids: number[]) => void;
-  'messages.junk': (ids: number[], junk: boolean) => void;
+  /** Gives them all this category, or takes it off if they all have it. null takes off every category. */
+  'messages.categorize': (ids: number[], name: string | null) => void;
+  'messages.move': (ids: number[], folderId: number) => number | null;
+  'messages.archive': (ids: number[]) => number | null;
+  'messages.junk': (ids: number[], junk: boolean) => number | null;
   /** To Deleted Items, or for good when permanent or already there. */
-  'messages.delete': (ids: number[], permanent?: boolean) => void;
-  /** Reverts the last move, delete, read or flag change. Returns what was undone. */
-  'messages.undo': () => string | null;
+  'messages.delete': (ids: number[], permanent?: boolean) => number | null;
+  /** What undo would take back, as in "Delete 2 messages". */
+  'messages.undoable': () => string | null;
+  /** Takes back the last move, delete, read, flag or category change, or the one with this number. Returns what was undone. */
+  'messages.undo': (id?: number) => { id: number; label: string } | null;
   'messages.related': (id: number) => T.MessageRow[];
   'messages.source': (id: number) => Promise<string>;
 
-  'compose.create': (input: { mode: T.ComposeMode; sourceId?: number; accountId?: string; mailto?: string; to?: T.Address[] }) => Promise<T.Draft>;
+  /** attach: messages to put in a new one as files. */
+  'compose.create': (input: { mode: T.ComposeMode; sourceId?: number; accountId?: string; mailto?: string; to?: T.Address[]; attach?: number[] }) => Promise<T.Draft>;
   'compose.load': (id: number) => Promise<T.Draft>;
   'compose.save': (draft: Omit<T.Draft, 'attachments' | 'savedAt'>) => T.Draft;
   'compose.attach': (id: number, files: { name: string; mime: string; data: Uint8Array; cid?: string }[]) => T.Draft;
   'compose.detach': (id: number, attachmentId: number) => T.Draft;
-  /** Queues for sending. The person can still pull it back for undoSendSeconds. */
-  'compose.send': (id: number) => Promise<{ outboxId: number; sendAfter: number }>;
+  'compose.file': (id: number, attachmentId: number) => { name: string; mime: string; data: Uint8Array };
+  /** Queues for sending. The person can still pull it back for undoSendSeconds. at: the moment to send it, in ms, instead of now. */
+  'compose.send': (id: number, at?: number) => Promise<{ outboxId: number; sendAfter: number }>;
+  /** Another moment for a message that waits in the Outbox, or null to send it now. */
+  'compose.reschedule': (outboxId: number, at: number | null) => void;
   /** Pull a queued message back out of the Outbox; it becomes a draft again. */
   'compose.recall': (outboxId: number) => Promise<T.Draft | null>;
   'compose.retry': (outboxId: number) => void;
@@ -58,19 +68,45 @@ export interface EngineApi {
   'compose.close': (id: number) => void;
   'compose.discard': (id: number) => void;
 
+  /** What would stay behind if Lookout closed now. Leaves out mail waiting for a time someone chose, and mail that was refused. */
+  'outbox.unsent': () => Promise<T.Unsent[]>;
+  /** Sends that mail now, without the wait in which it can be pulled back. */
+  'outbox.sendNow': () => void;
+
   'attachments.read': (messageId: number, index: number) => Promise<{ name: string; mime: string; data: Uint8Array }>;
   'body.html': (messageId: number, opts: { images?: boolean; dark?: boolean; print?: boolean }) => Promise<string>;
+  /** Several messages to print, as one document. */
+  'body.print': (messageIds: number[]) => Promise<string>;
   'body.part': (messageId: number, cid: string) => Promise<{ mime: string; data: Uint8Array } | null>;
 
   'contacts.list': (search?: string) => T.Contact[];
   'contacts.save': (c: T.ContactInput) => T.Contact;
   'contacts.delete': (id: number) => void;
   'contacts.suggest': (prefix: string) => T.Address[];
+  'groups.list': () => T.ContactGroup[];
+  /** Without an id it is new. */
+  'groups.save': (g: Omit<T.ContactGroup, 'id'> & { id?: number }) => T.ContactGroup;
+  'groups.delete': (id: number) => void;
 
   'events.range': (start: number, end: number) => T.CalendarEvent[];
-  'events.save': (e: T.EventInput) => T.CalendarEvent;
-  'events.delete': (id: number) => void;
-  'invites.respond': (messageId: number, response: 'accepted' | 'tentative' | 'declined') => Promise<void>;
+  'events.get': (id: number) => T.CalendarEvent | null;
+  /** The whole series an event belongs to. With following: from this date on, as a series of its own would be. */
+  'events.series': (id: number, following?: boolean) => T.EventSeries;
+  /** Words from the title, place, people or notes. A series is found once, by its next date. */
+  'events.search': (text: string) => T.CalendarEvent[];
+  /** Saving a series by its own id changes all of it. */
+  'events.save': (e: T.EventInput, part?: T.SeriesPart) => T.CalendarEvent;
+  'events.delete': (id: number, part?: T.SeriesPart) => void;
+  /** Puts back what was deleted last, if it was this. null if that's no longer possible. */
+  'events.restore': (id: number) => T.CalendarEvent | null;
+  /** Answer a meeting from the calendar. */
+  'events.respond': (id: number, response: T.Answer) => Promise<void>;
+  /** Resolves to false when this was already the answer, so nobody was written to again. */
+  'invites.respond': (messageId: number, response: T.Answer) => Promise<boolean>;
+
+  'reminders.list': () => T.Reminder[];
+  'reminders.snooze': (keys: string[], until: number) => void;
+  'reminders.dismiss': (keys: string[]) => void;
 
   'tasks.list': () => T.Task[];
   'tasks.save': (t: T.TaskInput) => T.Task;
@@ -103,20 +139,37 @@ export interface HostApi {
   'host.info': () => { platform: 'darwin' | 'win32' | 'linux'; version: string; dataDir: string; demo: boolean };
   'host.openCompose': (draftId: number) => void;
   'host.openMessage': (id: number) => void;
+  /** Shows a message, an event or a task where it is, in the main window. */
+  'host.showItem': (what: 'message' | 'event' | 'task', id: number) => void;
+  /** The window with everything that is due. */
+  'host.showReminders': () => void;
   /** Opens a new, reply or forward window in one step. */
-  'host.compose': (input: { mode: T.ComposeMode; sourceId?: number; accountId?: string; mailto?: string; to?: T.Address[] }) => Promise<void>;
+  'host.compose': (input: { mode: T.ComposeMode; sourceId?: number; accountId?: string; mailto?: string; to?: T.Address[]; attach?: number[] }) => Promise<void>;
+  /** The answer to the question about unsent mail: quit now, or carry on. */
+  'host.quit': (go: boolean) => void;
   /** Closes the window that asked. */
   'host.closeWindow': () => void;
   /** Clipboard actions for ribbon buttons; pages have no clipboard access of their own. */
   'host.edit': (action: 'cut' | 'copy' | 'paste' | 'pasteAndMatchStyle') => void;
+  'host.copyText': (text: string) => Promise<void>;
+  /** Brings the main window forward and gives it a command. */
+  'host.inMain': (command: string) => void;
   'host.openLink': (url: string) => Promise<void>;
   'host.openAttachment': (messageId: number, index: number) => Promise<void>;
   /** Returns the saved path, or null when cancelled. index null saves every attachment to a folder. */
   'host.saveAttachment': (messageId: number, index: number | null) => Promise<string | null>;
-  'host.pickFiles': (kind: 'attach' | 'image' | 'pst' | 'mbox' | 'eml' | 'theme') => Promise<{ path: string; name: string; mime: string; data?: Uint8Array }[]>;
+  /** The same for a file attached to a message that is being written. */
+  'host.openAttached': (draftId: number, attachmentId: number) => Promise<void>;
+  'host.saveAttached': (draftId: number, attachmentId: number) => Promise<string | null>;
+  /** folder: a folder of them instead. */
+  'host.pickFiles': (kind: 'attach' | 'image' | 'pst' | 'mbox' | 'eml' | 'theme', folder?: boolean) => Promise<{ path: string; name: string; mime: string; data?: Uint8Array }[]>;
   'host.pickSave': (suggested: string, kind: 'mbox' | 'folder' | 'theme') => Promise<string | null>;
   'host.saveText': (suggested: string, text: string) => Promise<string | null>;
-  'host.print': (messageId: number) => Promise<void>;
+  'host.print': (messageId: number | number[]) => Promise<void>;
+  /** Moves the message on screen by this many pages. "end" when it can't go further, null when it isn't on screen (yet). */
+  'host.turnPage': (messageId: number, pages: number) => Promise<'moved' | 'end' | null>;
+  /** Marks these words in the message on screen and shows the nth of them, counted from 0 and going round. No words clears the marks. */
+  'host.findInMessage': (messageId: number, words: string, nth: number) => Promise<{ count: number; at: number } | null>;
   'host.showDataFolder': () => void;
   'host.setTitleColors': (bg: string, fg: string, page: string) => void;
   'host.setDefaultMailApp': () => boolean;

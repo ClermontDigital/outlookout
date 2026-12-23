@@ -1,23 +1,24 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { Account, Address, Draft, Importance, MessageDetail } from '../../shared/types.ts';
+import type { Account, Address, Draft, DraftAttachment, Importance, MessageDetail } from '../../shared/types.ts';
 import { call, isMac, isWindows, mod, on, shortcut } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { attempt, boot, openDialog, toast, useStore } from '../lib/store.ts';
 import { findTheme } from '../lib/theme.ts';
-import { Button, openMenu } from '../lib/ui.tsx';
+import { Button, focusAfter, openMenu, type MenuItem } from '../lib/ui.tsx';
 import { bytes, clock } from '../mail/format.ts';
 import { Ribbon } from '../mail/Ribbon.tsx';
 import { parse } from '../../shared/themes.ts';
+import { canOpen } from '../../shared/unsafe.ts';
 import { ask } from '../dialogs/ask.tsx';
 import { DialogHost } from '../dialogs/DialogHost.tsx';
-import { announceSend } from '../dialogs/outbox.ts';
+import { announceSend, askWhen } from '../dialogs/outbox.ts';
 import { Toasts } from '../dialogs/Toasts.tsx';
 import { display, isValid, readable, same, token, type Token } from './addresses.ts';
 import { EmojiPicker, LinkDialog, TablePicker } from './insert.tsx';
 import { listed, Pictures, serialise } from './pictures.ts';
 import { addresses, RecipientField, type FieldHandle, type FieldName } from './RecipientField.tsx';
 import { composeTabs, type RibbonActions } from './ribbon.ts';
-import { newCid, NO_FORMAT, RichText, type Format } from './richtext.ts';
+import { newCid, NO_FORMAT, RichText, signatureGist, type Format } from './richtext.ts';
 import '../styles/compose.css';
 
 const MB = 1024 * 1024, WARN = 20 * MB, MOST = 150 * MB;
@@ -97,6 +98,12 @@ function Compose({ draft, source }: { draft: Draft; source: MessageDetail | null
     dirty.current = touched.current = true;
     clearTimeout(timer.current); timer.current = setTimeout(() => void flush().catch(() => {}), 1500);
   };
+  /** Each account signs in its own way. A signature the person changed, took out or wrote themselves is left alone. */
+  const signFor = (from: string, to: string, quiet?: boolean) => {
+    const { signatures, signatureFor } = settings, of = (a: string) => signatures.find(s => s.id === signatureFor[a]?.[draft.mode === 'new' ? 'new' : 'reply'])?.html ?? null;
+    const was = of(from), next = of(to), now = text.current.signature(), is = (html: string | null) => html !== null && signatureGist(html) === now;
+    if (was !== next && (now === null ? was === null : is(was) || (next && signatures.some(s => is(s.html))))) text.current.setSignature(next, quiet);
+  };
   const update = (patch: Partial<Fields>) => { now.current = { ...now.current, ...patch }; setFields(now.current); setNotice(''); touch(); };
 
   // ---- closing ----
@@ -158,7 +165,19 @@ function Compose({ draft, source }: { draft: Draft; source: MessageDetail | null
     const got = await attempt(call('host.pickFiles', kind));
     if (got?.length) takeFiles(got.map(g => new File([g.data! as BlobPart], g.name, { type: g.mime })), kind === 'image');
   };
-  const detach = async (a: Draft['attachments'][number]) => { const d = await attempt(queue(() => call('compose.detach', id, a.id))); if (d) setFiles(d); };
+  const fileList = useRef<HTMLUListElement>(null);
+  const detach = async (a: DraftAttachment) => {
+    const d = await attempt(queue(() => call('compose.detach', id, a.id))); if (!d) return;
+    const all = [...fileList.current?.children ?? []], at = all.findIndex(li => li.contains(document.activeElement));
+    if (at < 0) { setFiles(d); return; }
+    focusAfter(() => setFiles(d), () => { const left = fileList.current?.querySelectorAll<HTMLElement>('.cw-file'); return left?.[Math.min(at, left.length - 1)] ?? page.current; });
+  };
+  const openFile = (a: DraftAttachment, el: Element) => { if (canOpen(a.name)) void attempt(call('host.openAttached', id, a.id)); else openMenu(el, fileMenuFor(a)); };
+  const fileMenuFor = (a: DraftAttachment): MenuItem[] => [
+    { label: 'Open', icon: 'open', disabled: !canOpen(a.name), run: () => void attempt(call('host.openAttached', id, a.id)) },
+    { label: 'Save as…', icon: 'save', run: () => void attempt(call('host.saveAttached', id, a.id)).then(p => { if (p) toast(`Saved to ${p}`); }) },
+    'separator', { label: 'Remove', icon: 'delete', shortcut: isMac ? '⌫' : 'Delete', run: () => void detach(a) },
+  ];
 
   // ---- recipients ----
   const move = (key: number, to: FieldName, before?: number) => {
@@ -179,32 +198,44 @@ function Compose({ draft, source }: { draft: Draft; source: MessageDetail | null
 
   // ---- sending ----
   const busy = useRef(false);
-  const send = async () => {
+  const send = async (later = false) => {
     if (busy.current) return;
-    busy.current = true; try { await trySend(); } finally { busy.current = false; }
+    busy.current = true;
+    try {
+      if (!await ready()) return;
+      const at = later ? await askWhen() : undefined;
+      if (at !== null) await deliver(at);
+    } finally { busy.current = false; }
   };
-  const trySend = async () => {
+  /** Whether the message can go as it is. Asks about what looks forgotten. */
+  const ready = async (): Promise<boolean> => {
     await arrived();
     await Promise.all(Object.values(fields).map(r => r.current?.commit()));
     const v = now.current, people = [...v.to, ...v.cc, ...v.bcc], bad = people.filter(p => !isValid(p.address));
     if (bad.length) {
       setNotice(`${bad.slice(0, 3).map(b => `“${display(b)}”`).join(', ')}${bad.length > 3 ? ` and ${bad.length - 3} more` : ''} ${bad.length > 1 ? 'aren’t complete email addresses' : 'isn’t a complete email address'}. Fix or remove ${bad.length > 1 ? 'them' : 'it'}, then send again.`);
-      return;
+      return false;
     }
-    if (!people.length) { setNotice('Add at least one person to To, Cc or Bcc, then send again.'); fields.to.current?.focus(); return; }
-    const sure = async (title: string, body: string, yes: string) => await ask({ title, text: body, buttons: [{ id: 'no', label: 'Don’t send' }, { id: 'yes', label: yes, primary: true }] }) === 'yes';
-    if (!v.subject.trim() && !await sure('Send without a subject?', 'This message has no subject, so it’s harder for people to find and more likely to be treated as junk.', 'Send anyway')) { subject.current?.focus(); return; }
-    if (FORGOT.test(`${v.subject && draft.mode === 'new' ? v.subject : ''}\n${text.current.ownText()}`) && !listed(filesNow.current, pictures).length && !text.current.hasOwnPictures()
-      && !await sure('Did you forget an attachment?', 'Your message mentions an attachment, but nothing is attached.', 'Send without it')) return;
-    if (draft.mode === 'replyAll' && people.length > 25 && !await sure(`Reply to all ${people.length} people?`, 'Everyone on this list will get your reply.', 'Send to everyone')) return;
+    if (!people.length) { setNotice('Add at least one person to To, Cc or Bcc, then send again.'); fields.to.current?.focus(); return false; }
+    // Not sending is what Enter does: it can be put right, and mail that has gone can't.
+    const no = { id: 'no', label: 'Don’t send', primary: true } as const, sure = async (title: string, body: string, yes: string) => await ask({ title, text: body, buttons: [{ id: 'yes', label: yes }, no] }) === 'yes';
+    if (!v.subject.trim() && !await sure('Send without a subject?', 'This message has no subject, so it’s harder for people to find and more likely to be treated as junk.', 'Send anyway')) { subject.current?.focus(); return false; }
+    if (FORGOT.test(`${v.subject && draft.mode === 'new' ? v.subject : ''}\n${text.current.ownText()}`) && !listed(filesNow.current, pictures).length && !text.current.hasOwnPictures()) {
+      const a = await ask({ title: 'Did you forget an attachment?', text: 'Your message mentions an attachment, but nothing is attached.', buttons: [{ id: 'yes', label: 'Send without it' }, { id: 'attach', label: 'Attach a file…' }, no] });
+      if (a === 'attach') void pick('attach');
+      if (a !== 'yes') return false;
+    }
+    return !(draft.mode === 'replyAll' && people.length > 25) || await sure(`Reply to all ${people.length} people?`, 'Everyone on this list will get your reply.', 'Send to everyone');
+  };
+  const deliver = async (at?: number) => {
     setSending(true);
     try {
       // Pictures deleted from the text shouldn't travel along as hidden attachments.
       dirty.current = true; await flush();
       const body = html();
       for (const a of filesNow.current) if (a.cid && pictures.seen.has(a.cid) && !body.includes(`cid:${a.cid}`)) setFiles(await queue(() => call('compose.detach', id, a.id)));
-      const r = await queue(() => call('compose.send', id));
-      announceSend({ ...r, subject: v.subject });
+      const r = await queue(() => call('compose.send', id, at));
+      announceSend({ ...r, subject: now.current.subject, later: at !== undefined });
       leave();
     } catch (e) { setSending(false); setNotice(`The message wasn’t sent. ${(e as Error).message}`); }
   };
@@ -216,7 +247,7 @@ function Compose({ draft, source }: { draft: Draft; source: MessageDetail | null
     const el = page.current!;
     el.style.fontFamily = settings.replyFont; el.style.fontSize = `${settings.replySize}pt`;
     const rt = new RichText(el, pictures, { change: () => act.current.touch(), format: setFormat, files: l => act.current.takeFiles(l, true), embed: (c, x) => act.current.embed(c, x), askLink: () => askLink() });
-    text.current = rt; rt.load(draft.html); touched.current = false; setFiles(draft);
+    text.current = rt; rt.load(draft.html); if (!draft.savedAt) signFor(draft.accountId, now.current.accountId, true); touched.current = false; setFiles(draft);
     if (draft.to.length || draft.mode === 'reply' || draft.mode === 'replyAll') rt.focusStart(); else fields.to.current?.focus();
     void call('messages.get', id).then(m => setFlagged(m?.flag === 1)).catch(() => {});
     return () => rt.destroy();
@@ -260,15 +291,16 @@ function Compose({ draft, source }: { draft: Draft; source: MessageDetail | null
     flag: () => { setFlagged(!flagged); void attempt(call('messages.setFlag', [id], flagged ? 0 : 1)); },
     bcc: () => { if (!showBcc || !f.bcc.length) setShowBcc(!showBcc); }, from: () => setShowFrom(!showFrom),
     paper: () => { localStorage.setItem('compose-paper', dark ? 'light' : 'dark'); setDark(!dark); },
-    save: () => { dirty.current = touched.current = true; void flush().catch(() => {}); }, discard: () => void discard(),
+    later: () => void send(true), save: () => { dirty.current = touched.current = true; void flush().catch(() => {}); }, discard: () => void discard(),
   };
   const tabs = useMemo(() => composeTabs({ format, ink, marker, importance: f.importance, readReceipt: f.readReceipt, flagged, bcc: showBcc, from: manyFrom, signatures: settings.signatures, darkPaper: canDarken ? dark : null, row: settings.ribbon === 'simplified' }, actions),
     [format, ink, marker, f.importance, f.readReceipt, f.bcc.length, flagged, showBcc, manyFrom, settings.signatures, canDarken, dark, settings.ribbon]);
 
+  const sendItems: MenuItem[] = [{ label: 'Send', icon: 'send', shortcut: isMac ? '⌘↩' : 'Ctrl+Enter', run: () => void send() }, { label: 'Send later…', icon: 'mail_clock', run: () => void send(true) }];
   const fileMenu = () => {
     const r = document.querySelector('.ribbon-tab.file')!.getBoundingClientRect();
     openMenu({ x: r.left, y: r.bottom }, [
-      { label: 'Save', icon: 'save', shortcut: shortcut('Ctrl+S'), run: actions.save }, { label: 'Send', icon: 'send', shortcut: isMac ? '⌘↩' : 'Ctrl+Enter', run: () => void send() }, { label: 'Attach file…', icon: 'attach', run: actions.attach },
+      { label: 'Save', icon: 'save', shortcut: shortcut('Ctrl+S'), run: actions.save }, ...sendItems, { label: 'Attach file…', icon: 'attach', run: actions.attach },
       { label: 'Print…', icon: 'print', run: () => { dirty.current = touched.current = true; void attempt(flush().then(() => call('host.print', id))); } }, 'separator',
       { label: 'Options…', icon: 'settings', run: () => openDialog('options') }, 'separator', { label: 'Discard', icon: 'delete', danger: true, run: () => void discard() }, { label: 'Close', icon: 'dismiss', run: () => window.close() },
     ]);
@@ -289,20 +321,25 @@ function Compose({ draft, source }: { draft: Draft; source: MessageDetail | null
     <main className="cw-card" inert={sending}>
       {f.importance !== 1 && <div className="cw-notice"><Icon name={f.importance === 2 ? 'important' : 'arrow_down'} size={16} /><span>This message will be sent with {f.importance === 2 ? 'high' : 'low'} importance.</span></div>}
       <div className="cw-head">
-        <button type="button" className="cw-send" onClick={() => void send()} disabled={sending} title={`Send (${isMac ? '⌘↩' : 'Ctrl+Enter or Alt+S'})`}><Icon name="send" size={26} /><span>Send</span></button>
+        <div className="cw-sends"><button type="button" className="cw-send" onClick={() => void send()} disabled={sending} title={`Send (${isMac ? '⌘↩' : 'Ctrl+Enter or Alt+S'})`}><Icon name="send" size={26} /><span>Send</span></button>
+          <button type="button" className="cw-later" aria-label="More ways to send" title="More ways to send" aria-haspopup="menu" disabled={sending} onClick={e => openMenu(e.currentTarget.parentElement!, sendItems)}><Icon name="chevron_down" size={12} /></button></div>
         <div className="cw-fields">
-          {manyFrom && <div className="cw-row"><span className="cw-label flat" id="from">From</span><select aria-labelledby="from" className="bare" value={f.accountId} onChange={e => update({ accountId: e.target.value })}>{senders.map(a => <option key={a.id} value={a.id}>{a.name && a.email && a.name !== a.email ? `${a.name} <${a.email}>` : a.email || a.name}</option>)}</select></div>}
+          {manyFrom && <div className="cw-row"><span className="cw-label flat" id="from">From</span><select aria-labelledby="from" className="bare" value={f.accountId} onChange={e => { signFor(f.accountId, e.target.value); update({ accountId: e.target.value }); }}>{senders.map(a => <option key={a.id} value={a.id}>{a.name && a.email && a.name !== a.email ? `${a.name} <${a.email}>` : a.email || a.name}</option>)}</select></div>}
           {field('to', () => fields.cc.current?.focus())}
           {field('cc', () => (showBcc ? fields.bcc.current?.focus() : subject.current?.focus()))}
           {showBcc && field('bcc', () => subject.current?.focus())}
-          <div className="cw-row"><label className="cw-label flat" htmlFor="subject">Subject</label><input ref={subject} id="subject" className="bare subject" value={f.subject} spellCheck onChange={e => update({ subject: e.target.value })} onKeyDown={e => { if (e.key === 'Enter' && !mod(e)) { e.preventDefault(); text.current.restore(); } }} /></div>
+          <div className="cw-row"><label className="cw-label flat" htmlFor="subject">Subject</label><input ref={subject} id="subject" dir="auto" className="bare subject" value={f.subject} spellCheck onChange={e => update({ subject: e.target.value })} onKeyDown={e => { if (e.key === 'Enter' && !mod(e)) { e.preventDefault(); text.current.restore(); } }} /></div>
         </div>
       </div>
       {elsewhere.length > 0 && <div className="cw-notice" role="status"><Icon name="info" size={16} /><span>Replies to this message go to {elsewhere.slice(0, 3).join(', ')}{elsewhere.length > 3 ? ` and ${elsewhere.length - 3} more` : ''}, {everyone.some(isSender) ? 'as well as' : 'not'} to the sender.</span></div>}
       {notice && <div className="cw-notice bad" role="alert"><Icon name="error_circle" size={16} /><span>{notice}</span><button type="button" className="icon-btn" aria-label="Dismiss" onClick={() => setNotice('')}><Icon name="dismiss" size={14} /></button></div>}
       {total > WARN && <div className="cw-notice" role="status"><Icon name="warning" size={16} /><span>The attachments add up to {bytes(total)}. Many mail systems refuse messages over 20–25 MB, so it may come back.</span></div>}
-      {(row.length > 0 || adding > 0) && <ul className="cw-files" aria-label="Attachments">
-        {row.map(a => <li key={a.id} className={draft.attachments.some(x => x.id === a.id) ? 'there' : undefined} title={`${a.name} (${bytes(a.size)})`}><Icon name={/^image\//.test(a.mime) ? 'image' : /pdf/.test(a.mime) ? 'document_pdf' : /message/.test(a.mime) ? 'mail' : 'document'} size={24} /><span><b>{a.name}</b><small>{bytes(a.size)}</small></span>
+      {(row.length > 0 || adding > 0) && <ul className="cw-files" aria-label="Attachments" ref={fileList}>
+        {row.map(a => <li key={a.id} className={draft.attachments.some(x => x.id === a.id) ? 'there' : undefined} onContextMenu={e => { e.preventDefault(); openMenu({ x: e.clientX, y: e.clientY }, fileMenuFor(a)); }}>
+          {/* A click only selects, so that it takes a real double click to start another program. Enter and screen readers come without a mouse click. */}
+          <button type="button" className="cw-file" title={`${a.name} (${bytes(a.size)})\n${canOpen(a.name) ? 'Double-click to open' : 'This type of file could be unsafe, so it can’t be opened from here'}`} onClick={e => { if (!e.detail) openFile(a, e.currentTarget); }} onDoubleClick={e => openFile(a, e.currentTarget)}
+            onKeyDown={e => { if ((e.key === 'Delete' || e.key === 'Backspace') && !mod(e)) { e.preventDefault(); void detach(a); } }}>
+            <Icon className={canOpen(a.name) ? undefined : 'unsafe'} name={!canOpen(a.name) ? 'shield' : /^image\//.test(a.mime) ? 'image' : /pdf/.test(a.mime) ? 'document_pdf' : /message/.test(a.mime) ? 'mail' : 'document'} size={24} /><span><b>{a.name}</b><small>{bytes(a.size)}</small></span></button>
           <button type="button" className="icon-btn" aria-label={`Remove ${a.name}`} onClick={() => void detach(a)}><Icon name="dismiss" size={14} /></button></li>)}
         {adding > 0 && <li className="busy" role="status"><span>Adding {adding === 1 ? 'a file' : `${adding} files`}…</span></li>}
       </ul>}

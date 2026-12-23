@@ -6,9 +6,10 @@ import { useStore } from '../lib/store.ts';
 import { Avatar, Button, openMenu } from '../lib/ui.tsx';
 import { DateField } from '../calendar/pickers.tsx';
 import { accountLabel } from '../calendar/store.ts';
-import { change, complete, dueMenu, openMessage, remove } from './store.ts';
+import { isOverdue } from '../mail/followup.ts';
+import { change, complete, dueMenu, dueText, followMenu, openMessage, remove } from './store.ts';
 
-export function TaskDetail({ task, now }: { task: Task; now: number }) { return task.messageId === null ? <Own task={task} now={now} /> : <Flagged task={task} id={task.messageId} />; }
+export function TaskDetail({ task, now }: { task: Task; now: number }) { return task.messageId === null ? <Own task={task} now={now} /> : <Flagged task={task} id={task.messageId} now={now} />; }
 
 /** Changes save by themselves: at once for choices, and after a pause or on leaving for typing. */
 function Own({ task }: { task: Task; now: number }) {
@@ -32,11 +33,12 @@ function Own({ task }: { task: Task; now: number }) {
   </div>;
 }
 
-function Flagged({ task, id }: { task: Task; id: number }) {
+function Flagged({ task, id, now }: { task: Task; id: number; now: number }) {
   const [m, setM] = useState<MessageDetail | null | undefined>(), [error, setError] = useState('');
   useEffect(() => { let live = true; call('messages.get', id).then(v => { if (live) setM(v); }, e => { if (live) setError((e as Error).message); }); return () => { live = false; }; }, [id]);
   return <div className="detail">
     <div className="detail-top"><Icon name="flag" filled={!task.done} className="detail-flag" /><h2 className="selectable">{task.subject || '(No subject)'}</h2></div>
+    <div className="detail-row"><span>Due</span><span className="detail-due"><button className={'btn due-pick' + (isOverdue({ flag: task.done ? 2 : 1, flagDue: task.due }, now) ? ' overdue' : '')} aria-haspopup="menu" aria-label={task.due === null ? 'Set a due date' : `Due ${dueText(task.due, now)}. Change the due date`} onClick={e => openMenu(e.currentTarget, followMenu(task))}>{task.due === null ? 'No date' : dueText(task.due, now)}<Icon name="chevron_down" size={12} /></button></span></div>
     {error || m === null ? <p className="quiet">{error || 'This message is no longer in your mailbox.'}</p> : m && <div className="detail-mail">
       <Avatar name={m.fromName} address={m.fromAddr} size={36} /><div><b>{m.fromName || m.fromAddr}</b><small>{new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }).format(m.received)}</small></div>
       <p className="selectable">{m.preview}</p></div>}

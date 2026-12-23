@@ -182,11 +182,12 @@ test('a draft sent before its copy reached the server leaves no copy behind', as
 test('mail filed from elsewhere arrives as real mail, not as a draft', async t => {
   const c = await connect(t), { server } = c, to = server.addFolder('Imported'); await c.sync();
   const raw = await mail([{ name: 'doc.pdf', mime: 'application/pdf', data: randomBytes(4 * MB) }, { name: 'n.txt', mime: 'text/plain', data: Buffer.from('n') }], { date: Date.UTC(2019, 4, 1), from: { name: 'Old Friend', address: 'old@friend.net' } }), received = Date.UTC(2019, 4, 1, 1);
-  const folder = c.folder('Imported').id, id = c.store.insert(c.account, folder, { subject: 'Plans', from: { name: 'Old Friend', address: 'old@friend.net' }, to: [], messageId: (await parseMail(raw)).messageId, received, size: raw.length, isRead: false, flag: 1, hasAttachments: true, categories: ['Red'] });
+  const folder = c.folder('Imported').id, id = c.store.insert(c.account, folder, { subject: 'Plans', from: { name: 'Old Friend', address: 'old@friend.net' }, to: [], messageId: (await parseMail(raw)).messageId, received, size: raw.length, isRead: false, flag: 1, flagDue: new Date(2027, 2, 9).getTime(), hasAttachments: true, categories: ['Red'] });
   c.store.saveBodies([{ id, raw }]); c.store.queue(c.account, 'append', id, null, { to: folder });
   server.fail(/POST .*createUploadSession/, 'drop', Infinity); await assert.rejects(c.flush()); server.faults = []; await c.sync();
   const [m, ...more] = server.in(to.id); assert.equal(more.length, 0);
   assert.deepEqual([m!.props.isDraft, m!.props.isRead, m!.props.receivedDateTime, m!.props.flag.flagStatus, m!.props.from.emailAddress.address, m!.props.categories, m!.files.map(f => f.name).sort()], [false, false, '2019-05-01T01:00:00Z', 'flagged', 'old@friend.net', ['Red'], ['doc.pdf', 'n.txt']]);
+  assert.equal(m!.props.flag.dueDateTime.dateTime.slice(0, 13), '2027-03-08T14', 'with the day it is due');
   await c.sync(); assert.deepEqual([c.in('Imported').length, c.in('Imported')[0]!.id, c.in('Imported')[0]!.received, c.in('Imported')[0]!.isDraft], [1, id, received, false]);
   // Deleted here before we heard its number.
   const two = c.store.insert(c.account, folder, { subject: 'x', from: me, to: [], messageId: '<two@x>', received, size: 1, isRead: true, flag: 0, hasAttachments: false }); c.store.saveBodies([{ id: two, raw: Buffer.from('Message-ID: <two@x>\r\nSubject: x\r\n\r\nx') }]); c.store.queue(c.account, 'append', two, null, { to: folder }); c.store.remove([two], true);

@@ -73,6 +73,24 @@ test('messages are picked the way every list does it', async () => {
   await page.keyboard.press('Home'); await until('the first message', async () => (await picked()).join() === '0');
 });
 
+test('several messages are forwarded together as files, and printed together', async () => {
+  await row(1).click(); await row(3).click({ modifiers: ['Shift'] });
+  const ids = await Promise.all([1, 2, 3].map(idAt)), subjects = await Promise.all(ids.map(async i => (await message(i))!.subject));
+  await opens(() => page.keyboard.press(`${MOD}+f`), '.cw-files', async w => {
+    assert.deepEqual((await w.locator('.cw-file b').allInnerTexts()).sort(), subjects.map(s => `${s.replace(/[\\/:*?"<>|]/g, '_')}.eml`).sort());
+    assert.equal(await w.getByRole('textbox', { name: 'Subject' }).inputValue(), ''); assert.ok(await w.getByRole('combobox', { name: 'To', exact: true }).evaluate(e => e === document.activeElement), 'ready for who it goes to');
+  });
+  await until('nothing to be left of it', async () => (await message(ids[0]!)) && !(await call<MessageRow[]>('messages.page', { folder: (await folder('Drafts')).id, filter: 'all', sort: 'date', desc: true }, 0, 100)).some(m => !m.subject));
+  await row(2).click({ button: 'right' }); await page.getByRole('menuitem', { name: 'Forward as attachments' }).waitFor(); await page.keyboard.press('Escape');
+
+  // Printing for real would put a window in front of whoever is using this computer.
+  await app.evaluate(({ app }) => { const g = globalThis as { printed?: string[]; watch?: unknown }; g.printed = []; app.on('web-contents-created', g.watch = (_e: unknown, c: Electron.WebContents) => { Object.assign(c, { print: (_o: object, done: () => void) => void c.printToPDF({}).then(pdf => { g.printed!.push(pdf.toString('latin1')); done(); }) }); }); });
+  await page.keyboard.press(`${MOD}+p`); await until('it to print', () => app.evaluate(() => (globalThis as { printed?: string[] }).printed!.length));
+  const [pdf] = await app.evaluate(({ app }) => { const g = globalThis as { printed?: string[]; watch?: () => void }; app.removeListener('web-contents-created', g.watch!); return g.printed!; }) as [string], html = await call<string>('body.print', ids);
+  assert.deepEqual([...html.matchAll(/<h1>(.*?)<\/h1><b>From:/g)].map(m => m[1]!.replace(/&#(\d+);/g, (_a, n) => String.fromCharCode(n))), subjects); assert.equal(html.match(/<html>/g)!.length, 1);
+  assert.ok((pdf.match(/\/Type\s*\/Page\b/g) ?? []).length >= 3, 'each on a sheet of its own'); assert.equal(await page.locator('.toast.error').count(), 0);
+});
+
 test('groups fold with the arrow keys', async () => {
   await row(1).click(); await page.keyboard.press('ArrowLeft');
   const head = page.locator('.mw-group').first();
@@ -137,7 +155,7 @@ test('nothing is cut off or overlapping in the smallest window, in every style',
     for (const { id: skin } of SKINS) for (const ribbon of ['classic', 'simplified']) {
       await set({ skin, ribbon }); await pause(350);
       for (const tab of ['Home', 'Send / Receive', 'Folder', 'View', 'Help']) {
-        await page.getByRole('tab', { name: tab, exact: true }).click(); await pause(60);
+        await page.getByRole('tab', { name: tab, exact: true }).click(); await pause(60); await page.evaluate(() => Promise.allSettled(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished)));
         const wrong = await page.evaluate(() => {
           const seen = [...document.querySelectorAll('.ribbon button')].filter(e => !e.closest('.rb-measure, .ghost') && e.checkVisibility()).map(e => ({ e, r: e.getBoundingClientRect() })), out: string[] = [];
           for (const { e, r } of seen) if (r.left < 0 || r.right > innerWidth + 1) out.push(`outside: ${e.textContent}`);

@@ -1,8 +1,10 @@
 import path from 'node:path';
+import { eventRow, insertEvent, over, type Values } from '../store/calendar.ts';
 import type { Row } from '../store/db.ts';
+import { localZone } from '../timezones.ts';
 import { count, guard, Intake, list, type Run } from './intake.ts';
 import type { MailStore } from '../store/mailstore.ts';
-import { DAMAGED, type PstItem } from './pst-items.ts';
+import { DAMAGED, type PstEvent, type PstItem } from './pst-items.ts';
 import { streamPst, type StreamItem } from './worker-client.ts';
 
 /** What came of importing one file. */
@@ -16,12 +18,12 @@ export async function importPst(store: MailStore, file: string, run: Run, tally:
   const keep = (i: PstItem) => {
     if (i.type === 'events') {
       const [e] = i.events; if (!e) return;
-      // Entries without an id of their own are the same if they say the same.
-      const uid = e.uid || null, had = uid ? db.get('SELECT 1 FROM events WHERE account_id=? AND uid=? AND start=?', account, uid, e.start) : db.get('SELECT 1 FROM events WHERE account_id=? AND uid IS NULL AND start=? AND end=? AND subject=? AND notes=?', account, e.start, e.end, e.subject, e.notes);
+      // Entries without an id of their own are the same if they say the same. Earlier versions kept every date of a series.
+      const uid = e.uid || null, now = Date.now(), had = uid ? db.get('SELECT 1 FROM events WHERE account_id=? AND uid=? AND (start=? OR kind=\'occurrence\')', account, uid, e.start) : db.get('SELECT 1 FROM events WHERE account_id=? AND uid IS NULL AND start=? AND end=? AND subject=? AND notes=?', account, e.start, e.end, e.subject, e.notes);
       if (had) { tally.known++; return; }
-      const series = e.series ? uid ?? `pst-${e.start}-${e.subject}`.slice(0, 200) : null, now = Date.now();
-      for (const x of i.events) db.run('INSERT INTO events(account_id,uid,master_id,kind,subject,location,notes,start,end,all_day,show_as,category,reminder,attendees,organizer,is_meeting,reminded) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-        account, uid, series, x.series ? 'occurrence' : 'single', x.subject, x.location, x.notes, x.start, x.end, Number(x.allDay), x.showAs, x.category, x.reminderMinutes, J(x.attendees), x.organizer, Number(x.isMeeting), Number(x.start < now));
+      const add = (x: PstEvent, set: Values) => insertEvent(db, { account_id: account, uid, ...eventRow(x), organizer: x.organizer, is_meeting: Number(x.isMeeting), reminded: Number(over(x, now)), ...set });
+      const id = add(e, i.series ? { kind: 'master', here: 1, rule: i.series.rule, zone: i.series.zone ?? localZone(), skip: J(i.series.skip), reminded: now } : {});
+      for (const x of i.events.slice(1)) add(x, { kind: 'exception', series: id, day: x.day!, zone: i.series!.zone ?? localZone() });
       tally.events++; changed.calendar = true;
     } else if (i.type === 'contact') {
       const c = i.contact, emails = J(c.emails);
