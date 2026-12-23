@@ -58,7 +58,7 @@ export function AddAccount({ onClose }: { onClose: () => void }) {
     let d: Detected;
     try { d = await call('accounts.detect', address); } catch (e) { d = { kind: 'unknown', provider: '', config: {}, note: (e as Error).message }; }
     setConfig({ auth: 'password', ...d.config, imap: d.config.imap ?? guess, smtp: d.config.smtp ?? { ...guess, host: `smtp.${host}`, port: 465 } });
-    setFound(d); setManual(d.kind === 'unknown'); setBusy(false); setStep('signin');
+    setFound(d); setManual(d.kind === 'unknown' || (d.kind === 'imap' && !d.config.smtp)); // show what was only guessed setBusy(false); setStep('signin');
   };
   const signIn = async () => {
     if (!password) { setErrors({ password: 'Enter your password.' }); return; }
