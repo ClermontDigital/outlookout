@@ -11,7 +11,7 @@ import { BODY } from '../compose/sanitize.ts';
 import { TextBox } from '../compose/TextBox.tsx';
 import { call } from '../lib/api.ts';
 import { get, toast, useStore } from '../lib/store.ts';
-import { Button, Check } from '../lib/ui.tsx';
+import { Button, Check, focusAfter } from '../lib/ui.tsx';
 import { saidReplies } from '../mail/replies.ts';
 import { BrowserSignIn } from './AddAccount.tsx';
 import { ask } from './ask.tsx';
@@ -70,7 +70,7 @@ export function Replies({ accountId, onClose }: { accountId: string; onClose: ()
       : error ? <p className="poor" role="alert">{error}</p> : <p className="loading" role="status"><span className="spinner" />Getting your automatic replies…</p>}
   </Dialog>;
 
-  const writeIn = (t: typeof tab) => { setTab(t); requestAnimationFrame(() => body.current?.querySelector<HTMLElement>(`[data-text=${t}] [role=textbox]`)?.focus()); };
+  const writeIn = (t: typeof tab, change?: () => void) => focusAfter(() => { change?.(); setTab(t); }, () => body.current?.querySelector<HTMLElement>(`[data-text=${t}] [role=textbox]`));
   const save = async () => {
     if (busy.current) return;
     setNow(Date.now()); if (problem(v, Date.now())) return;
@@ -114,7 +114,7 @@ export function Replies({ accountId, onClose }: { accountId: string; onClose: ()
         <div role="tabpanel" id={`${id}-outside-text`} aria-labelledby={`${id}-outside`} data-text="outside" style={shown('outside')}>
           <div className="to-outside"><Check label="Auto-reply to people outside my organisation" checked={v.who !== 'none'} disabled={!v.on} onChange={yes => put({ who: yes ? v.outsiders : 'none' })} />{outsiders('Anyone outside my organisation')}</div>
           <Text key={copied} html={v.outside} label="Reply to people outside my organisation" disabled={!v.on || v.who === 'none'} onChange={outside => put({ outside })} />
-          {empty('outside', v.outside, written(v.inside) && <> <button type="button" className="link" onClick={() => { put({ outside: v.inside }); setCopied(copied + 1); writeIn('outside'); }}>Use the text for inside my organisation</button></>)}</div></div></>}
+          {empty('outside', v.outside, written(v.inside) && <> <button type="button" className="link" onClick={() => writeIn('outside', () => { put({ outside: v.inside }); setCopied(copied + 1); })}>Use the text for inside my organisation</button></>)}</div></div></>}
     </div>
   </Dialog>;
 }
