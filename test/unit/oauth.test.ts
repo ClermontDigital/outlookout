@@ -90,7 +90,8 @@ test('nothing another program sends to the sign-in page can stop Lookout or the 
   } });
   assert.equal(r.email, 'a@b.co'); assert.equal(calls.at(-1)!.get('code'), 'good');
   const { star, method, post, tunnel, huge, ...rest } = got;
-  assert.deepEqual([star, method, post, tunnel, huge], [404, 400, 405, 0, 431]); assert.deepEqual([...new Set(Object.values(rest))], [400], JSON.stringify(rest));
+  assert.deepEqual([star, method, post, tunnel], [404, 400, 405, 0]);
+  assert.ok([431, 0].includes(huge!), `refused, or cut off before the refusal arrives as Windows does: ${huge}`); assert.deepEqual([...new Set(Object.values(rest))], [400], JSON.stringify(rest));
 });
 
 test('rejects a reply meant for another app or another attempt', async () => {

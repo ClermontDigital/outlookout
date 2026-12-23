@@ -27,6 +27,7 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run test:ui
+        if: success() || failure() # so one failing unit test does not hide what happens in the app
   package:
     needs: test
     strategy: { fail-fast: false, matrix: { include: [{ os: windows-latest, target: win }, { os: macos-latest, target: mac }] } }
