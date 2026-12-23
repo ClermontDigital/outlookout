@@ -110,6 +110,9 @@ export interface HostApi {
   'host.closeWindow': () => void;
   /** Clipboard actions for ribbon buttons; pages have no clipboard access of their own. */
   'host.edit': (action: 'cut' | 'copy' | 'paste' | 'pasteAndMatchStyle') => void;
+  'host.copyText': (text: string) => Promise<void>;
+  /** Brings the main window forward and gives it a command. */
+  'host.inMain': (command: string) => void;
   'host.openLink': (url: string) => Promise<void>;
   'host.openAttachment': (messageId: number, index: number) => Promise<void>;
   /** Returns the saved path, or null when cancelled. index null saves every attachment to a folder. */

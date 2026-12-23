@@ -15,6 +15,7 @@ import { FindBar } from './FindBar.tsx';
 import { readingKey } from './keys.ts';
 import { list, useMailList } from './list.ts';
 import { Chip } from './MessageList.tsx';
+import { Person } from './person.tsx';
 
 const recent = new Map<number, MessageDetail>();
 const keep = (d: MessageDetail) => { recent.delete(d.id); recent.set(d.id, d); if (recent.size > 40) recent.delete(recent.keys().next().value!); };
@@ -79,13 +80,13 @@ function Many({ n }: { n: number }) {
   </div>;
 }
 
-const Bar = ({ icon, tone, children }: { icon: string; tone?: 'danger'; children: ReactNode }) => <div className={`mw-infobar${tone ? ` ${tone}` : ''}`} role="note"><Icon name={icon} size={16} /><div>{children}</div></div>;
 const Follow = ({ m }: { m: MessageRow }) => { const now = Date.now(), f = followText(m, now); return <>{f.text}{f.due && <> <span className={isOverdue(m, now) ? 'mw-late' : undefined}>{f.due}</span></>} {f.reminder}</>; };
+const Bar = ({ icon, tone, children }: { icon: string; tone?: 'danger'; children: ReactNode }) => <div className={`mw-infobar${tone ? ` ${tone}` : ''}`} role="note"><Icon name={icon} size={16} /><div>{children}</div></div>;
 
-function People({ label, all }: { label: string; all: Address[] }) {
+function People({ label, all, accountId }: { label: string; all: Address[]; accountId: string }) {
   const [open, setOpen] = useState(false), show = open ? all : all.slice(0, 4);
   if (!all.length) return null;
-  return <div className={`mw-people${open ? ' mw-open' : ''}`}><span className="mw-people-label">{label}</span><span className="selectable">{show.map((a, i) => <span key={i} title={a.address}><bdi>{nameOf(a)}</bdi>{i < show.length - 1 ? '; ' : ''}</span>)}</span>
+  return <div className={`mw-people${open ? ' mw-open' : ''}`}><span className="mw-people-label">{label}</span><span className="selectable">{show.map((a, i) => <span key={i}><bdi><Person a={a} accountId={accountId} /></bdi>{i < show.length - 1 ? '; ' : ''}</span>)}</span>
     {all.length > 4 && <button type="button" className="mw-link" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Show less' : `+${all.length - 4} more`}</button>}</div>;
 }
 
@@ -151,8 +152,8 @@ export function Message({ id, row, onGone }: { id: number; row?: MessageRow; onG
       <div className="mw-msg-who">
         <Avatar name={senderOf(m)} address={m.fromAddr} size={40} />
         <div className="mw-msg-people">
-          <div className="mw-msg-from selectable" title={m.fromAddr || undefined}><b dir={direction(senderOf(m))}>{senderOf(m)}</b>{m.fromName && m.fromAddr && <span> &lt;{m.fromAddr}&gt;</span>}</div>
-          {d ? <><People label="To" all={d.toList} /><People label="Cc" all={d.ccList} /><People label="Bcc" all={d.bccList} /></> : <div className="mw-people"><span className="mw-people-label">To</span><span>{m.to}</span></div>}
+          <div className="mw-msg-from selectable" title={m.fromAddr || undefined}><b dir={direction(senderOf(m))}><Person a={{ name: m.fromName, address: m.fromAddr }} accountId={m.accountId}>{senderOf(m)}</Person></b>{m.fromName && m.fromAddr && <span> &lt;{m.fromAddr}&gt;</span>}</div>
+          {d ? <><People label="To" accountId={m.accountId} all={d.toList} /><People label="Cc" accountId={m.accountId} all={d.ccList} /><People label="Bcc" accountId={m.accountId} all={d.bccList} /></> : <div className="mw-people"><span className="mw-people-label">To</span><span>{m.to}</span></div>}
         </div>
         <div className="mw-msg-side">
           <div className="mw-msg-actions">{m.isDraft ? <Button icon="edit" onClick={() => act.openInWindow(m)}>Edit draft</Button> : respond.map(([label, icon, mode]) => <button key={mode} type="button" className="btn" aria-label={label} title={label} onClick={() => act.compose(mode, t)}><Icon name={icon} size={16} /><span>{label}</span></button>)}

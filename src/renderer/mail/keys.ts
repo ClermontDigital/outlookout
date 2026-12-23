@@ -4,6 +4,7 @@ import { get, openDialog, set, type Module } from '../lib/store.ts';
 import * as act from './actions.ts';
 import { folderById } from './folders.ts';
 import { list, openFolder } from './list.ts';
+import { personCommand } from './person.tsx';
 import { newFolder } from './tabs.ts';
 import { setUi } from './ui-state.ts';
 
@@ -118,6 +119,7 @@ export function useKeys(handle: (p: Press) => boolean) {
 export function useMainKeys() {
   useKeys(mainKey);
   useEffect(() => on('command', ({ command: c }) => {
+    if (personCommand(c)) return;
     if (c.startsWith('go-')) set({ module: c.slice(3) as Module });
     else if (c === 'new-mail') createHere();
     else if (c === 'sync') act.sync();

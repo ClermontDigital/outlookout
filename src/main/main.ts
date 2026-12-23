@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, Notification, powerMonitor, protocol, session, shell, type WebContents } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, Notification, powerMonitor, protocol, session, shell, type WebContents } from 'electron';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -47,7 +47,7 @@ else {
 }
 
 async function openMailto(url: string) { if (/^mailto:/i.test(url)) await host['host.compose']({ mode: 'new', mailto: url }); }
-function focusMain() { if (!main) createMain(); else { if (main.isMinimized()) main.restore(); main.show(); main.focus(); } }
+function focusMain() { if (!main) createMain(); else if (arg('hidden') === undefined) { if (main.isMinimized()) main.restore(); main.show(); main.focus(); } }
 
 // ---- content served to windows ----------------------------------------------------------------
 const APP_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-src lookout://mail; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -250,6 +250,8 @@ const host: Handlers<HostApi> = {
   'host.compose': async input => { const d = await engine.call('compose.create', [input]) as { id: number }; await host['host.openCompose'](d.id); },
   'host.closeWindow': () => { sender()?.close(); },
   'host.edit': action => { const c = caller.getStore(); if (c && ['cut', 'copy', 'paste', 'pasteAndMatchStyle'].includes(action)) c[action](); },
+  'host.copyText': text => clipboard.writeText(text),
+  'host.inMain': command => { focusMain(); main?.webContents.send('event', { type: 'command', command } satisfies LookoutEvent); },
   'host.openLink': url => openLink(url),
   'host.openAttachment': async (messageId, index) => {
     const a = await engine.call('attachments.read', [messageId, index]) as Part;
