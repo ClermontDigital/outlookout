@@ -3,7 +3,7 @@ import type { Account, Folder } from '../../shared/types.ts';
 import { call } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { attempt, openDialog, saveSettings, useStore } from '../lib/store.ts';
-import { openMenu, type MenuItem } from '../lib/ui.tsx';
+import { focusAfter, openMenu, type MenuItem } from '../lib/ui.tsx';
 import * as act from './actions.ts';
 import { badge, folderIcon, isMailbox, tree, type Node } from './folders.ts';
 import { count } from './format.ts';
@@ -62,7 +62,7 @@ export function FolderPane() {
   };
   const focusLine = (l?: Line, follow = true) => {
     if (!l) return;
-    setFocus(l.key); requestAnimationFrame(() => box.current?.querySelector<HTMLElement>(`[data-key="${l.key}"]`)?.focus());
+    focusAfter(() => setFocus(l.key), () => box.current?.querySelector<HTMLElement>(`[data-key="${l.key}"]`));
     // The list follows the arrow keys, once they pause.
     clearTimeout(timers.current.go);
     if (follow && (l.folder || l.all)) timers.current.go = window.setTimeout(() => go(l), 180);

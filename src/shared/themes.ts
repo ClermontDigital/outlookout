@@ -26,7 +26,7 @@ function tint(id: string, name: string, c: Partial<ThemeColors>, font?: string):
 export const THEMES: Theme[] = [
   { id: 'colorful', name: 'Colorful', base: 'light', colors: light },
   tint('white', 'White', { titleBg: '#FFFFFF', titleFg: '#242424', searchBg: '#F0F0F0', appBg: '#FFFFFF', paneBg: '#FFFFFF', railBg: '#FFFFFF' }),
-  { id: 'dark-gray', name: 'Dark Gray', base: 'dark', colors: { ...dark, titleBg: '#3B3B3B', appBg: '#3B3B3B', railBg: '#444444', paneBg: '#4A4A4A', ribbonBg: '#505050', listBg: '#525252', readingBg: '#525252', border: '#6B6B6B', hover: '#5C5C5C', selected: '#1F5F99', selectedInactive: '#666666', searchBg: '#5C5C5C', text3: '#D1D1D1', link: '#C7E0FB', unread: '#C7E0FB', railActive: '#96C6FA', accent: '#96C6FA', accentHover: '#B4D6FA', flag: '#F9B9BE', danger: '#F9B9BE' } },
+  { id: 'dark-gray', name: 'Dark Gray', base: 'dark', colors: { ...dark, titleBg: '#3B3B3B', appBg: '#3B3B3B', railBg: '#444444', paneBg: '#4A4A4A', ribbonBg: '#505050', listBg: '#525252', readingBg: '#525252', border: '#6B6B6B', hover: '#5C5C5C', selected: '#1F5F99', selectedInactive: '#666666', searchBg: '#5C5C5C', text3: '#D1D1D1', link: '#C7E0FB', unread: '#C7E0FB', railActive: '#B4D6FA', accent: '#B4D6FA', accentHover: '#CFE4FA', flag: '#F9B9BE', danger: '#F9B9BE' } },
   { id: 'black', name: 'Black', base: 'dark', colors: dark },
   // Palette taken from clermontdigital.com.au: navy, maroon, red, steel blue, cream.
   tint('clermont-digital', 'Clermont Digital', {
@@ -73,7 +73,7 @@ export function themeFromAccent(id: string, name: string, hex: string, base: 'li
   const accentFg = contrast(accent, [255, 255, 255]) >= contrast(accent, [0, 0, 0]) ? '#FFFFFF' : '#0A0A0A';
   return { id, name, base, colors: { ...from,
     titleBg: hexOf(title), titleFg: '#FFFFFF', accent: hexOf(accent), accentFg,
-    accentHover: hexOf(mix(accent, base === 'light' ? [0, 0, 0] : [255, 255, 255], 0.16)),
+    accentHover: hexOf(mix(accent, accentFg === '#FFFFFF' ? [0, 0, 0] : [255, 255, 255], 0.16)), // away from the text on it
     link: hexOf(accent), railActive: hexOf(accent), unread: hexOf(accent),
     selected: hexOf(mix(accent, bg, base === 'light' ? 0.8 : 0.65)),
     searchBg: base === 'light' ? hexOf(mix(title, [255, 255, 255], 0.9)) : from.searchBg } };

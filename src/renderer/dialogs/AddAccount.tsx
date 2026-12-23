@@ -18,14 +18,16 @@ const Mark = ({ who }: { who: 'microsoft' | 'google' }) => who === 'microsoft'
 /** The big sign-in button and the wait while someone is in their browser. */
 function BrowserSignIn({ who, run, onDone }: { who: 'microsoft' | 'google'; run: () => Promise<unknown>; onDone: () => void }) {
   const [state, setState] = useState<'idle' | 'waiting'>('idle'), [error, setError] = useState('');
-  const turn = useRef(0);
-  useEffect(() => () => { turn.current = -1; }, []);
+  const turn = useRef(0), waiting = useRef(false);
+  // Finishing in the browser later must not add an account nobody is waiting for any more.
+  const giveUp = () => { turn.current++; if (waiting.current) void call('accounts.cancelSignIn').catch(() => {}); waiting.current = false; };
+  useEffect(() => giveUp, []);
   const start = () => {
-    const mine = ++turn.current; setState('waiting'); setError('');
-    run().then(() => { if (turn.current === mine) onDone(); }, e => { if (turn.current === mine) { setState('idle'); setError((e as Error).message); } });
+    const mine = ++turn.current; setState('waiting'); setError(''); waiting.current = true;
+    run().then(() => { if (turn.current === mine) { waiting.current = false; onDone(); } }, e => { if (turn.current === mine) { waiting.current = false; setState('idle'); setError((e as Error).message); } });
   };
   if (state === 'waiting') return <div className="wait" role="status"><span className="spinner" /><div><b>Finish signing in in your browser</b><p>{NAMES[who]} has opened there. This window carries on by itself once you’re done.</p></div>
-    <Button onClick={() => { turn.current++; setState('idle'); }}>Cancel</Button></div>;
+    <Button onClick={() => { giveUp(); setState('idle'); }}>Cancel</Button></div>;
   return <><button type="button" className="sign-in" onClick={start} autoFocus><Mark who={who} />Sign in with {NAMES[who]}</button>
     <p className="muted">You sign in on {NAMES[who]}’s own page. {APP_NAME} never sees your password.</p>
     {error && <p className="field-error" role="alert">{error}</p>}</>;
@@ -36,7 +38,7 @@ function Server({ title, value, onChange }: { title: string; value: ServerConfig
   return <fieldset className="server"><legend>{title}</legend>
     <Field label="Server"><input value={value.host} onChange={e => onChange({ ...value, host: e.target.value.trim() })} spellCheck={false} required /></Field>
     <Field label="Port"><input type="number" min={1} max={65535} value={value.port} onChange={e => onChange({ ...value, port: Number(e.target.value) })} required /></Field>
-    <Field label="Security"><select value={value.security} onChange={e => onChange({ ...value, security: e.target.value as Security })}><option value="tls">Encrypted (SSL/TLS)</option><option value="starttls">Encrypted after connecting (STARTTLS)</option><option value="none">Not encrypted</option></select></Field>
+    <Field label="Security" error={value.security === 'none' ? 'Anyone on the same network can read your password and your mail.' : undefined}><select value={value.security} onChange={e => onChange({ ...value, security: e.target.value as Security })}><option value="tls">Encrypted (SSL/TLS)</option><option value="starttls">Encrypted after connecting (STARTTLS)</option><option value="none">Not encrypted</option></select></Field>
     <Field label="User name"><input value={value.username} onChange={e => onChange({ ...value, username: e.target.value })} spellCheck={false} /></Field>
   </fieldset>;
 }

@@ -9,6 +9,8 @@ export interface EngineApi {
   /** Opens the system browser. Resolves once the person has finished signing in. */
   'accounts.addOAuth': (input: { provider: 'microsoft' | 'google'; email?: string; name?: string }) => Promise<T.Account>;
   'accounts.reauth': (id: string, password?: string) => Promise<void>;
+  /** The person closed the window instead of finishing in the browser. */
+  'accounts.cancelSignIn': () => void;
   'accounts.update': (id: string, patch: { name?: string; position?: number }) => void;
   'accounts.remove': (id: string) => Promise<void>;
 

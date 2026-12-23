@@ -38,6 +38,9 @@ export function messageKey({ key: k, mod, shift, alt, ctrl }: Press, t: act.Targ
   return true;
 }
 
+/** As in Outlook: a new message in Mail, a new appointment in Calendar, a new contact in People, a new task in Tasks. */
+function createHere() { if (get().module === 'mail') act.compose('new'); else command('new-item'); }
+
 function mainKey(p: Press): boolean {
   const { key: k, shift } = p, mail = get().module === 'mail';
   if (k === 'F9') { act.sync(); return true; }
@@ -46,7 +49,8 @@ function mainKey(p: Press): boolean {
   if (p.mod && !p.alt) {
     if (!shift && /^[1-4]$/.test(k)) { set({ module: MODULES[Number(k) - 1]! }); return true; }
     if (k === 'e' && !shift) { set({ module: 'mail' }); command('search'); return true; }
-    if ((k === 'n' && !shift && mail) || (k === 'm' && shift)) { act.compose('new'); return true; }
+    if (k === 'n' && !shift) { createHere(); return true; }
+    if (k === 'm' && shift) { act.compose('new'); return true; }
     if (k === ',') { openDialog('options'); return true; }
     if (!mail) return false;
     const f = folderById(get().query.folder);
@@ -83,7 +87,7 @@ export function useMainKeys() {
   useKeys(mainKey);
   useEffect(() => on('command', ({ command: c }) => {
     if (c.startsWith('go-')) set({ module: c.slice(3) as Module });
-    else if (c === 'new-mail') act.compose('new');
+    else if (c === 'new-mail') createHere();
     else if (c === 'sync') act.sync();
     else if (c === 'print') { if (get().module === 'mail') act.print(act.selected()); }
     else if (c === 'options') { setUi({ backstage: false }); openDialog('options'); }

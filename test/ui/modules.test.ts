@@ -56,6 +56,13 @@ before(async () => {
 after(async () => { await app?.close(); });
 beforeEach(async () => { await fail(null); });
 
+test('Ctrl+N makes what the open module is for', async () => {
+  const key = process.platform === 'darwin' ? 'Meta+n' : 'Control+n';
+  await module('Tasks'); await page.keyboard.press(key); await until('the box for a new task', () => page.locator('.mod.tasks input:focus').count());
+  await page.keyboard.press('Escape'); await module('Calendar'); await page.keyboard.press(key); const form = page.getByRole('dialog'); await form.waitFor();
+  await page.keyboard.press('Escape'); await form.waitFor({ state: 'detached' });
+});
+
 test('calendar: add by typing, move, resize and delete, all kept by the engine', async () => {
   await module('Calendar'); await view('Work Week');
   await tenWeeksOn();

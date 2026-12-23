@@ -22,7 +22,11 @@ export function useLeave(ref: RefObject<HTMLElement | null>, className = '', ms 
       if (!el || !on() || el.querySelector('iframe')) return;
       const box = el.getBoundingClientRect(), copy = document.createElement('div');
       copy.className = `${el.className} ghost ${className}`; copy.inert = true; copy.setAttribute('aria-hidden', 'true');
-      copy.innerHTML = el.innerHTML; copy.querySelectorAll('[id]').forEach(x => x.removeAttribute('id'));
+      copy.innerHTML = el.innerHTML;
+      // What was typed or chosen isn't part of the markup.
+      const fields = 'input, select, textarea', was = el.querySelectorAll<HTMLInputElement>(fields);
+      copy.querySelectorAll<HTMLInputElement>(fields).forEach((x, i) => { const y = was[i]!; if (x.type === 'checkbox' || x.type === 'radio') { x.name = ''; x.checked = y.checked; } else if (x.type !== 'file') x.value = y.value; });
+      copy.querySelectorAll('[id]').forEach(x => x.removeAttribute('id'));
       Object.assign(copy.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px` });
       queueMicrotask(() => { if (el.isConnected) return; document.body.append(copy); setTimeout(() => copy.remove(), ms); });
     };

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type * as T from '../../shared/types.ts';
+import { unturned } from '../../shared/unsafe.ts';
 import { Careful } from './careful.ts';
 import { ContentDamaged, ContentMissing, ContentStore, type Origin, type Stored } from './content.ts';
 import { Db, isDamage, trouble, type Param, type Row } from './db.ts';
@@ -40,7 +41,9 @@ const toRow = (r: Row): T.MessageRow => ({
 const toRec = (r: Row): MessageRec => ({ ...toRow(r), remoteId: r.remote_id, uid: r.uid, messageId: r.message_id, bodyState: r.body_state, content: r.content_hash ? { hash: r.content_hash, shard: r.content_shard } : null });
 const toFolder = (r: Row): FolderRec => ({ id: r.id, accountId: r.account_id, parentId: r.parent_id, name: r.name, role: r.role, total: r.total, unread: r.unread, favorite: !!r.favorite, position: r.position,
   remoteId: r.remote_id, uidvalidity: r.uidvalidity, modseq: r.modseq, cursor: r.cursor, complete: !!r.complete, syncedAt: r.synced_at });
-const names = (a: T.Address[]) => a.map(x => x.name || x.address).join('; ');
+const names = (a: T.Address[]) => a.map(x => unturned(x.name) || x.address).join('; ');
+/** Names without the marks that make text run backwards, which can dress one address up as another. */
+const people = (m: { to: T.Address[]; cc?: T.Address[]; bcc?: T.Address[]; replyTo?: T.Address[] }): Recipients => { const plain = (a: T.Address[] = []) => a.map(x => ({ name: unturned(x.name), address: x.address })); return { to: plain(m.to), cc: plain(m.cc), bcc: plain(m.bcc), replyTo: plain(m.replyTo) }; };
 const marks = (n: number) => Array(n).fill('?').join(',');
 const chunk = <X>(a: X[], n = 500) => Array.from({ length: Math.ceil(a.length / n) }, (_, i) => a.slice(i * n, i * n + n));
 const tick = () => new Promise<void>(r => setImmediate(r));
@@ -345,13 +348,13 @@ export class MailStore {
         let id = this.db.get<{ id: number }>('SELECT id FROM messages WHERE account_id=? AND remote_id=?', f.accountId, m.remoteId)?.id;
         // Something this computer filed here before the server gave it an id. Senders choose the Message-ID, so that alone proves nothing.
         id ??= m.messageId ? this.db.get<{ id: number }>('SELECT id FROM messages WHERE folder_id=? AND remote_id IS NULL AND message_id=? AND lower(from_addr)=lower(?) AND subject=? AND id NOT IN (SELECT message_id FROM outbox)', folderId, m.messageId, m.from.address, m.subject)?.id : undefined;
-        const rec: Recipients = { to: m.to, cc: m.cc ?? [], bcc: m.bcc ?? [], replyTo: m.replyTo ?? [] };
+        const rec = people(m);
         if (id !== undefined) {
           if (this.db.get('SELECT 1 FROM messages WHERE id=? AND folder_id<>?', id, folderId)) elsewhere.push(id);
           if (this.db.get('SELECT 1 FROM ops WHERE message_id=?', id)) { this.db.run('UPDATE messages SET remote_id=COALESCE(remote_id,?), uid=COALESCE(uid,?) WHERE id=?', m.remoteId, m.uid ?? null, id); continue; }
           this.db.run(`UPDATE messages SET folder_id=?, remote_id=?, uid=?, message_id=COALESCE(?,message_id), subject=?, from_name=?, from_addr=?, to_text=?, recipients=?, received=?, size=?,
             preview=CASE WHEN ?='' THEN preview ELSE ? END, is_read=?, flag=?, is_answered=MAX(is_answered,?), is_forwarded=MAX(is_forwarded,?), is_draft=?, importance=?, has_attachments=?, categories=COALESCE(?,categories) WHERE id=?`,
-            folderId, m.remoteId, m.uid ?? null, m.messageId ?? null, m.subject, m.from.name, m.from.address, names(m.to), JSON.stringify(rec), m.received, m.size, m.preview ?? '', m.preview ?? '',
+            folderId, m.remoteId, m.uid ?? null, m.messageId ?? null, m.subject, unturned(m.from.name), m.from.address, names(m.to), JSON.stringify(rec), m.received, m.size, m.preview ?? '', m.preview ?? '',
             Number(m.isRead), m.flag, Number(m.isAnswered ?? 0), Number(m.isForwarded ?? 0), Number(m.isDraft ?? 0), m.importance ?? 1, Number(m.hasAttachments), m.categories ? JSON.stringify(m.categories) : null, id);
           // A draft edited elsewhere has new content behind the same id.
           if (m.isDraft) this.db.run('UPDATE messages SET body_state=0, index_state=0 WHERE id=? AND NOT EXISTS(SELECT 1 FROM drafts WHERE message_id=?)', id, id);
@@ -371,9 +374,9 @@ export class MailStore {
   /** Insert a message row. For local mail (imports, drafts, sent copies) as well as synced mail. */
   insert(accountId: string, folderId: number, m: Omit<RemoteMessage, 'remoteId'> & { remoteId?: string | null; content?: Stored | null }): number {
     const thread = m.references?.[0] ?? m.inReplyTo ?? m.messageId ?? null;
-    const rec: Recipients = { to: m.to, cc: m.cc ?? [], bcc: m.bcc ?? [], replyTo: m.replyTo ?? [] };
+    const rec = people(m);
     return Number(this.db.run(`INSERT INTO messages(account_id,folder_id,remote_id,uid,message_id,thread_key,subject,from_name,from_addr,to_text,recipients,received,size,preview,is_read,flag,is_answered,is_forwarded,is_draft,importance,has_attachments,categories,content_hash,content_shard,body_state)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, accountId, folderId, m.remoteId ?? null, m.uid ?? null, m.messageId ?? null, thread, m.subject, m.from.name, m.from.address, names(m.to), JSON.stringify(rec),
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, accountId, folderId, m.remoteId ?? null, m.uid ?? null, m.messageId ?? null, thread, m.subject, unturned(m.from.name), m.from.address, names(m.to), JSON.stringify(rec),
       m.received, m.size, (m.preview ?? '').slice(0, 300), Number(m.isRead), m.flag, Number(m.isAnswered ?? 0), Number(m.isForwarded ?? 0), Number(m.isDraft ?? 0), m.importance ?? 1, Number(m.hasAttachments),
       JSON.stringify(m.categories ?? []), m.content?.hash ?? null, m.content?.shard ?? null, m.content ? 1 : 0).lastInsertRowid);
   }

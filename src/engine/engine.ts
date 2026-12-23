@@ -173,6 +173,10 @@ export function createEngine(o: EngineOptions) {
   };
   const searching = <T>(q: MessageQuery, fn: () => T): T => q.search?.trim() ? store.search.guard(fn) : fn();
 
+  let browser = new AbortController();
+  /** One at a time: starting again gives up on the one before. */
+  const signingIn = () => { browser.abort(new Error('Signing in was started again.')); browser = new AbortController(); return AbortSignal.any([browser.signal, AbortSignal.timeout(5 * 60_000)]); };
+
   const api: Handlers<EngineApi> = {
     'accounts.list': () => store.accounts().map(a => ({ ...a, status: manager.status(a.id) })),
     'accounts.detect': email => detect(email),
@@ -186,7 +190,7 @@ export function createEngine(o: EngineOptions) {
     },
     'accounts.addOAuth': async ({ provider, email, name }) => {
       const app = oauth(provider);
-      const r = await signIn({ ...app, scopes: provider === 'microsoft' ? GRAPH_SCOPES : GOOGLE_SCOPES, loginHint: email, openUrl: o.openUrl, signal: AbortSignal.timeout(5 * 60_000) });
+      const r = await signIn({ ...app, scopes: provider === 'microsoft' ? GRAPH_SCOPES : GOOGLE_SCOPES, loginHint: email, openUrl: o.openUrl, signal: signingIn() });
       if (store.accounts().some(a => a.email.toLowerCase() === r.email.toLowerCase())) throw new Error('That account is already set up.');
       const secret = await o.encrypt(JSON.stringify(r.secret));
       const google = { auth: 'google' as const, imap: { host: 'imap.gmail.com', port: 993, security: 'tls' as const, username: r.email }, smtp: { host: 'smtp.gmail.com', port: 465, security: 'tls' as const, username: r.email } };
@@ -202,12 +206,13 @@ export function createEngine(o: EngineOptions) {
         store.updateAccount(id, { secret: await o.encrypt(JSON.stringify({ password } satisfies Secret)) });
       } else {
         const provider = a.kind === 'graph' || a.config.auth === 'microsoft' ? 'microsoft' as const : 'google' as const;
-        const r = await signIn({ ...oauth(provider), scopes: a.kind === 'graph' ? GRAPH_SCOPES : provider === 'google' ? GOOGLE_SCOPES : MICROSOFT_MAIL_SCOPES, loginHint: a.email, openUrl: o.openUrl, signal: AbortSignal.timeout(5 * 60_000) });
+        const r = await signIn({ ...oauth(provider), scopes: a.kind === 'graph' ? GRAPH_SCOPES : provider === 'google' ? GOOGLE_SCOPES : MICROSOFT_MAIL_SCOPES, loginHint: a.email, openUrl: o.openUrl, signal: signingIn() });
         if (r.email.toLowerCase() !== a.email.toLowerCase()) throw new Error(`You signed in as ${r.email}, but this account is ${a.email}.`);
         store.updateAccount(id, { secret: await o.encrypt(JSON.stringify(r.secret)) });
       }
       manager.signedIn(id);
     },
+    'accounts.cancelSignIn': () => browser.abort(new Error('Signing in was cancelled.')),
     'accounts.update': (id, p) => store.updateAccount(id, { name: p.name?.trim() || undefined, position: p.position }),
     'accounts.remove': async id => { if (store.account(id).kind === 'local') throw new Error('Mail stored on this computer can\'t be removed as an account.'); await manager.remove(id); await store.removeAccount(id); void forget().catch(fatal); },
 
