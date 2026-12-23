@@ -12,8 +12,10 @@ import type { MessageFilter, MessageQuery, MessageRow } from '../../src/shared/t
 import { older } from '../support/older.ts';
 
 type T = { after(fn: () => void): void };
-const temp = (t: T) => { const d = mkdtempSync(path.join(tmpdir(), 'outlookout-conv-')); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
-const opened = (t: T, dir = temp(t)) => { const s = new MailStore(dir); t.after(() => { try { s.close(); } catch { /* closed by the test */ } }); return s; };
+/** What is open goes first: Windows removes no folder with a file in it that is in use. */
+const stores = new Map<string, MailStore[]>();
+const temp = (t: T) => { const d = mkdtempSync(path.join(tmpdir(), 'outlookout-conv-')); t.after(() => { for (const s of stores.get(d) ?? []) try { s.close(); } catch { /* closed by the test */ } stores.delete(d); rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); }); return d; };
+const opened = (t: T, dir = temp(t)) => { const s = new MailStore(dir); stores.set(dir, [...stores.get(dir) ?? [], s]); return s; };
 const crash = (s: MailStore) => { s.careful.close(); s.content.close(); s.db.close(); };
 const account = (s: MailStore, kind: 'imap' | 'graph' = 'imap', email = 'me@contoso.com') => { const id = s.addAccount({ kind, email, name: 'Me', config: {} }); return { id, inbox: s.role(id, 'inbox').id, sent: s.role(id, 'sent').id, trash: s.role(id, 'trash').id, junk: s.role(id, 'junk').id, drafts: s.role(id, 'drafts').id }; };
 const NOW = Date.now(), who = (name: string) => ({ name, address: `${name.toLowerCase()}@contoso.com` });

@@ -15,7 +15,9 @@ const folders = () => call<Folder[]>('folders.list'), folder = async (name: stri
 const line = async (name: string) => page.locator(`[data-key="f:${(await folder(name)).id}"]`);
 /** With the mouse alone. Playwright's dragTo may scroll the pane while the button is down, and then something else is under the pointer. */
 const drag = async (from: Locator, to: Locator) => {
+  await to.scrollIntoViewIfNeeded(); await from.scrollIntoViewIfNeeded(); // on a small screen not everything fits
   const [a, z] = await Promise.all([from, to].map(async l => { const r = await l.boundingBox(); assert.ok(r, 'both are on the screen'); return [r.x + r.width / 2, r.y + r.height / 2] as const; })) as [readonly [number, number], readonly [number, number]];
+  for (const [l, [x, y]] of [[from, a], [to, z]] as const) assert.ok(await l.evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)), [x, y] as const), 'and nothing is in front of them');
   await page.mouse.move(...a); await page.mouse.down(); await page.mouse.move(...z, { steps: 8 }); await page.waitForTimeout(80); await page.mouse.up();
 };
 /** Until the pane shows a folder inside another one, or at the top. The engine knows a moment sooner. */
