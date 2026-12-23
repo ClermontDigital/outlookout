@@ -137,9 +137,13 @@ function NameBox({ line }: { line: Line }) {
     setUi({ naming: null });
     if (!save || !n || n === line.label) return;
     if (was?.kind === 'rename') await attempt(call('folders.rename', was.id, n));
-    else if (was) { const f = await attempt(call('folders.create', was.accountId, was.parentId, n)); if (f) openFolder(f.id); }
+    else if (was) await attempt(call('folders.create', was.accountId, was.parentId, n));
   };
   return <div className="mw-line mw-naming" style={{ paddingLeft: 4 + line.depth * 14 }}><span className="mw-twist" />{line.icon && <Icon name={line.icon} size={18} />}
     <input ref={ref} value={name} aria-label={line.naming === 'new' ? 'New folder name' : 'Folder name'} maxLength={200} onChange={e => setName(e.target.value)} onBlur={() => void finish(true)}
-      onKeyDown={e => { e.stopPropagation(); if (e.key === 'Enter') void finish(true); else if (e.key === 'Escape') void finish(false); }} /></div>;
+      onKeyDown={e => {
+        e.stopPropagation(); if (e.key !== 'Enter' && e.key !== 'Escape') return;
+        const tree = e.currentTarget.closest('[role=tree]'); void finish(e.key === 'Enter');
+        requestAnimationFrame(() => tree?.querySelector<HTMLElement>('[tabindex="0"]')?.focus());
+      }} /></div>;
 }

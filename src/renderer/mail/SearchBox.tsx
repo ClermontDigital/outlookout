@@ -20,7 +20,7 @@ const FILTERS: Hint[] = [
 const usual = (): Scope => { const f = get().query.folder; return f === 'inboxes' ? 'all' : folderById(f)?.role === 'inbox' ? 'account' : 'folder'; };
 
 export function SearchBox() {
-  const query = useStore(s => s.query);
+  const query = useStore(s => s.query); useStore(s => s.folders);
   const [text, setText] = useState(query.search ?? ''), [open, setOpen] = useState(false), [at, setAt] = useState(-1), [people, setPeople] = useState<Address[]>([]);
   const [picked, setPicked] = useState<Scope | null>(null), scope = picked ?? usual();
   const input = useRef<HTMLInputElement>(null), box = useRef<HTMLDivElement>(null), timer = useRef(0), id = useId();
