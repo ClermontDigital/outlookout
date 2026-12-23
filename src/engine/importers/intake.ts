@@ -24,7 +24,9 @@ export class Intake {
     this.store = store; this.run = run; this.accountId = store.localId();
     const key = `import:${source}`, was = Number(store.kv(key) ?? 0);
     if (was && store.db.get('SELECT 1 FROM folders WHERE id=? AND account_id=?', was, this.accountId)) { this.root = was; return; }
-    for (let n = 1, called = safe(name); ; called = `${safe(name).slice(0, 190)} (${++n})`) if (!this.child(null, called)) { this.root = store.createFolder(this.accountId, null, called).id; break; }
+    const own = store.db.get('SELECT 1 FROM folders WHERE account_id=? AND parent_id IS NULL AND role IS NOT NULL AND name=? COLLATE NOCASE', this.accountId, safe(name)), base = safe(name).slice(0, 180) + (own ? ' (imported)' : '');
+    let called = base; for (let n = 2; this.child(null, called); n++) called = `${base} (${n})`;
+    this.root = store.createFolder(this.accountId, null, called).id;
     store.setKv(key, String(this.root));
   }
   private child(parent: number | null, name: string) { return this.store.db.get<{ id: number }>('SELECT id FROM folders WHERE account_id=? AND parent_id IS ? AND name=? COLLATE NOCASE', this.accountId, parent, name)?.id; }

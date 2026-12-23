@@ -31,17 +31,18 @@ export async function* split(file: string, size: number, chunk = 1 << 20): Async
     /** At a line that starts with "From ": where the message after it starts, or 0 if it is only text. undefined: more of the file is needed to say. */
     const separator = (at: number, blank: boolean): number | undefined => {
       const one = buf.indexOf(LF, at), two = one < 0 ? -1 : buf.indexOf(LF, one + 1); if ((one < 0 || two < 0) && !end && buf.length - at < 20_000) return undefined;
-      const line = buf.toString('latin1', at, one < 0 ? buf.length : one), next = one < 0 ? '' : buf.toString('latin1', one + 1, two < 0 ? buf.length : two), header = HEADER.test(next) || /^>?From /.test(next);
+      const line = buf.toString('latin1', at, one < 0 ? buf.length : one), next = one < 0 ? '' : buf.toString('latin1', one + 1, two < 0 ? buf.length : two), header = HEADER.test(next) || TIME.test(line) && /^>?From /.test(next);
       if (line.length > 1000 || !(blank ? header || (TIME.test(line) && !next.trim()) : header && STRICT.test(line) && TIME.test(line))) return 0;
       mark = line.trim(); return one < 0 ? buf.length : one + 1;
     };
-    await more(); if (buf[0] === 0xef && buf[1] === 0xbb) from = 3; while (from < buf.length && (buf[from] === LF || buf[from] === CR)) from++;
+    const fill = async (n: number) => { while (!end && buf.length - from < n) await more(); };
+    await fill(8); if (buf[0] === 0xef && buf[1] === 0xbb) from = 3; while (from < buf.length && (buf[from] === LF || buf[from] === CR)) { from++; await fill(8); }
     while (buf.toString('latin1', from, from + 5) === 'From ') { const s = separator(from, true); if (s === undefined) { await more(); continue; } if (s) { from = s; started = true; } break; }
     for (let look = from; ;) {
       const i = buf.indexOf(MARK, look);
       if (i < 0) {
         const safe = Math.max(from, buf.length - 8); // keep enough to see a line break and a blank line before a separator that straddles two reads
-        if (end) { take(buf.subarray(from)); from = buf.length; break; }
+        if (end) { let to = buf.length; if (buf[to - 1] === LF) { const e = buf[to - 2] === CR ? to - 2 : to - 1; if (e > from && buf[e - 1] === LF) to = e; } take(buf.subarray(from, to)); from = buf.length; break; } // the blank line after the last one
         take(buf.subarray(from, safe)); from = safe; await more(); look = 0; continue;
       }
       const before = buf[i - 1] === CR ? i - 2 : i - 1, blank = before >= from ? buf[before] === LF : i === from, old = mark, s = separator(i + 1, blank || !bytes && before < from);
