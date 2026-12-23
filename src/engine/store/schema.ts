@@ -104,6 +104,10 @@ CREATE UNIQUE INDEX tasks_remote ON tasks(account_id, remote_id) WHERE remote_id
 
 CREATE TABLE rules(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, enabled INTEGER NOT NULL, position INTEGER NOT NULL,
   stop INTEGER NOT NULL, conditions TEXT NOT NULL, actions TEXT NOT NULL);
+`, `
+CREATE INDEX departed_hash ON departed(content_hash) WHERE content_hash IS NOT NULL;
+CREATE INDEX messages_shard ON messages(content_shard, content_hash) WHERE content_hash IS NOT NULL;
+CREATE INDEX draft_files_hash ON draft_files(content_hash);
 `];
 
 export function migrate(db: Db) {

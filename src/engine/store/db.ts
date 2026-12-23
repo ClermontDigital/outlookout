@@ -3,10 +3,29 @@ import { DatabaseSync, type SQLInputValue, type StatementSync } from 'node:sqlit
 export type Param = SQLInputValue;
 export type Row = Record<string, any>;
 
-/** SQLITE_CORRUPT and SQLITE_NOTADB: the file itself is damaged, as opposed to a mistake in a query. */
+/**
+ * SQLITE_CORRUPT and SQLITE_NOTADB: the file itself is damaged. Everything else (no access, disk full, locked by a virus
+ * scanner, out of memory) passes, and must never be a reason to repair, replace or give up on anything.
+ */
 export function isDamage(e: unknown): boolean {
   const code = (e as { errcode?: number })?.errcode;
   return code !== undefined && ((code & 0xff) === 11 || (code & 0xff) === 26);
+}
+
+/** The disk or a file on it got in the way: full, locked, not allowed. The work itself is fine and can be done later. */
+export function isStorage(e: unknown): boolean {
+  const x = e as { errcode?: number; code?: string; syscall?: string } | null | undefined;
+  return x?.errcode !== undefined || (/^E(NOSPC|DQUOT|ROFS|IO|MFILE|ACCES|PERM|BUSY)$/.test(x?.code ?? '') && x?.syscall !== 'connect');
+}
+
+/** What went wrong with a file, in words for the person using the app. */
+export function trouble(e: unknown): string {
+  const code = ((e as { errcode?: number })?.errcode ?? 0) & 0xff, sys = (e as { code?: string })?.code;
+  if (code === 13 || sys === 'ENOSPC') return 'This computer\'s disk is full. Free up some space and Lookout will carry on by itself.';
+  if (code === 14 || code === 8 || code === 3 || /^E(ACCES|PERM|ROFS)$/.test(sys ?? '')) return 'Lookout isn\'t being allowed to use its mail files. A backup or antivirus program may have them open.';
+  if (code === 5 || code === 6 || sys === 'EBUSY') return 'Another program has Lookout\'s mail files open.';
+  if (code === 11 || code === 26) return 'Something in Lookout\'s mail files is damaged. It is being repaired now, and no mail is thrown away.';
+  return `Lookout can't use its mail files right now (${(e as Error)?.message ?? e}).`;
 }
 
 export class Db {
@@ -15,7 +34,7 @@ export class Db {
   private statements = new Map<string, StatementSync>();
   private depth = 0;
 
-  constructor(file: string, opts: { shared?: boolean; incremental?: boolean } = {}) {
+  constructor(file: string, opts: { shared?: boolean; incremental?: boolean; /** in KB */ cache?: number } = {}) {
     this.file = file;
     this.raw = new DatabaseSync(file, { timeout: 4000 });
     try {
@@ -26,7 +45,7 @@ export class Db {
       // drive's own cache, so ask for the real thing.
       this.raw.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA fullfsync=ON; PRAGMA checkpoint_fullfsync=ON;
         PRAGMA foreign_keys=ON; PRAGMA cell_size_check=ON; PRAGMA trusted_schema=OFF; PRAGMA mmap_size=0;
-        PRAGMA temp_store=MEMORY; PRAGMA cache_size=-32000; PRAGMA journal_size_limit=67108864;`);
+        PRAGMA temp_store=MEMORY; PRAGMA cache_size=-${opts.cache ?? 32000}; PRAGMA journal_size_limit=67108864;`);
     } catch (e) { this.raw.close(); throw e; }
   }
 
@@ -59,9 +78,10 @@ export class Db {
     } finally { this.depth--; }
   }
 
-  quickCheck(): string[] {
-    try { return this.all<{ quick_check: string }>('PRAGMA quick_check(5)').map(r => r.quick_check).filter(r => r !== 'ok'); }
-    catch (e) { return [(e as Error).message]; }
+  /** Real damage only. Not being able to look is an error, not a finding. */
+  check(how: 'quick' | 'full'): string[] {
+    try { return this.raw.prepare(how === 'quick' ? 'PRAGMA quick_check(5)' : 'PRAGMA integrity_check(10)').all().map(r => String(Object.values(r)[0])).filter(r => r !== 'ok'); }
+    catch (e) { if (isDamage(e)) return [(e as Error).message]; throw e; }
   }
   bytes(): number { return Number(this.get('PRAGMA page_count')!.page_count) * Number(this.get('PRAGMA page_size')!.page_size); }
   close() { this.statements.clear(); if (this.raw.isOpen) this.raw.close(); }

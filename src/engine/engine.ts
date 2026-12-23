@@ -1,12 +1,13 @@
 import type { EngineApi, Handlers } from '../shared/api.ts';
-import type { HealthStatus, LookoutEvent, MessageDetail } from '../shared/types.ts';
+import type { HealthStatus, LookoutEvent, MessageDetail, MessageQuery } from '../shared/types.ts';
 import { Composer } from './compose.ts';
 import { buildReply, readInvite } from './ics.ts';
 import { Jobs } from './importers/index.ts';
 import { runVerify } from './importers/worker-client.ts';
 import { Manager } from './manager.ts';
 import { bodyDocument, buildMail, esc, hasRemoteImages, newMessageId, parseMail, previewOf, summarize, textOf, type Parsed } from './mime.ts';
-import { isDamage, type Row } from './store/db.ts';
+import { isDamage, isStorage, trouble, type Row } from './store/db.ts';
+import { sha256 } from './store/content.ts';
 import { MailStore, type Change, type Secret } from './store/mailstore.ts';
 import { Pim } from './store/pim.ts';
 import { checkLogin, detect } from './sync/detect.ts';
@@ -19,15 +20,23 @@ export interface EngineOptions {
   encrypt: (s: string) => Promise<string>; decrypt: (s: string) => Promise<string>; openUrl: (url: string) => Promise<void>;
   /** The mail store itself is damaged: stop now and start again, which repairs it. */
   onFatal: (e: unknown) => void;
+  /** The engine was stopped last time because it had stopped answering. */
+  hung?: boolean;
+  /** The app itself has just started, so nothing is open in any window yet. */
+  fresh?: boolean;
 }
 const HOUR = 3_600_000;
 const BLOCKED = /\.(ade|adp|apk|app|appx|bat|chm|cmd|com|cpl|dll|exe|hta|inf|ins|iso|jar|jnlp|js|jse|lnk|mde|msc|msi|msp|mst|pif|pkg|ps1|reg|scr|sct|shb|sys|url|vb|vbe|vbs|wsc|wsf|wsh|xll|command)$/i;
 const tick = (ms = 0) => new Promise<void>(r => ms ? setTimeout(r, ms) : setImmediate(r));
 
 export function createEngine(o: EngineOptions) {
-  const store = new MailStore(o.dataDir), composer = new Composer(store), pim = new Pim(store);
+  const store = new MailStore(o.dataDir, { hung: o.hung }), composer = new Composer(store), pim = new Pim(store);
   let stopping = false, checking = false;
-  const fatal = (e: unknown) => { if (isDamage(e)) o.onFatal(e); else console.error('background problem', (e as Error)?.stack ?? e); };
+  const halt = new AbortController(), leftovers = o.fresh ? composer.unfinished() : [];
+  /** Damage to the index: have every byte of it checked at the next start, which is now. */
+  const damaged = (e: unknown) => { store.vault.suspect(); o.onFatal(e); };
+  const fatal = (e: unknown) => { if (isDamage(e)) damaged(e); else console.error('background problem', (e as Error)?.stack ?? e); };
+  if (store.search.off) store.vault.note('problem', `Search is not available until Lookout is started again. ${store.search.off}`);
 
   // ---- tell the windows what changed, at most a few times a second ---------------------------------
   let pending: Change & { messages: number[] } = { messages: [] }, timer: NodeJS.Timeout | null = null;
@@ -66,8 +75,9 @@ export function createEngine(o: EngineOptions) {
   const jobs = new Jobs(store, job => o.emit({ type: 'job', job }));
 
   // ---- background upkeep ----------------------------------------------------------------------------
-  const every = (ms: number, fn: () => unknown, first = ms) => { void (async () => { await tick(first); while (!stopping) { try { await fn(); } catch (e) { fatal(e); } await tick(ms); } })(); };
+  const every = (ms: number, fn: () => unknown, first = ms) => { void (async () => { await tick(first); while (!stopping) { let wait = ms; try { await fn(); } catch (e) { fatal(e); wait = Math.max(ms, 30_000); } await tick(wait); } })(); };
   async function indexSome(): Promise<boolean> {
+    if (store.search.off) return false;
     const rows = store.db.all<Row>('SELECT id, subject, from_name, from_addr, recipients, body_state, content_hash FROM messages WHERE index_state=0 ORDER BY received DESC LIMIT 40');
     if (!rows.length) return store.search.sweep() > 0;
     const docs = [], done: { id: number; state: number; preview?: string; files?: boolean; hash: string | null }[] = [];
@@ -76,7 +86,7 @@ export function createEngine(o: EngineOptions) {
       let body = '', files = '', extra: { preview?: string; files?: boolean } = {};
       if (r.body_state === 1 && r.content_hash) {
         const raw = store.raw(r.id);
-        if (raw) try { const p = await parseMail(raw); body = textOf(p).slice(0, 400_000); files = p.parts.map(x => x.name).join(' '); extra = { preview: previewOf(p), files: p.parts.some(x => !x.inline && !/^text\/calendar/.test(x.mime)) }; } catch { /* unreadable mail is still findable by its headers */ }
+        if (raw) try { await store.careful.read(r.content_hash, async () => { const p = await parseMail(raw); body = textOf(p).slice(0, 400_000); files = p.parts.map(x => x.name).join(' '); extra = { preview: previewOf(p), files: p.parts.some(x => !x.inline && !/^text\/calendar/.test(x.mime)) }; }); } catch { /* unreadable mail is still findable by its headers */ }
       }
       docs.push({ id: r.id as number, subject: r.subject as string, sender: `${r.from_name} ${r.from_addr}`, recipients: to, body, files });
       done.push({ id: r.id, state: body ? 2 : 1, hash: r.content_hash, ...extra });
@@ -92,7 +102,7 @@ export function createEngine(o: EngineOptions) {
   }
   async function backup() {
     const r = await store.backup(runVerify);
-    if (r === 'damaged') o.onFatal(Object.assign(new Error('damaged'), { errcode: 11 }));
+    if (r === 'damaged') damaged(Object.assign(new Error('damaged'), { errcode: 11 }));
     if (r === 'ok') store.vault.checked();
     o.emit({ type: 'health' });
     return r;
@@ -103,24 +113,60 @@ export function createEngine(o: EngineOptions) {
     every(24 * HOUR, () => store.tidy(), 20 * 60_000);
     every(30_000, () => { for (const event of pim.dueReminders(Date.now())) o.emit({ type: 'reminder', event }); }, 5000);
     store.finishRemovals();
+    void (async () => { for (const id of leftovers) if (!stopping && composer.unfinished().includes(id)) await composer.close(id).catch(fatal); })();
     if (!o.demo) manager.start();
     // Sample mailboxes have no server, so sending just files the message.
     else every(1000, () => {
       for (const x of store.db.all<Row>('SELECT message_id id, account_id a, envelope FROM outbox WHERE send_after<=?', Date.now())) {
         const sent = store.role(x.a, 'sent').id, from = store.message(x.id)!.folderId, e = JSON.parse(x.envelope);
         store.db.tx(() => { store.db.run('DELETE FROM outbox WHERE message_id=?', x.id); store.db.run('UPDATE messages SET folder_id=?, received=? WHERE id=?', sent, Date.now(), x.id); });
+        store.relabel([x.id]);
         if (e.sourceId && e.mode !== 'new') store.setAnswered(e.sourceId, e.mode === 'forward' ? 'forwarded' : 'answered');
         store.onChange({ messages: [from, sent], folders: true });
       }
     });
   }
 
+  const closing = new Set<Promise<void>>();
+  let mending: Promise<void> | null = null;
+  async function mend() {
+    await tick(); // the windows hear "ready" first
+    const say = (message: string) => o.emit({ type: 'engine', state: 'repairing', message });
+    say('Repairing your mailbox. Your mail is safe, and you can carry on meanwhile.');
+    for (let last = 0; !stopping;) {
+      try {
+        await store.reconcile(raw => store.careful.read(sha256(raw), () => summarize(raw)), { signal: halt.signal, progress: n => { if (Date.now() - last > 1000) { last = Date.now(); store.onChange({ folders: true, messages: store.folders().map(f => f.id) }); say(`Repairing your mailbox: ${n.toLocaleString()} messages put back so far. You can carry on meanwhile.`); } } });
+        break;
+      } catch (e) {
+        if (stopping) return;
+        if (isDamage(e)) return damaged(e);
+        console.error('repair waiting', (e as Error).stack);
+        const why = isStorage(e) ? trouble(e) : 'It goes on by itself in a minute.';
+        store.vault.note('problem', `Putting your mail back had to wait. ${why}`); say(`Repairing your mailbox had to wait. ${why}`);
+        await Promise.race([tick(60_000), new Promise(r => halt.signal.addEventListener('abort', r, { once: true }))]);
+      }
+    }
+    if (stopping) return;
+    o.emit({ type: 'engine', state: 'ready' });
+    begin();
+  }
+
   async function status(): Promise<HealthStatus> {
     const s = store.stats(), files = store.content.sizes();
-    return { dataDir: o.dataDir, ...s, contentBytes: files.reduce((n, f) => n + f.bytes, 0), contentFiles: files.map(f => ({ ...f, ok: true })), backups: store.vault.backups(), lastCheck: store.vault.lastCheck, checking, events: store.vault.events };
+    return { dataDir: o.dataDir, ...s, contentBytes: files.reduce((n, f) => n + f.bytes, 0), contentFiles: files, backups: store.vault.backups(), lastCheck: store.vault.lastCheck, checking, events: store.vault.events };
   }
-  const parsed = async (id: number): Promise<Parsed | null> => { const draft = composer.preview(id); if (draft) return draft; const raw = store.raw(id); return raw ? parseMail(raw, store.message(id)!.content!.hash) : null; };
-  const need = async (id: number) => { const p = await parsed(id); if (!p) throw new Error('This message is still downloading. Try again in a moment.'); return p; };
+  /** Take something from a message. Null while it isn't here yet. Everything done with its contents happens in here, so one that brings the engine down is known by name. */
+  const parsed = async <T>(id: number, take: (p: Parsed) => T | Promise<T>): Promise<T | null> => {
+    const draft = composer.preview(id); if (draft) return take(draft);
+    const raw = store.raw(id), hash = store.message(id)?.content?.hash;
+    return raw && hash ? store.careful.read(hash, async () => take(await parseMail(raw, hash))) : null;
+  };
+  const need = async <T>(id: number, take: (p: Parsed) => T | Promise<T>): Promise<T> => {
+    let r: { v: T } | null = null; await parsed(id, async p => { r = { v: await take(p) }; });
+    if (!r) throw new Error('This message is still downloading. Try again in a moment.');
+    return (r as { v: T }).v;
+  };
+  const searching = <T>(q: MessageQuery, fn: () => T): T => q.search?.trim() ? store.search.guard(fn) : fn();
 
   const api: Handlers<EngineApi> = {
     'accounts.list': () => store.accounts().map(a => ({ ...a, status: manager.status(a.id) })),
@@ -164,50 +210,54 @@ export function createEngine(o: EngineOptions) {
     'folders.create': (a, p, n) => store.createFolder(a, p, n), 'folders.rename': (id, n) => store.renameFolder(id, n), 'folders.delete': id => store.deleteFolder(id),
     'folders.favorite': (id, on) => store.setFavorite(id, on), 'folders.markAllRead': id => store.markAllRead(id), 'folders.empty': id => store.emptyFolder(id),
 
-    'messages.layout': q => store.search.guard(() => store.layout(q)) ?? { total: 0, groups: [] },
-    'messages.page': (q, off, n) => store.search.guard(() => store.page(q, off, n)) ?? [],
-    'messages.locate': (q, id) => store.search.guard(() => store.locate(q, id)) ?? -1,
-    'messages.ids': (q, off, n) => store.search.guard(() => store.ids(q, off, n)) ?? [],
+    'messages.layout': q => searching(q, () => store.layout(q)),
+    'messages.page': (q, off, n) => searching(q, () => store.page(q, off, n)),
+    'messages.locate': (q, id) => searching(q, () => store.locate(q, id)),
+    'messages.ids': (q, off, n) => searching(q, () => store.ids(q, off, n)),
     'messages.get': async id => {
       const m = store.message(id); if (!m) return null;
       const r = store.recipients(id), ob = store.db.get<Row>('SELECT state, error, send_after FROM outbox WHERE message_id=?', id);
-      const p = m.bodyState === 1 ? await parsed(id) : null;
-      if (!p && m.bodyState !== 2) manager.fetchSoon(m.accountId, id);
+      let p: Pick<MessageDetail, 'attachments' | 'hasRemoteImages' | 'invite'> | null = null, error: string | null = null;
+      if (m.bodyState === 1) try {
+        p = await parsed(id, p => {
+          const invite = p.calendar ? readInvite(p.calendar) : null;
+          return { invite, hasRemoteImages: hasRemoteImages(p), attachments: p.parts.map((x, index) => ({ index, name: x.name, mime: x.mime, size: x.size, inline: x.inline || (invite !== null && /^text\/calendar/i.test(x.mime)), blocked: BLOCKED.test(x.name) })) };
+        });
+      } catch (e) { if (isDamage(e)) throw e; error = (e as Error).message; }
+      if (!p && m.bodyState === 0) manager.fetchSoon(m.accountId, id);
       const { remoteId: _r, uid: _u, messageId: _m, bodyState: _b, content: _c, ...row } = m;
-      const invite = p?.calendar ? readInvite(p.calendar) : null;
-      return { ...row, toList: r.to, ccList: r.cc, bccList: r.bcc, replyTo: r.replyTo,
-        attachments: p ? p.parts.map((x, index) => ({ index, name: x.name, mime: x.mime, size: x.size, inline: x.inline || (invite !== null && /^text\/calendar/i.test(x.mime)), blocked: BLOCKED.test(x.name) })) : [],
-        body: p ? 'ready' : m.bodyState === 2 ? 'unavailable' : 'pending', bodyError: store.db.get<Row>('SELECT body_error e FROM messages WHERE id=?', id)?.e ?? undefined,
-        hasRemoteImages: p ? hasRemoteImages(p) : false, invite, outbox: ob ? { state: ob.state, error: ob.error ?? undefined, sendAfter: ob.send_after } : undefined } satisfies MessageDetail;
+      return { ...row, toList: r.to, ccList: r.cc, bccList: r.bcc, replyTo: r.replyTo, attachments: [], hasRemoteImages: false, invite: null, ...p,
+        body: p ? 'ready' : error || m.bodyState === 2 ? 'unavailable' : 'pending', bodyError: error ?? store.db.get<Row>('SELECT body_error e FROM messages WHERE id=?', id)?.e ?? undefined,
+        outbox: ob ? { state: ob.state, error: ob.error ?? undefined, sendAfter: ob.send_after } : undefined } satisfies MessageDetail;
     },
     'messages.setRead': (ids, v, quiet) => store.setRead(ids, v, !quiet), 'messages.setFlag': (ids, f) => store.setFlag(ids, f), 'messages.setCategories': (ids, c) => store.setCategoriesOf(ids, c),
     'messages.move': (ids, f) => store.move(ids, f), 'messages.archive': ids => store.archive(ids), 'messages.junk': (ids, j) => store.junk(ids, j), 'messages.delete': (ids, p) => store.remove(ids, p),
     'messages.undo': () => store.undo(), 'messages.related': id => store.related(id),
-    'messages.source': async id => { await need(id); return store.raw(id)!.toString('utf8').slice(0, 5e6); },
+    'messages.source': async id => { const raw = store.raw(id); if (!raw) throw new Error('This message is still downloading. Try again in a moment.'); return raw.toString('utf8').slice(0, 5e6); },
 
     'compose.create': i => composer.create(i), 'compose.load': id => composer.load(id), 'compose.save': d => composer.save(d), 'compose.attach': (id, f) => composer.attach(id, f), 'compose.detach': (id, f) => composer.detach(id, f),
-    'compose.send': id => composer.send(id), 'compose.recall': id => composer.recall(id), 'compose.close': id => { void composer.close(id).catch(fatal); }, 'compose.discard': id => composer.discard(id),
+    'compose.send': id => composer.send(id), 'compose.recall': id => composer.recall(id), 'compose.close': id => { const p: Promise<void> = composer.close(id).catch(fatal).finally(() => closing.delete(p)); closing.add(p); }, 'compose.discard': id => composer.discard(id),
     'compose.retry': id => { store.db.run("UPDATE outbox SET state='queued', error=NULL, attempts=0, send_after=? WHERE message_id=? AND state<>'sending'", Date.now(), id); store.onChange({ body: id }); },
 
-    'attachments.read': async (id, i) => { const p = (await need(id)).parts[i]; if (!p) throw new Error('That attachment could not be found.'); return { name: p.name, mime: p.mime, data: p.data }; },
-    'body.html': async (id, opts) => {
-      const p = await need(id), who = (a: { name: string; address: string }[]) => a.map(x => esc(x.name ? `${x.name} <${x.address}>` : x.address)).join('; ');
+    'attachments.read': async (id, i) => { const p = await need(id, p => p.parts[i]); if (!p) throw new Error('That attachment could not be found.'); return { name: p.name, mime: p.mime, data: p.data }; },
+    'body.html': (id, opts) => need(id, p => {
+      const who = (a: { name: string; address: string }[]) => a.map(x => esc(x.name ? `${x.name} <${x.address}>` : x.address)).join('; ');
       const header = opts.print ? `<div class="lk-head"><h1>${esc(p.subject || '(no subject)')}</h1><b>From:</b> ${who([p.from])}<br><b>Sent:</b> ${esc(new Date(store.message(id)!.received).toLocaleString())}<br><b>To:</b> ${who(p.to)}${p.cc.length ? `<br><b>Cc:</b> ${who(p.cc)}` : ''}</div>` : undefined;
       return bodyDocument(p, id, { ...opts, header });
-    },
-    'body.part': async (id, cid) => { const f = composer.file(id, cid); if (f) return f; const p = (await parsed(id))?.parts.find(x => x.cid === cid); return p ? { mime: p.mime, data: p.data } : null; },
+    }),
+    'body.part': async (id, cid) => { const f = composer.file(id, cid); if (f) return f; const p = await parsed(id, p => p.parts.find(x => x.cid === cid)); return p ? { mime: p.mime, data: p.data } : null; },
 
     'contacts.list': s => pim.contacts(s), 'contacts.save': c => pim.saveContact(c), 'contacts.delete': id => pim.deleteContact(id), 'contacts.suggest': p => pim.suggest(p),
     'events.range': (a, b) => pim.events(a, b), 'events.save': e => pim.saveEvent(e), 'events.delete': id => pim.deleteEvent(id),
     'invites.respond': async (messageId, response) => {
-      const m = store.message(messageId)!, p = await need(messageId), invite = p.calendar && readInvite(p.calendar), a = store.account(m.accountId);
-      if (!p.calendar || !invite) throw new Error('This message has no meeting invitation.');
-      if (a.kind === 'graph') store.queue(a.id, 'event-respond', null, null, { uid: invite.uid, response });
+      const m = store.message(messageId)!, a = store.account(m.accountId), { calendar, invite } = await need(messageId, p => ({ calendar: p.calendar, invite: p.calendar && readInvite(p.calendar) }));
+      if (!calendar || !invite) throw new Error('This message has no meeting invitation.');
+      if (a.kind === 'graph') store.queue(a.id, 'event-respond', null, null, { uid: invite.uid, response, messageId });
       else {
         if (response !== 'declined') pim.saveEvent({ accountId: a.id, subject: invite.subject, location: invite.location, notes: '', start: invite.start, end: invite.end, allDay: invite.allDay, showAs: response === 'tentative' ? 'tentative' : 'busy', category: '', reminderMinutes: 15, attendees: [] });
         const word = { accepted: 'Accepted', tentative: 'Tentative', declined: 'Declined' }[response];
         if (a.kind === 'imap' && invite.organizer) {
-          const raw = await buildMail({ from: { name: a.name, address: a.email }, to: [{ name: '', address: invite.organizer }], cc: [], bcc: [], subject: `${word}: ${invite.subject}`, html: `<p>${word}: ${esc(invite.subject)}</p>`, importance: 1, readReceipt: false, messageId: newMessageId(a.email), files: [{ name: 'invite.ics', mime: 'text/calendar; method=REPLY; charset=utf-8', data: Buffer.from(buildReply(p.calendar, { name: a.name, address: a.email }, response)) }] });
+          const raw = await buildMail({ from: { name: a.name, address: a.email }, to: [{ name: '', address: invite.organizer }], cc: [], bcc: [], subject: `${word}: ${invite.subject}`, html: `<p>${word}: ${esc(invite.subject)}</p>`, importance: 1, readReceipt: false, messageId: newMessageId(a.email), files: [{ name: 'invite.ics', mime: 'text/calendar; method=REPLY; charset=utf-8', data: Buffer.from(buildReply(calendar, { name: a.name, address: a.email }, response)) }] });
           const out = store.role(a.id, 'outbox'), s = await summarize(raw), id = store.insert(a.id, out.id, { ...s, isRead: true, flag: 0, received: Date.now() });
           store.saveBodies([{ id, raw }]);
           store.db.run('INSERT INTO outbox(message_id,account_id,state,send_after,envelope) VALUES(?,?,?,?,?)', id, a.id, 'queued', Date.now(), JSON.stringify({ from: a.email, to: [invite.organizer], mode: 'new', sourceId: null }));
@@ -226,11 +276,13 @@ export function createEngine(o: EngineOptions) {
       if (checking) return status();
       checking = true; o.emit({ type: 'health' });
       try {
-        if (await backup() === 'damaged') return await status();
-        let bad = 0;
-        for (const f of store.content.list()) if (!await store.content.verify(f)) { bad++; await store.repairContent(f); }
+        store.careful.forgive();
+        const copied = await backup(); if (copied === 'damaged') return await status();
+        let bad = 0, unread = ''; const files = store.content.list();
+        for (const f of files) try { if (!await store.content.verify(f)) { bad++; await store.repairContent(f); } } catch (e) { if (isDamage(e)) throw e; unread = trouble(e); }
         store.vault.checked();
-        if (!bad) store.vault.note('ok', `Checked ${store.stats().messages.toLocaleString()} messages and everything is in order.`);
+        if (unread) store.vault.note('problem', `Some mail files could not be checked. ${unread}`);
+        else if (!bad && copied === 'ok') store.vault.note('ok', `Checked ${store.stats().messages.toLocaleString()} messages and everything is in order.`);
       } finally { checking = false; o.emit({ type: 'health' }); }
       return status();
     },
@@ -241,17 +293,21 @@ export function createEngine(o: EngineOptions) {
 
   return {
     store, manager, api,
-    /** Put back anything a restored index is missing, then start work. */
+    /** Ready to answer when this returns. Anything a restored index is missing is put back while people carry on, and the servers come after that. */
     async start() {
-      if (store.vault.restored) { o.emit({ type: 'engine', state: 'repairing', message: 'Repairing your mailbox. Your mail is safe.' }); await store.reconcile(summarize); }
       if (o.demo && !store.kv('demo')) { const { seedDemo } = await import('./demo.ts'); await seedDemo(store); store.setKv('demo', '1'); }
-      begin();
+      if (store.vault.restored) mending = mend(); else begin();
     },
     async call(method: string, args: unknown[]): Promise<unknown> {
       const fn = Object.hasOwn(api, method) ? (api as Record<string, (...a: unknown[]) => unknown>)[method] : undefined;
       if (!fn) throw new Error(`Unknown request ${method}`);
-      try { return await fn(...args); } catch (e) { if (isDamage(e)) o.onFatal(e); throw e; }
+      try { return await fn(...args); } catch (e) { if (isDamage(e)) damaged(e); throw isStorage(e) ? new Error(trouble(e)) : e; }
     },
-    async stop() { stopping = true; if (timer) clearTimeout(timer); await manager.stop(); store.close(); },
+    async stop() {
+      stopping = true; halt.abort();
+      await Promise.all([manager.stop(), store.vault.halt(), mending, Promise.race([Promise.all(closing), tick(2000)])]);
+      if (timer) clearTimeout(timer);
+      store.close();
+    },
   };
 }

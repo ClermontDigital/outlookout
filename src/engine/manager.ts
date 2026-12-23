@@ -1,7 +1,7 @@
 import { statfs } from 'node:fs/promises';
 import type { AccountStatus, LookoutEvent } from '../shared/types.ts';
 import { MailError, type Context, type Envelope, type Provider } from './provider.ts';
-import { isDamage, type Row } from './store/db.ts';
+import { isDamage, isStorage, trouble, type Row } from './store/db.ts';
 import type { FolderRec, MailStore, Secret } from './store/mailstore.ts';
 import { parseMail } from './mime.ts';
 import { Rules } from './rules.ts';
@@ -13,6 +13,7 @@ export interface ManagerOptions {
   onFatal: (e: unknown) => void;
 }
 const FULL_EVERY = 5 * 60_000;
+const WHAT: Record<string, string> = { read: 'Marking a message as read or unread', flag: 'A flag', categories: 'A category', answered: 'A reply mark', move: 'Moving a message', delete: 'Deleting a message', append: 'A copy of a message', draft: 'A draft', folder: 'A change to a folder', event: 'A change to the calendar', contact: 'A change to a contact', task: 'A change to a task' };
 const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>(r => { if (signal?.aborted) return r(); const t = setTimeout(done, ms); function done() { clearTimeout(t); signal?.removeEventListener('abort', done); r(); } signal?.addEventListener('abort', done); });
 
 /** One account's life: send what changed here, fetch what changed there, wait, repeat. Never gives up, never blocks the others. */
@@ -32,11 +33,37 @@ class Runner {
   private awaitingRules = new Set<number>();
   private finished: Promise<unknown> = Promise.resolve();
   private secretCache: Secret | null = null;
+  private closing = false;
+  private sending: Promise<unknown> | null = null;
+  /** Taken by the server but not filed here yet, and whether the server files its own copy. These must never be sent again. */
+  private accepted = new Map<number, boolean>();
+  private swept = false;
 
   constructor(id: string, o: ManagerOptions, rules: Rules) { this.id = id; this.o = o; this.rules = rules; }
 
-  start() { this.finished = Promise.all([this.loop(), this.bodies(), this.outbox()]).catch(e => this.o.onFatal(e)); }
-  async stop() { this.stopper.abort(); this.nudge.abort(); this.bodyNudge.abort(); await Promise.race([this.drop(), sleep(1500)]); await Promise.race([this.finished, sleep(2500)]); }
+  start() { this.finished = Promise.all([this.keep(() => this.loop()), this.keep(() => this.bodies()), this.keep(() => this.outbox())]); }
+  /** Whatever happens in one of the loops, it goes on. Damage is reported, which repairs it; a full disk or a locked file is waited out. */
+  private async keep(loop: () => Promise<void>) {
+    const { signal } = this.stopper;
+    for (let wait = 1000, began = Date.now(); !signal.aborted; began = Date.now()) {
+      try { return await loop(); }
+      catch (e) {
+        if (isDamage(e)) return this.o.onFatal(e);
+        if (signal.aborted) return;
+        console.error('starting again after', (e as Error)?.stack ?? e);
+        this.setStatus({ state: 'error', message: isStorage(e) ? trouble(e) : 'Something went wrong. Trying again shortly.' });
+        wait = Date.now() - began > 60_000 ? 1000 : Math.min(wait * 2, 30_000);
+        await sleep(wait, signal);
+      }
+    }
+  }
+  /** A message that is on its way gets a moment to finish, so it doesn't end as "may or may not have gone". */
+  async stop() {
+    this.closing = true;
+    if (this.sending) await Promise.race([this.sending, sleep(4000)]);
+    this.stopper.abort(); this.nudge.abort(); this.bodyNudge.abort();
+    await Promise.race([this.drop(), sleep(1000)]); await Promise.race([this.finished, sleep(2000)]);
+  }
   /** Something needs doing now: a local change to send, or the person pressed Send/Receive. */
   wake(what: 'ops' | 'quick' | 'full') { if (what === 'full') this.wantFull = true; if (what === 'quick') this.wantQuick = true; this.nudge.abort(); this.bodyNudge.abort(); }
   fetchSoon(id: number) { this.urgent = [id, ...this.urgent.filter(x => x !== id)].slice(0, 20); this.bodyNudge.abort(); }
@@ -92,7 +119,7 @@ class Runner {
         if (signal.aborted) return;
         if (isDamage(e)) throw e;
         failures++; this.nudgedForOpsOnly = false;
-        const err = e instanceof MailError ? e : null;
+        const err = e instanceof MailError ? e : isStorage(e) ? new MailError('retry', trouble(e)) : null;
         if (!err) console.error('sync problem', (e as Error).stack);
         if (err?.kind === 'auth') { this.setStatus({ state: 'auth', message: err.message }); await sleep(30 * 60_000, AbortSignal.any([signal, this.nudge.signal])); continue; }
         this.setStatus(err?.kind === 'offline' ? { state: 'offline', message: err.message } : { state: 'error', message: err?.message ?? 'Something went wrong while checking for mail. Trying again shortly.' });
@@ -109,12 +136,15 @@ class Runner {
       try { await (await this.use()).execute(op); store.opDone(op.id); }
       catch (e) {
         if (isDamage(e)) throw e;
+        if (isStorage(e)) throw e; // nothing to do with the change
         const kind = e instanceof MailError ? e.kind : 'retry';
         if (kind === 'gone') { store.opDone(op.id); continue; }
         if (kind === 'offline' || kind === 'auth') throw e;
-        if (kind === 'retry' && op.attempts < 8) { store.opRetry(op.id, (e as Error).message, (e as MailError).retryAfter ?? Math.min(2000 * 2 ** op.attempts, 120_000)); return; }
-        // The server won't have it. Drop the change and re-read those folders so what's shown is the truth.
+        // A busy server is asked again for days. Anything nobody foresaw gets a good few hours.
+        if (kind === 'retry' && op.attempts < (e instanceof MailError ? 300 : 40)) { store.opRetry(op.id, (e as Error).message, (e as MailError).retryAfter ?? Math.min(2000 * 2 ** Math.min(op.attempts, 12), 600_000)); return; }
+        // The server won't have it. Drop the change, say so, and re-read those folders so what's shown is the truth.
         console.error('change refused', op.kind, (e as Error).message);
+        store.vault.note('problem', `${WHAT[op.kind.split('-')[0]!] ?? 'A change'} could not be saved to ${store.account(this.id).email}. ${e instanceof MailError ? e.message : 'The server did not accept it.'}`);
         if (op.kind === 'move') store.undoMove(op);
         store.opDone(op.id);
         for (const f of [op.payload.from, op.payload.to, op.messageId ? store.message(op.messageId)?.folderId : null]) if (typeof f === 'number') store.setFolderState(f, { cursor: null, modseq: null, complete: false });
@@ -146,13 +176,13 @@ class Runner {
       if (!batch.length) { await sleep(30_000, AbortSignal.any([signal, this.bodyNudge.signal])); continue; }
       const queue = [...batch], done: { id: number; raw: Buffer }[] = [];
       let pause = 0;
-      const save = () => { const d = done.splice(0); if (d.length) { store.saveBodies(d); for (const b of d) if (this.awaitingRules.delete(b.id)) void parseMail(b.raw).then(p => this.announce(this.rules.apply([b.id], p.text))).catch(() => this.announce([b.id])); } };
+      const save = () => { const d = done.splice(0); if (d.length) { store.saveBodies(d); for (const b of d) if (this.awaitingRules.delete(b.id)) void store.careful.read(store.message(b.id)?.content?.hash, () => parseMail(b.raw)).then(p => this.announce(this.rules.apply([b.id], p.text))).catch(() => this.announce([b.id])); } };
       await Promise.all(Array.from({ length: Math.min(lanes, queue.length) }, async () => {
         for (let m = queue.shift(); m && !pause && !signal.aborted; m = queue.shift()) {
           if (this.urgent.length) { queue.length = 0; }
           try { done.push({ id: m.id, raw: await (await this.use()).fetchBody(m) }); if (urgent.length || done.length >= 8 || done.reduce((n, d) => n + d.raw.length, 0) > 8e6) save(); }
           catch (e) {
-            if (isDamage(e)) throw e;
+            if (isStorage(e)) { pause = 1; throw e; }
             const err = e instanceof MailError ? e : new MailError('retry', 'This message could not be downloaded. Trying again shortly.');
             if (err.kind === 'gone') store.bodyFailed(m.id, 'This message is no longer on the server.');
             else if (err.kind === 'rejected') store.bodyFailed(m.id, err.message);
@@ -165,36 +195,50 @@ class Runner {
     }
   }
 
-  /** Send what is due. A message is marked as sending on disk first, so a crash can never send it twice without asking. */
+  /**
+   * Send what is due. A message is marked as sending on disk first, so a crash can never send it twice without asking.
+   * Once the server has taken it, nothing that goes wrong here may lead to it being sent again.
+   */
   private async outbox() {
     const { signal } = this.stopper, { store } = this.o;
     const again = (id: number, state: string, error: string | null, inMs = 0) => { store.db.run('UPDATE outbox SET state=?, error=?, attempts=attempts+1, send_after=? WHERE message_id=?', state, error, Date.now() + inMs, id); this.touch(id); };
-    for (const o of store.db.all<Row>("SELECT message_id id FROM outbox WHERE account_id=? AND state='sending'", this.id)) again(o.id, 'uncertain', 'Lookout closed while this was being sent, so it may or may not have gone. Check Sent Items before sending it again.');
+    if (!this.swept) for (const o of store.db.all<Row>("SELECT message_id id FROM outbox WHERE account_id=? AND state='sending'", this.id)) again(o.id, 'uncertain', 'Lookout closed while this was being sent, so it may or may not have gone. Check Sent Items before sending it again.');
+    this.swept = true;
     while (!signal.aborted) {
-      const o = store.db.get<Row>("SELECT * FROM outbox WHERE account_id=? AND state='queued' AND send_after<=? ORDER BY send_after LIMIT 1", this.id, Date.now());
+      this.fileAccepted();
+      const o = this.closing ? undefined : store.db.get<Row>("SELECT * FROM outbox WHERE account_id=? AND state='queued' AND send_after<=? ORDER BY send_after LIMIT 1", this.id, Date.now());
       if (!o) { await sleep(1000, signal); continue; }
-      const id = o.message_id as number, envelope = JSON.parse(o.envelope) as Envelope & { mode: string; sourceId: number | null }, raw = store.raw(id);
+      const id = o.message_id as number, envelope = JSON.parse(o.envelope) as Envelope, raw = store.raw(id);
       if (!raw) { again(id, 'failed', 'The contents of this message could not be read.'); continue; }
       store.db.run("UPDATE outbox SET state='sending', error=NULL WHERE message_id=?", id); this.touch(id);
       try {
-        const { savedToSent } = await (await this.use()).send(raw, { from: envelope.from, to: envelope.to });
-        const m = store.message(id)!, sent = store.role(this.id, 'sent');
-        store.db.tx(() => {
-          store.db.run('DELETE FROM outbox WHERE message_id=?', id);
-          if (savedToSent) store.db.run('DELETE FROM messages WHERE id=?', id); // the server's own copy arrives in a moment
-          else { store.db.run('UPDATE messages SET folder_id=?, received=? WHERE id=?', sent.id, Date.now(), id); store.queue(this.id, 'append', id, null, { to: sent.id }); }
-        });
-        store.onChange({ messages: [m.folderId, sent.id], folders: true });
-        if (envelope.sourceId && envelope.mode !== 'new') store.setAnswered(envelope.sourceId, envelope.mode === 'forward' ? 'forwarded' : 'answered');
-        this.wake(savedToSent ? 'quick' : 'ops');
+        const sending = this.use().then(p => p.send(raw, { from: envelope.from, to: envelope.to })); this.sending = sending.catch(() => {});
+        const { savedToSent } = await sending; this.accepted.set(id, savedToSent);
       } catch (e) {
-        if (isDamage(e)) throw e;
         const err = e as MailError & { uncertain?: boolean };
         if (err.uncertain) again(id, 'uncertain', 'The connection dropped just as this was being sent, so it may or may not have gone. Check Sent Items before sending it again.');
         else if (err.kind === 'rejected' || err.kind === 'gone') again(id, 'failed', err.message);
-        else again(id, 'queued', err.message, err.retryAfter ?? Math.min(5000 * 2 ** Math.min(o.attempts, 6), 5 * 60_000));
+        else again(id, 'queued', err.kind ? err.message : 'This could not be sent yet. Trying again shortly.', err.retryAfter ?? Math.min(5000 * 2 ** Math.min(o.attempts, 6), 5 * 60_000));
         if (err.kind === 'auth') this.setStatus({ state: 'auth', message: err.message });
-      }
+      } finally { this.sending = null; }
+      this.fileAccepted();
+    }
+  }
+  /** Out of the Outbox and into Sent Items. If this can't be written now it is done as soon as it can. */
+  private fileAccepted() {
+    const { store } = this.o;
+    for (const [id, savedToSent] of this.accepted) {
+      const m = store.message(id), sent = store.role(this.id, 'sent'), envelope = JSON.parse(store.db.get<Row>('SELECT envelope FROM outbox WHERE message_id=?', id)?.envelope ?? '{}') as { mode?: string; sourceId?: number | null };
+      if (m) store.db.tx(() => {
+        store.db.run('DELETE FROM outbox WHERE message_id=?', id);
+        if (savedToSent) store.db.run('DELETE FROM messages WHERE id=?', id); // the server's own copy arrives in a moment
+        else { store.db.run('UPDATE messages SET folder_id=?, received=? WHERE id=?', sent.id, Date.now(), id); store.queue(this.id, 'append', id, null, { to: sent.id }); }
+        if (envelope.sourceId && envelope.mode !== 'new') store.setAnswered(envelope.sourceId, envelope.mode === 'forward' ? 'forwarded' : 'answered');
+      });
+      this.accepted.delete(id);
+      if (savedToSent) { if (m?.content) store.dropContent([m.content]); } else store.relabel([id]);
+      if (m) store.onChange({ messages: [m.folderId, sent.id], folders: true });
+      this.wake(savedToSent ? 'quick' : 'ops');
     }
   }
   private touch(id: number) { const f = this.o.store.message(id)?.folderId; if (f) this.o.store.onChange({ messages: [f], folders: true, body: id }); }

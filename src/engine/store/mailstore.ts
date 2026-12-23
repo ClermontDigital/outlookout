@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type * as T from '../../shared/types.ts';
-import { ContentDamaged, ContentStore, type Origin, type Stored } from './content.ts';
-import { Db, type Param, type Row } from './db.ts';
+import { Careful } from './careful.ts';
+import { ContentDamaged, ContentMissing, ContentStore, type Origin, type Stored } from './content.ts';
+import { Db, isDamage, trouble, type Param, type Row } from './db.ts';
+import { writeAtomic } from './files.ts';
 import { parseSearch, SearchIndex } from './search.ts';
-import { Vault, writeAtomic, type Verify } from './vault.ts';
+import { Vault, type Verify } from './vault.ts';
 
 export interface FolderRec extends T.Folder { remoteId: string | null; uidvalidity: string | null; modseq: string | null; cursor: string | null; complete: boolean; syncedAt: number | null }
 export interface MessageRec extends T.MessageRow { remoteId: string | null; uid: number | null; messageId: string | null; bodyState: 0 | 1 | 2; content: Stored | null }
@@ -61,6 +63,7 @@ export class MailStore {
   readonly db: Db;
   readonly content: ContentStore;
   readonly search: SearchIndex;
+  readonly careful: Careful;
   /** Set by the owner to hear about changes and about new queued work. */
   onChange: (c: Change) => void = () => {};
   onOp: (accountId: string) => void = () => {};
@@ -68,16 +71,21 @@ export class MailStore {
   private profileFile: string;
   private settingsCache: T.Settings | null = null;
 
-  constructor(dir: string, opts: { shardLimit?: number } = {}) {
+  /** hung: the engine was stopped last time because it had stopped answering. */
+  constructor(dir: string, opts: { shardLimit?: number; hung?: boolean } = {}) {
     this.dir = dir;
     mkdirSync(dir, { recursive: true });
     this.profileFile = path.join(dir, 'profile.json');
     this.vault = new Vault(dir);
     this.db = this.vault.open();
-    this.content = new ContentStore(path.join(dir, 'content'), this.vault.quarantineDir, opts.shardLimit);
-    this.search = new SearchIndex(this.db, path.join(dir, 'search.db'));
-    if (this.vault.restored) this.restoreProfile();
-    this.ensureLocal();
+    try {
+      this.content = new ContentStore(path.join(dir, 'content'), this.vault.quarantineDir, opts.shardLimit);
+      this.search = new SearchIndex(this.db, path.join(dir, 'search.db'));
+      this.careful = new Careful(dir, JSON.parse(this.kv('unreadable') ?? '{}'), s => this.setKv('unreadable', JSON.stringify(s)), Boolean(opts.hung));
+      this.content.onDamage = n => void this.repairContent(n);
+      if (this.vault.replaced) this.restoreProfile();
+      this.ensureLocal();
+    } catch (e) { if (isDamage(e)) this.vault.suspect(); this.db.close(); throw e; }
   }
 
   // ---- key/value and settings -------------------------------------------------------------------
@@ -101,8 +109,12 @@ export class MailStore {
   /** Accounts, folders and settings in a small readable file, so even total loss of the index doesn't mean setting up again. */
   saveProfile() {
     const all = (t: string) => this.db.all(`SELECT * FROM ${t}`);
-    writeAtomic(this.profileFile, JSON.stringify({ version: 1, accounts: all('accounts'), rules: all('rules'), kv: this.db.all("SELECT * FROM kv WHERE key IN ('settings','categories')") }, null, 1));
+    // The index already has it, so not being able to write this copy just now must not make the action itself fail.
+    try { writeAtomic(this.profileFile, JSON.stringify({ version: 1, accounts: all('accounts'), rules: all('rules'), kv: this.db.all("SELECT * FROM kv WHERE key IN ('settings','categories','removed-accounts')") }, null, 1)); this.profileWaiting = false; }
+    catch (e) { this.profileWaiting = true; console.error('could not save the account list copy', (e as Error).message); }
   }
+  private profileWaiting = false;
+  private removedAccounts(): string[] { return JSON.parse(this.kv('removed-accounts') ?? '[]'); }
   private restoreProfile() {
     if (!existsSync(this.profileFile)) return;
     try {
@@ -110,6 +122,8 @@ export class MailStore {
       this.db.tx(() => {
         for (const a of p.accounts) this.db.run('INSERT INTO accounts(id,kind,email,name,config,secret,position,removed) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET secret=excluded.secret, name=excluded.name, config=excluded.config', a.id, a.kind, a.email, a.name, a.config, a.secret, a.position, a.removed);
         for (const k of p.kv) this.setKv(k.key, k.value);
+        // An account removed after the backup was made stays removed.
+        for (const id of this.removedAccounts()) this.db.run("UPDATE accounts SET removed=1, secret=NULL WHERE id=? AND kind<>'local'", id);
         // Folder ids don't survive a rebuild from nothing, so rules that move mail come back switched off.
         if (!this.db.get('SELECT 1 FROM rules')) for (const r of p.rules) this.db.run('INSERT INTO rules(id,name,enabled,position,stop,conditions,actions) VALUES(?,?,?,?,?,?,?)', r.id, r.name, /moveTo/.test(r.actions) ? 0 : r.enabled, r.position, r.stop, r.conditions, r.actions);
       });
@@ -143,7 +157,7 @@ export class MailStore {
   encryptedSecret(id: string): string | null { return this.db.get<{ secret: string | null }>('SELECT secret FROM accounts WHERE id=?', id)?.secret ?? null; }
   /** Hidden at once, then cleared out in small steps so nothing freezes on a big mailbox. */
   async removeAccount(id: string) {
-    this.db.run('UPDATE accounts SET removed=1, secret=NULL WHERE id=?', id);
+    this.db.tx(() => { this.db.run('UPDATE accounts SET removed=1, secret=NULL WHERE id=?', id); this.setKv('removed-accounts', JSON.stringify([...new Set([...this.removedAccounts(), id])].slice(-50))); });
     this.saveProfile();
     this.onChange({ accounts: true, folders: true });
     for (;;) {
@@ -153,7 +167,7 @@ export class MailStore {
       this.dropContent(rows.filter(r => r.h).map(r => ({ hash: r.h, shard: r.s })));
       await tick();
     }
-    this.db.tx(() => { this.db.run('DELETE FROM accounts WHERE id=?', id); this.db.run('DELETE FROM departed WHERE account_id=?', id); });
+    this.db.tx(() => { this.db.run('DELETE FROM accounts WHERE id=?', id); this.db.run('DELETE FROM departed WHERE account_id=?', id); this.db.run('DELETE FROM kv WHERE key LIKE ?', `graph:${id}:%`); });
     this.saveProfile();
     this.onChange({ calendar: true, contacts: true, tasks: true });
   }
@@ -198,7 +212,7 @@ export class MailStore {
       const keep = new Set(remote.map(r => r.remoteId));
       for (const f of mine) if (f.remoteId && !keep.has(f.remoteId) && !creating.includes(f.id)) {
         // Anything the server never received stays: it moves to the Inbox rather than vanishing with the folder.
-        this.db.run('UPDATE messages SET folder_id=? WHERE folder_id=? AND remote_id IS NULL', this.role(accountId, 'inbox').id, f.id);
+        this.db.run(`UPDATE messages SET folder_id=?, remote_id=NULL, uid=NULL WHERE folder_id=? AND (remote_id IS NULL OR id IN (SELECT message_id FROM drafts UNION SELECT message_id FROM outbox))`, this.role(accountId, 'inbox').id, f.id);
         this.db.run('DELETE FROM folders WHERE id=?', f.id); changed = true;
       }
     });
@@ -226,12 +240,12 @@ export class MailStore {
     this.onChange({ folders: true });
   }
   /** The folder's mail goes to Deleted Items, so this can be recovered from. */
-  deleteFolder(id: number) {
+  async deleteFolder(id: number) {
     const f = this.folder(id);
     if (f.role) throw new Error('This folder is built in and can\'t be deleted.');
     const trash = this.role(f.accountId, 'trash');
     const tree = [id]; for (let i = 0; i < tree.length; i++) tree.push(...this.db.all<{ id: number }>('SELECT id FROM folders WHERE parent_id=?', tree[i]!).map(x => x.id));
-    for (const fid of tree) for (const ids of chunk(this.db.all<{ id: number }>('SELECT id FROM messages WHERE folder_id=?', fid).map(m => m.id))) this.moveNow(ids, trash.id);
+    for (const fid of tree) for (const ids of chunk(this.db.all<{ id: number }>('SELECT id FROM messages WHERE folder_id=?', fid).map(m => m.id))) { this.moveNow(ids, trash.id); await tick(); }
     this.db.tx(() => {
       for (const fid of tree.reverse()) { const x = this.folder(fid); this.db.run('DELETE FROM folders WHERE id=?', fid); this.queueRemote(x.accountId, 'folder-delete', null, x.remoteId, { remoteId: x.remoteId, name: x.name }); }
     });
@@ -313,7 +327,7 @@ export class MailStore {
    * Safe to repeat after a crash: the same input always gives the same result.
    */
   upsert(folderId: number, items: RemoteMessage[]): number[] {
-    const f = this.folder(folderId), added: number[] = [];
+    const f = this.folder(folderId), added: number[] = [], elsewhere: number[] = [];
     this.db.tx(() => {
       for (const m of items) {
         // Moved or deleted here moments ago and the server hasn't caught up: don't bring it back.
@@ -323,6 +337,7 @@ export class MailStore {
         id ??= m.messageId ? this.db.get<{ id: number }>('SELECT id FROM messages WHERE folder_id=? AND remote_id IS NULL AND message_id=? AND id NOT IN (SELECT message_id FROM outbox)', folderId, m.messageId)?.id : undefined;
         const rec: Recipients = { to: m.to, cc: m.cc ?? [], bcc: m.bcc ?? [], replyTo: m.replyTo ?? [] };
         if (id !== undefined) {
+          if (this.db.get('SELECT 1 FROM messages WHERE id=? AND folder_id<>?', id, folderId)) elsewhere.push(id);
           if (this.db.get('SELECT 1 FROM ops WHERE message_id=?', id)) { this.db.run('UPDATE messages SET remote_id=COALESCE(remote_id,?), uid=COALESCE(uid,?) WHERE id=?', m.remoteId, m.uid ?? null, id); continue; }
           this.db.run(`UPDATE messages SET folder_id=?, remote_id=?, uid=?, message_id=COALESCE(?,message_id), subject=?, from_name=?, from_addr=?, to_text=?, recipients=?, received=?, size=?,
             preview=CASE WHEN ?='' THEN preview ELSE ? END, is_read=?, flag=?, is_answered=MAX(is_answered,?), is_forwarded=MAX(is_forwarded,?), is_draft=?, importance=?, has_attachments=?, categories=COALESCE(?,categories) WHERE id=?`,
@@ -334,10 +349,12 @@ export class MailStore {
         }
         const gone = this.db.get<Row>('SELECT content_hash h, content_shard s FROM departed WHERE account_id=? AND remote_id=?', f.accountId, m.remoteId);
         added.push(this.insert(f.accountId, folderId, { ...m, content: gone?.h ? { hash: gone.h, shard: gone.s } : null }));
+        if (gone?.h) elsewhere.push(added.at(-1)!);
         if (gone) this.db.run('DELETE FROM departed WHERE account_id=? AND remote_id=?', f.accountId, m.remoteId);
         if (f.role === 'sent') for (const a of [...rec.to, ...rec.cc]) this.remember(a, m.received);
       }
     });
+    this.relabel(elsewhere);
     if (items.length) this.onChange({ messages: [folderId], folders: true });
     return added;
   }
@@ -367,15 +384,20 @@ export class MailStore {
   }
   /** Gone from this folder on the server. If it moved, its content is kept for when it turns up again. */
   removeRemote(folderId: number, remoteIds: string[]) {
-    const f = this.folder(folderId); let n = 0;
+    const f = this.folder(folderId), left: Stored[] = []; let n = 0;
     this.db.tx(() => {
       for (const rid of remoteIds) {
         const m = this.db.get<Row>('SELECT id, folder_id, content_hash, content_shard FROM messages WHERE account_id=? AND remote_id=?', f.accountId, rid);
         if (!m || m.folder_id !== folderId || this.db.get('SELECT 1 FROM ops WHERE message_id=?', m.id)) continue;
+        n++;
+        // Being written or sent here at this moment: only the server's copy is gone, and what is here is saved to it again.
+        if (this.db.get('SELECT 1 FROM drafts WHERE message_id=? UNION ALL SELECT 1 FROM outbox WHERE message_id=?', m.id, m.id)) { this.db.run('UPDATE messages SET remote_id=NULL, uid=NULL WHERE id=?', m.id); continue; }
         this.db.run('INSERT OR REPLACE INTO departed VALUES(?,?,?,?,?)', f.accountId, rid, m.content_hash, m.content_shard, Date.now());
-        this.db.run('DELETE FROM messages WHERE id=?', m.id); n++;
+        this.db.run('DELETE FROM messages WHERE id=?', m.id);
+        if (m.content_hash) left.push({ hash: m.content_hash, shard: m.content_shard });
       }
     });
+    this.label(left.filter(r => !this.db.get('SELECT 1 FROM messages WHERE content_hash=? AND content_shard=?', r.hash, r.shard)).map(ref => ({ ref, origin: { gone: true } })));
     if (n) this.onChange({ messages: [folderId], folders: true });
   }
   /** All server ids known in a folder. IMAP callers use the uid. */
@@ -414,6 +436,7 @@ export class MailStore {
     if (!rows.length) return;
     const refs = this.content.put(rows.map(r => ({ raw: r.raw, origin: this.origin(r.m) })));
     this.db.tx(() => rows.forEach((r, i) => this.db.run('UPDATE messages SET content_hash=?, content_shard=?, body_state=1, body_error=NULL, index_state=0, size=MAX(size,?) WHERE id=?', refs[i]!.hash, refs[i]!.shard, r.raw.length, r.id)));
+    this.dropContent(rows.filter((r, i) => r.m.content_hash && (r.m.content_hash !== refs[i]!.hash || r.m.content_shard !== refs[i]!.shard)).map(r => ({ hash: r.m.content_hash, shard: r.m.content_shard })));
     for (const r of rows) this.onChange({ body: r.id });
   }
   /** retryIn: try again after that many ms. Leave out when trying again can't help. */
@@ -424,75 +447,150 @@ export class MailStore {
   setDerived(id: number, d: { preview?: string; hasAttachments?: boolean }) {
     this.db.run('UPDATE messages SET preview=CASE WHEN preview=\'\' THEN ? ELSE preview END, has_attachments=? WHERE id=?', d.preview ?? '', Number(d.hasAttachments ?? 0), id);
   }
-  /** Raw message source, or null if it isn't on this computer yet. Damaged content is set aside and downloaded again. */
+  /** Raw message source, or null if it isn't on this computer yet. Damaged content is repaired, or downloaded again. Throws if the file can't be read just now. */
   raw(id: number): Buffer | null {
     const m = this.message(id);
     if (!m?.content || m.bodyState !== 1) return null;
     try { return this.content.get(m.content); }
-    catch (e) { if (!(e instanceof ContentDamaged)) throw e; void this.repairContent(e.shard); return null; }
+    catch (e) {
+      const mended = e instanceof ContentDamaged ? this.repairContent(e.shard) : e instanceof ContentMissing ? this.locateContent([m.content.hash], m.content.shard) : null;
+      if (!mended) throw isDamage(e) ? e : new Error(trouble(e));
+      // Whoever is waiting to read it hears as soon as it is somewhere else.
+      void mended.then(() => { if (this.message(id)?.content?.shard !== m.content!.shard) this.onChange({ body: id }); }).catch(x => { if (isDamage(x)) throw x; console.error('looking for content', x); });
+      return null;
+    }
+  }
+  /** The index says these are in a file, and they aren't. Point at a copy elsewhere if there is one, or fetch them again. */
+  private async locateContent(hashes: string[], shard: number, copies = new Map<string, number>()): Promise<{ again: number; gone: number; lost: number[] }> {
+    const rest = hashes.filter(h => !copies.has(h));
+    if (rest.length) for (const [h, n] of await this.content.find(rest, shard)) copies.set(h, n);
+    const lost: { id: number; remote_id: string | null }[] = []; let files = 0;
+    for (const some of chunk(hashes)) { this.db.tx(() => {
+      for (const h of some) {
+        const to = copies.get(h);
+        if (to !== undefined) { for (const t of ['messages', 'draft_files', 'departed']) this.db.run(`UPDATE ${t} SET content_shard=? WHERE content_hash=? AND content_shard=?`, to, h, shard); continue; }
+        lost.push(...this.db.all<{ id: number; remote_id: string | null }>('SELECT id, remote_id FROM messages WHERE content_hash=? AND content_shard=?', h, shard));
+        this.db.run("UPDATE messages SET content_hash=NULL, content_shard=NULL, body_retry=0, body_state=CASE WHEN remote_id IS NULL THEN 2 ELSE 0 END, body_error=CASE WHEN remote_id IS NULL THEN 'This message was stored only on this computer and its file was damaged.' END WHERE content_hash=? AND content_shard=?", h, shard);
+        this.db.run('UPDATE departed SET content_hash=NULL, content_shard=NULL WHERE content_hash=? AND content_shard=?', h, shard);
+        files += Number(this.db.run('DELETE FROM draft_files WHERE content_hash=? AND content_shard=?', h, shard).changes);
+      }
+    }); await tick(); }
+    if (files) this.vault.note('problem', `${files === 1 ? 'A file' : `${files} files`} attached to a draft could not be read any more. Please attach ${files === 1 ? 'it' : 'them'} again before sending.`);
+    for (const l of lost) this.onChange({ body: l.id });
+    if (lost.length) for (const a of this.accounts()) this.onOp(a.id);
+    return { again: lost.filter(l => l.remote_id).length, gone: lost.filter(l => !l.remote_id).length, lost: lost.map(l => l.id) };
   }
   private repairing = new Map<number, Promise<void>>();
+  private repairAgain = new Map<number, NodeJS.Timeout>();
+  /**
+   * Copy what is sound, point the index at the copies, and only then set the damaged file aside. If anything else gets in
+   * the way (no space, no access) nothing has been given up: the file is still in place and this is tried again.
+   */
   repairContent(shard: number): Promise<void> {
     let p = this.repairing.get(shard);
     if (!p) {
+      if (this.repairAgain.has(shard) || !this.content.list().includes(shard)) return Promise.resolve();
       p = (async () => {
-        const saved = await this.content.repair(shard);
-        const lost: Row[] = [];
-        this.db.tx(() => {
-          for (const m of this.db.all<Row>('SELECT m.id, m.content_hash h, a.kind, m.remote_id FROM messages m JOIN accounts a ON a.id=m.account_id WHERE m.content_shard=?', shard)) {
-            const to = saved.get(m.h);
-            if (to !== undefined) this.db.run('UPDATE messages SET content_shard=? WHERE id=?', to, m.id);
-            else { lost.push(m); this.db.run('UPDATE messages SET content_hash=NULL, content_shard=NULL, body_state=?, body_error=?, body_retry=0 WHERE id=?', m.remote_id ? 0 : 2, m.remote_id ? null : 'This message was stored only on this computer and its file was damaged.', m.id); }
-          }
-          for (const d of this.db.all<Row>('SELECT id, content_hash h FROM draft_files WHERE content_shard=?', shard)) if (saved.has(d.h)) this.db.run('UPDATE draft_files SET content_shard=? WHERE id=?', saved.get(d.h)!, d.id);
-        });
-        const again = lost.filter(l => l.remote_id).length, gone = lost.length - again;
+        const known = () => this.db.all<{ h: string }>('SELECT content_hash h FROM messages WHERE content_shard=? AND content_hash IS NOT NULL UNION SELECT content_hash FROM draft_files WHERE content_shard=? UNION SELECT content_hash FROM departed WHERE content_shard=? AND content_hash IS NOT NULL', shard, shard, shard).map(r => r.h);
+        const { saved, finish } = await this.content.repair(shard, known());
+        const { again, gone } = await this.locateContent(known(), shard, new Map(saved));
+        finish();
         this.vault.note('repair', `Mail file ${shard} was damaged. ${saved.size.toLocaleString()} items were recovered from it${again ? `, ${again.toLocaleString()} will be downloaded again` : ''}${gone ? `, and ${gone.toLocaleString()} that existed only on this computer could not be read` : ''}.`);
-        for (const l of lost) this.onChange({ body: l.id });
-        for (const a of this.accounts()) this.onOp(a.id);
-      })().finally(() => this.repairing.delete(shard));
+      })().catch(e => {
+        if (isDamage(e)) throw e;
+        this.repairAgain.set(shard, setTimeout(() => { this.repairAgain.delete(shard); void this.repairContent(shard); }, 60_000));
+        this.vault.note('problem', `Mail file ${shard} has some damage that can't be repaired yet. Nothing has been given up. ${trouble(e)}`);
+      }).finally(() => this.repairing.delete(shard));
       this.repairing.set(shard, p);
     }
     return p;
   }
   /** Remove content nothing refers to any more. */
   dropContent(refs: Stored[]) {
-    const free = refs.filter(r => !this.db.get('SELECT 1 FROM messages WHERE content_hash=? UNION ALL SELECT 1 FROM draft_files WHERE content_hash=? UNION ALL SELECT 1 FROM departed WHERE content_hash=?', r.hash, r.hash, r.hash));
-    if (free.length) this.content.remove(free);
+    const free = refs.filter(r => !this.db.get('SELECT 1 FROM messages WHERE content_hash=? AND content_shard=? UNION ALL SELECT 1 FROM draft_files WHERE content_hash=? AND content_shard=? UNION ALL SELECT 1 FROM departed WHERE content_hash=? AND content_shard=?', r.hash, r.shard, r.hash, r.shard, r.hash, r.shard));
+    if (free.length) try { this.content.remove(free); } catch (e) { if (isDamage(e)) throw e; console.error('content left for later', (e as Error).message); } // tidy() finds it
   }
-  /** Clear out content left behind by deletions more than a week ago. */
+  /** Clear out content left behind by deletions more than a week ago. Not while the index may still be missing mail that is only in there. */
   async tidy() {
+    if (this.profileWaiting) this.saveProfile();
+    if (this.vault.restored) return;
     const old = Date.now() - 7 * 86_400_000;
     this.db.run('DELETE FROM departed WHERE at<?', old);
-    for (const n of this.content.list()) for await (const page of this.content.walk(n)) this.dropContent(page.filter(b => b.stored < old).map(b => ({ hash: b.hash, shard: n })));
+    for (const n of this.content.list()) try { for await (const page of this.content.walk(n)) this.dropContent(page.filter(b => b.stored < old).map(b => ({ hash: b.hash, shard: n }))); } catch (e) { if (!(e instanceof ContentDamaged)) throw e; await this.repairContent(n); }
   }
-  /** After restoring an older index or starting a new one: put back every stored message the index doesn't know. */
-  async reconcile(parse: (raw: Buffer) => Promise<Omit<RemoteMessage, 'remoteId' | 'isRead' | 'flag' | 'received'>>): Promise<number> {
-    let found = 0;
-    for (const n of this.content.list()) {
-      try {
-        for await (const page of this.content.walk(n)) for (const b of page) {
-          if (b.origin.kind === 'file' || this.db.get('SELECT 1 FROM messages WHERE content_hash=?', b.hash)) continue;
-          if (!this.db.get('SELECT 1 FROM accounts WHERE id=? AND removed=0', b.origin.account)) continue;
-          const ref = { hash: b.hash, shard: n };
-          let raw: Buffer; try { raw = this.content.get(ref); } catch { continue; }
-          const p = await parse(raw).catch(() => null);
-          if (!p) continue;
-          const o = b.origin, have = o.remoteId && this.db.get<{ id: number }>('SELECT id FROM messages WHERE account_id=? AND remote_id=?', o.account, o.remoteId);
-          if (have) { this.db.run('UPDATE messages SET content_hash=?, content_shard=?, body_state=1 WHERE id=? AND content_hash IS NULL', b.hash, n, have.id); continue; }
-          const local = this.db.get<{ kind: string }>('SELECT kind FROM accounts WHERE id=?', o.account)!.kind === 'local';
-          let folder = local && o.path?.length ? this.folderAt(o.account, o.path) : this.db.get<{ id: number }>('SELECT id FROM folders WHERE account_id=? AND (remote_id=? OR (role IS NOT NULL AND role=?) OR (remote_id IS NULL AND name=?)) LIMIT 1', o.account, o.folder, o.role, o.folder)?.id;
-          folder ??= Number(this.db.run('INSERT INTO folders(account_id,name,remote_id,position,complete) VALUES(?,?,?,100,?)', o.account, o.folder.split(/[/.]/).at(-1)!, local ? null : o.folder, Number(local)).lastInsertRowid);
-          // IMAP numbers include the folder's old local id, so only trust ones from providers with lasting ids.
-          this.insert(o.account, folder, { ...p, remoteId: local || /^\d+:\d+$/.test(o.remoteId ?? '') ? null : o.remoteId, received: o.received, isRead: o.isRead, flag: o.flag as T.FlagState, content: ref });
-          found++;
+  /**
+   * After restoring an older index or starting a new one: put back every stored message the index doesn't know, and let go of
+   * what an older index still lists though it has been deleted since. Can be interrupted at any point; the next start goes on
+   * until every file has been read to its end. Throws, with everything kept as it is, if something stands in the way.
+   */
+  async reconcile(parse: (raw: Buffer) => Promise<Omit<RemoteMessage, 'remoteId' | 'isRead' | 'flag' | 'received'>>, opts: { progress?: (done: number) => void; signal?: AbortSignal } = {}): Promise<number> {
+    let found = 0, done = 0;
+    const accounts = new Map(this.db.all<{ id: string; kind: string; removed: number }>('SELECT id, kind, removed FROM accounts').map(a => [a.id, a])), removed = new Set(this.removedAccounts()), local = this.localId();
+    const readable = async (n: number, read: () => Promise<void>) => {
+      try { await read(); }
+      catch (e) {
+        if (!(e instanceof ContentDamaged)) throw e;
+        await this.repairContent(n);
+        // What was sound in it is in the newest file now, and that one is still to come.
+        if (this.content.list().includes(n)) throw new Error('A damaged mail file can\'t be repaired yet.');
+      }
+    };
+    for (let n: number | undefined = 0; (n = this.content.list().find(x => x > n!)) !== undefined;) await readable(n, async () => {
+      for await (const page of this.content.walk(n!)) {
+        const ready: { ref: Stored; origin: Origin; meta: Awaited<ReturnType<typeof parse>> }[] = [];
+        for (const b of page) {
+          if (opts.signal?.aborted) return;
+          const o = b.origin, ref = { hash: b.hash, shard: n! }, account = accounts.get(o.account);
+          if (o.kind === 'file' || removed.has(o.account) || account?.removed) continue;
+          if (this.db.get('SELECT 1 FROM messages WHERE content_hash=? UNION ALL SELECT 1 FROM departed WHERE content_hash=?', b.hash, b.hash)) continue;
+          // Gone from the server where it was. If it only moved, the server will list it again and it finds its content here.
+          if (o.gone) { if (o.remoteId && account) this.db.run('INSERT OR IGNORE INTO departed VALUES(?,?,?,?,?)', o.account, o.remoteId, b.hash, n!, b.stored); continue; }
+          let raw: Buffer;
+          try { raw = this.content.get(ref); } catch (e) { if (e instanceof ContentMissing) continue; throw e; }
+          const meta = await parse(raw).catch(() => null);
+          // Even something unreadable as mail is somebody's mail.
+          ready.push({ ref, origin: o, meta: meta ?? { subject: '(This message could not be read completely)', from: { name: '', address: '' }, to: [], size: raw.length, hasAttachments: false } });
+          if (++done % 25 === 0) await tick();
         }
-      } catch (e) { this.vault.note('problem', `Mail file ${n} could not be read during recovery (${(e as Error).message}).`); await this.repairContent(n); }
-    }
-    this.vault.restored = false;
+        this.db.tx(() => { for (const r of ready) if (this.putBack(r.ref, r.origin, r.meta, accounts.get(r.origin.account)?.kind ?? null, local)) found++; });
+        opts.progress?.(done);
+      }
+    });
+    const files = new Set(this.content.list());
+    for (const { n } of this.db.all<{ n: number }>('SELECT DISTINCT content_shard n FROM messages WHERE content_hash IS NOT NULL UNION SELECT content_shard FROM draft_files')) await readable(n, async () => {
+      const have = new Set<string>();
+      if (files.has(n)) for await (const page of this.content.walk(n)) for (const b of page) have.add(b.hash);
+      if (opts.signal?.aborted) return;
+      const missing = this.db.all<{ h: string }>('SELECT content_hash h FROM messages WHERE content_shard=? AND content_hash IS NOT NULL UNION SELECT content_hash FROM draft_files WHERE content_shard=?', n, n).map(r => r.h).filter(h => !have.has(h));
+      if (!missing.length) return;
+      const { lost } = await this.locateContent(missing, n);
+      // The file is sound and it isn't in there: it was deleted, or sent, after this index was copied.
+      if (files.has(n)) this.db.tx(() => { for (const id of lost) this.db.run("DELETE FROM messages WHERE id=? AND remote_id IS NULL AND (account_id IN (SELECT id FROM accounts WHERE kind='local') OR id IN (SELECT message_id FROM outbox))", id); });
+    });
+    if (opts.signal?.aborted) return found;
+    // Match IMAP folders with the server from the start: what it no longer has goes, and nothing appears twice.
+    this.db.run("UPDATE folders SET uidvalidity='rebuilt', cursor=NULL, modseq=NULL, complete=0 WHERE account_id IN (SELECT id FROM accounts WHERE kind='imap') AND EXISTS(SELECT 1 FROM messages WHERE folder_id=folders.id AND remote_id IS NULL)");
+    this.vault.reconciled(this.db);
     if (found) this.vault.note('repair', `Put back ${found.toLocaleString()} stored messages that were missing from the index.`);
     this.onChange({ folders: true, accounts: true, messages: this.folders().map(f => f.id) });
     return found;
+  }
+  /** One stored message back into the index. Returns whether it was missing. */
+  private putBack(ref: Stored, o: Origin, meta: Omit<RemoteMessage, 'remoteId' | 'isRead' | 'flag' | 'received'>, kind: string | null, localId: string): boolean {
+    // From an account nobody knows any more: better in a folder of its own than nowhere.
+    const account = kind ? o.account : localId, local = !kind || kind === 'local';
+    const have = !local && o.remoteId && this.db.get<{ id: number }>('SELECT id FROM messages WHERE account_id=? AND remote_id=?', account, o.remoteId);
+    if (have) { this.db.run('UPDATE messages SET content_hash=?, content_shard=?, body_state=1 WHERE id=? AND content_hash IS NULL', ref.hash, ref.shard, have.id); return false; }
+    // Not known to have gone out: back among the drafts, where the person can see to it.
+    const role = (o.role === 'outbox' && !local ? 'drafts' : o.role) as T.FolderRole | null, unsent = !local && !o.remoteId && (role === 'drafts' || role === 'sent');
+    const folder = !kind ? this.folderAt(account, ['Recovered']) : role ? this.role(account, role).id : o.path?.length ? this.folderAt(account, o.path)
+      : this.db.get<{ id: number }>('SELECT id FROM folders WHERE account_id=? AND remote_id=?', account, o.folder)?.id
+        ?? Number(this.db.run('INSERT INTO folders(account_id,name,remote_id,position,complete) VALUES(?,?,?,100,?)', account, o.folder.split(/[/.]/).at(-1) || 'Recovered', local ? null : o.folder, Number(local)).lastInsertRowid);
+    // IMAP numbers include the folder's old local id, so only trust ones from providers with lasting ids.
+    const id = this.insert(account, folder, { ...meta, isDraft: role === 'drafts', remoteId: local || /^\d+:\d+$/.test(o.remoteId ?? '') ? null : o.remoteId, received: o.received || Date.now(), isRead: o.isRead, flag: o.flag as T.FlagState, content: ref });
+    // Written here, and the server may never have had it. Both of these look for it there before adding it.
+    if (unsent) this.queue(account, role === 'drafts' ? 'draft' : 'append', id, null, role === 'drafts' ? { from: folder, fromRemote: null, uid: null } : { to: folder });
+    return true;
   }
 
   // ---- things people do ---------------------------------------------------------------------------
@@ -534,12 +632,12 @@ export class MailStore {
   move(ids: number[], folderId: number, label = 'Moved') {
     const ms = this.messages(ids).filter(m => m.folderId !== folderId);
     if (!ms.length) return;
-    this.moveNow(ms.map(m => m.id), folderId);
-    const back = Map.groupBy(ms, m => m.folderId);
-    this.pushUndo(`${label} ${ms.length === 1 ? '1 message' : `${ms.length.toLocaleString()} messages`}`, () => { for (const [f, g] of back) this.moveNow(g.map(m => m.id), f); });
+    const copies = this.moveNow(ms.map(m => m.id), folderId), back = Map.groupBy(ms, m => m.folderId);
+    this.pushUndo(`${label} ${ms.length === 1 ? '1 message' : `${ms.length.toLocaleString()} messages`}`, () => { for (const [f, g] of back) this.moveNow(g.map(m => m.id), f); this.destroy(this.messages(copies)); });
   }
-  private moveNow(ids: number[], folderId: number) {
-    const to = this.folder(folderId), ms = this.messages(ids).filter(m => m.folderId !== folderId);
+  /** Returns the copies it had to make, when mail goes from one account to another. */
+  private moveNow(ids: number[], folderId: number): number[] {
+    const copies: number[] = [], to = this.folder(folderId), ms = this.messages(ids).filter(m => m.folderId !== folderId);
     const away = ms.filter(m => m.accountId !== to.accountId);
     if (away.some(m => !m.content)) throw new Error('Some of these messages are still downloading. Try again in a moment.');
     this.db.tx(() => {
@@ -555,16 +653,25 @@ export class MailStore {
           const src = this.db.get<Row>('SELECT * FROM messages WHERE id=?', m.id)!, trash = this.role(m.accountId, 'trash');
           const cols = Object.keys(src).filter(k => !['id', 'account_id', 'folder_id', 'remote_id', 'uid', 'index_state'].includes(k));
           const id = Number(this.db.run(`INSERT INTO messages(account_id,folder_id,${cols.join(',')}) VALUES(?,?,${marks(cols.length)})`, to.accountId, folderId, ...cols.map(c => src[c] as Param)).lastInsertRowid);
+          copies.push(id);
           this.queueRemote(to.accountId, 'append', id, null, { to: folderId });
           if (m.folderId !== trash.id) { this.db.run(`UPDATE messages SET folder_id=?${m.uid !== null ? ', remote_id=NULL, uid=NULL' : ''} WHERE id=?`, trash.id, m.id); this.queueRemote(m.accountId, 'move', m.id, m.remoteId, { from: m.folderId, fromRemote: this.folder(m.folderId).remoteId, to: trash.id, uid: m.uid }); }
         }
       }
     });
-    for (const m of ms) if (m.content && m.accountId === to.accountId && this.db.get<{ kind: string }>('SELECT kind FROM accounts WHERE id=?', m.accountId)!.kind === 'local') this.relabel(m.id);
+    // Originals first: where a copy was made both share one stored item, and the copy is the one to come back to.
+    this.relabel(ms.map(m => m.id)); this.relabel(copies);
     this.changed(ms, [folderId, ...away.map(m => this.role(m.accountId, 'trash').id)]);
+    return copies;
   }
-  /** Keep the label on local-only content current, so a rebuild would put it back in the right folder. */
-  private relabel(id: number) { const m = this.db.get<Row>('SELECT * FROM messages WHERE id=?', id); if (m?.content_hash) try { this.content.setOrigin({ hash: m.content_hash, shard: m.content_shard }, this.origin(m)); } catch { /* repaired on next read */ } }
+  /** Keep the labels on stored content current, so a rebuild would put everything back where it is now. */
+  relabel(ids: number[]) {
+    this.label(chunk(ids).flatMap(c => this.db.all(`SELECT * FROM messages WHERE content_hash IS NOT NULL AND id IN (${marks(c.length)})`, ...c)).map(m => ({ ref: { hash: m.content_hash, shard: m.content_shard }, origin: this.origin(m) })));
+  }
+  /** Labels only matter in a rebuild, so not being able to write one must not undo what the person just did. */
+  private label(items: { ref: Stored; origin: Partial<Origin> }[]) {
+    if (items.length) try { this.content.label(items); } catch (e) { if (isDamage(e)) throw e; console.error('labels not updated', (e as Error).message); }
+  }
 
   /** To Deleted Items; for good if asked, or if already there. */
   remove(ids: number[], permanent = false) {
@@ -584,12 +691,13 @@ export class MailStore {
     this.dropContent(ms.filter(m => m.content).map(m => m.content!));
     this.changed(ms); this.onChange({ tasks: true });
   }
-  emptyFolder(id: number) {
-    for (const ids of chunk(this.db.all<{ id: number }>('SELECT id FROM messages WHERE folder_id=?', id).map(m => m.id))) this.destroy(this.messages(ids));
+  /** In steps, so that nothing freezes however much is in there. */
+  async emptyFolder(id: number) {
+    for (const ids of chunk(this.db.all<{ id: number }>('SELECT id FROM messages WHERE folder_id=?', id).map(m => m.id), 200)) { this.destroy(this.messages(ids).filter(m => m.folderId === id)); await tick(); }
   }
   archive(ids: number[]) { for (const [acct, g] of Map.groupBy(this.messages(ids), m => m.accountId)) this.move(g.map(m => m.id), this.role(acct, 'archive').id, 'Archived'); }
   junk(ids: number[], junk: boolean) { for (const [acct, g] of Map.groupBy(this.messages(ids), m => m.accountId)) this.move(g.map(m => m.id), this.role(acct, junk ? 'junk' : 'inbox').id, junk ? 'Moved to Junk' : 'Moved to Inbox'); }
-  markAllRead(folderId: number) { for (const ids of chunk(this.db.all<{ id: number }>('SELECT id FROM messages WHERE folder_id=? AND is_read=0', folderId).map(m => m.id))) this.setRead(ids, true, false); }
+  async markAllRead(folderId: number) { for (const ids of chunk(this.db.all<{ id: number }>('SELECT id FROM messages WHERE folder_id=? AND is_read=0', folderId).map(m => m.id), 200)) { this.setRead(ids, true, false); await tick(); } }
 
   // ---- queue of changes for the server ------------------------------------------------------------
   nextOp(accountId: string): Op | null {
@@ -625,6 +733,8 @@ export class MailStore {
     return { messages: g.n as number, bodies: (g.b ?? 0) as number, indexed: (g.i ?? 0) as number, indexBytes: this.db.bytes(), searchBytes: size(this.search.file) };
   }
   close() {
+    for (const t of this.repairAgain.values()) clearTimeout(t);
+    this.careful.close();
     this.content.close();
     this.db.exec('PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE)');
     this.db.close();

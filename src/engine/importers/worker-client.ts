@@ -12,14 +12,14 @@ export function workerFile(): string {
   return existsSync(built) ? built : path.join(here, '..', 'worker.ts');
 }
 
-/** Check a database file from end to end without holding up anything else. An empty list means it is sound. */
-export function runVerify(file: string): Promise<string[]> {
+/** Check a database file from end to end without holding up anything else. An empty list means it is sound, null that it couldn't be checked. */
+export function runVerify(file: string): Promise<string[] | null> {
   return new Promise(resolve => {
     const w = new Worker(workerFile(), { workerData: { kind: 'verify', file } satisfies Work });
     let result: string[] | null = null;
-    w.on('message', (m: string[]) => { result = m; });
-    w.on('error', e => resolve([`The check could not be completed (${e.message}).`]));
-    w.on('exit', () => resolve(result ?? ['The check stopped before it finished.']));
+    w.on('message', (m: string[] | null) => { result = m; });
+    w.on('error', e => { console.error('the check could not be completed', e.message); resolve(null); });
+    w.on('exit', () => resolve(result));
   });
 }
 

@@ -1,7 +1,8 @@
 import type { Address, ComposeMode, Draft, DraftAttachment } from '../shared/types.ts';
 import { buildMail, esc, innerHtml, newMessageId, parseMail, previewOf, type Parsed } from './mime.ts';
-import type { MailStore } from './store/mailstore.ts';
+import { ContentDamaged, ContentMissing } from './store/content.ts';
 import type { Row } from './store/db.ts';
+import type { MailStore } from './store/mailstore.ts';
 import type { Envelope } from './provider.ts';
 
 type Data = Pick<Draft, 'mode' | 'sourceId' | 'to' | 'cc' | 'bcc' | 'subject' | 'html' | 'importance' | 'readReceipt'> & { savedAt: number };
@@ -10,13 +11,25 @@ export type CreateInput = { mode: ComposeMode; sourceId?: number; accountId?: st
 /** Drafts are saved like any other mail: on disk before the call returns, and in the Drafts folder from the first save. */
 export class Composer {
   private store: MailStore;
+  /** Drafts open in a window at this moment. */
+  private live = new Set<number>();
+  private sending = new Map<number, Promise<{ outboxId: number; sendAfter: number }>>();
   constructor(store: MailStore) { this.store = store; }
+
+  /** Drafts still in their working form. After a normal start these are left from windows that were open when the app stopped. */
+  unfinished(): number[] { return this.store.db.all<{ id: number }>('SELECT message_id id FROM drafts WHERE message_id NOT IN (SELECT message_id FROM outbox)').map(r => r.id).filter(id => !this.live.has(id)); }
+  /** Everything that decides what the finished message looks like. */
+  private stamp(id: number) { return JSON.stringify([this.data(id), this.store.db.all('SELECT id FROM draft_files WHERE message_id=? ORDER BY id', id), this.store.message(id)?.accountId]); }
+  private content(f: Row): Buffer {
+    try { return this.store.content.get({ hash: f.content_hash, shard: f.content_shard }); }
+    catch (e) { if (e instanceof ContentDamaged || e instanceof ContentMissing) throw new Error(`The attached file ${f.name ?? ''} can't be read at the moment. Try again shortly, or attach it again.`); throw e; }
+  }
 
   private mine() { return new Set(this.store.accounts().map(a => a.email.toLowerCase()).filter(Boolean)); }
   private async source(id: number) {
     const m = this.store.message(id), raw = m && this.store.raw(id);
     if (!m || !raw) throw new Error('This message is still downloading. Try again in a moment.');
-    return { m, p: await parseMail(raw, m.content!.hash) };
+    return { m, p: await this.store.careful.read(m.content!.hash, () => parseMail(raw, m.content!.hash)) };
   }
 
   async create(input: CreateInput): Promise<Draft> {
@@ -58,7 +71,7 @@ export class Composer {
   /** A draft being written, in the form the reading pane shows. */
   preview(id: number): Parsed | null {
     const d = this.data(id); if (!d) return null;
-    const parts = this.store.db.all<Row>('SELECT name, mime, size, cid, content_hash h, content_shard s FROM draft_files WHERE message_id=? ORDER BY id', id).map(f => ({ name: f.name as string, mime: f.mime as string, size: f.size as number, cid: f.cid as string | null, inline: Boolean(f.cid), data: this.store.content.get({ hash: f.h, shard: f.s }) }));
+    const parts = this.store.db.all<Row>('SELECT * FROM draft_files WHERE message_id=? ORDER BY id', id).map(f => { let data: Buffer<ArrayBufferLike> = Buffer.alloc(0); try { data = this.content(f); } catch { /* the rest of the draft can still be read */ } return { name: f.name as string, mime: f.mime as string, size: f.size as number, cid: f.cid as string | null, inline: Boolean(f.cid), data: data as Buffer<ArrayBuffer> }; });
     return { html: d.html, text: '', parts, calendar: null, subject: d.subject, from: { name: '', address: '' }, to: d.to, cc: d.cc, bcc: d.bcc, replyTo: [], date: d.savedAt, messageId: null, inReplyTo: null, references: [], importance: d.importance, header: () => null };
   }
   private draft(id: number, d: Data): Draft { return { id, accountId: this.store.message(id)!.accountId, ...d, attachments: this.files(id) }; }
@@ -66,6 +79,7 @@ export class Composer {
   async load(id: number): Promise<Draft> {
     const { store } = this, m = store.message(id);
     if (!m) throw new Error('This draft no longer exists.');
+    this.live.add(id);
     let d = this.data(id);
     if (!d) {
       // Written on another device, or closed earlier: open it from the message itself.
@@ -84,6 +98,7 @@ export class Composer {
   save(input: Omit<Draft, 'attachments' | 'savedAt'>): Draft {
     const { store } = this, m = store.message(input.id), old = this.data(input.id);
     if (!m || !old) throw new Error('This draft no longer exists.');
+    this.live.add(input.id);
     const d: Data = { mode: old.mode, sourceId: old.sourceId, to: input.to, cc: input.cc, bcc: input.bcc, subject: input.subject, html: input.html, importance: input.importance, readReceipt: input.readReceipt, savedAt: Date.now() };
     const account = store.account(input.accountId), files = this.files(input.id);
     store.db.tx(() => {
@@ -116,11 +131,11 @@ export class Composer {
     if (f) this.store.dropContent([{ hash: f.content_hash, shard: f.content_shard }]);
     return this.draft(id, this.data(id)!);
   }
-  file(id: number, cid: string) { const f = this.store.db.get<Row>('SELECT mime, content_hash, content_shard FROM draft_files WHERE message_id=? AND cid=?', id, cid); return f ? { mime: f.mime as string, data: this.store.content.get({ hash: f.content_hash, shard: f.content_shard }) } : null; }
+  file(id: number, cid: string) { const f = this.store.db.get<Row>('SELECT * FROM draft_files WHERE message_id=? AND cid=?', id, cid); return f ? { mime: f.mime as string, data: this.content(f) } : null; }
 
   private async build(id: number, d: Data, final: boolean): Promise<Buffer> {
     const { store } = this, m = store.message(id)!, account = store.account(m.accountId);
-    const files = store.db.all<Row>('SELECT * FROM draft_files WHERE message_id=? ORDER BY id', id).map(f => ({ name: f.name, mime: f.mime, cid: f.cid, data: store.content.get({ hash: f.content_hash, shard: f.content_shard }) }));
+    const files = store.db.all<Row>('SELECT * FROM draft_files WHERE message_id=? ORDER BY id', id).map(f => ({ name: f.name, mime: f.mime, cid: f.cid, data: this.content(f) }));
     let thread: { inReplyTo: string; references: string[] } | null = null;
     if (d.sourceId && d.mode !== 'new') try { const { p } = await this.source(d.sourceId); if (p.messageId) thread = { inReplyTo: p.messageId, references: [...p.references, p.messageId].slice(-30) }; } catch { /* the original is gone; the reply still goes */ }
     return buildMail({ ...d, from: { name: account.name, address: account.email }, files, messageId: newMessageId(account.email), ...(thread ?? {}), headers: final ? {} : { 'X-Lookout-Draft': `${d.mode} ${d.sourceId ?? 0}` } });
@@ -132,16 +147,19 @@ export class Composer {
     const files = store.db.all<Row>('SELECT content_hash h, content_shard s FROM draft_files WHERE message_id=?', id);
     store.db.tx(() => { store.db.run('UPDATE messages SET message_id=? WHERE id=?', messageId, id); store.db.run('DELETE FROM drafts WHERE message_id=?', id); store.db.run('DELETE FROM draft_files WHERE message_id=?', id); more(); });
     store.dropContent(files.map(f => ({ hash: f.h, shard: f.s })));
+    store.relabel([id]);
   }
 
+  /** Turn the working copy into an ordinary saved draft. If it is opened or changed again meanwhile, it stays as it is. */
   async close(id: number): Promise<void> {
+    this.live.delete(id);
     const { store } = this, d = this.data(id), m = store.message(id);
     if (!d || !m || store.db.get('SELECT 1 FROM outbox WHERE message_id=?', id)) return;
     // Opened and closed without typing anything: there is nothing to keep.
     const untouched = !d.savedAt || (!d.to.length && !d.cc.length && !d.bcc.length && !d.subject && !this.files(id).length && !previewOf({ html: d.html.replace(/<div id="lookout-signature">[\s\S]*?<\/div>/, '') } as Parsed));
     if (untouched) { this.discard(id); return; }
-    const raw = await this.build(id, d, false), p = await parseMail(raw);
-    if (!this.data(id)) return; // sent or discarded while this was being built
+    const before = this.stamp(id), raw = await this.build(id, d, false), p = await parseMail(raw);
+    if (this.live.has(id) || this.stamp(id) !== before || store.db.get('SELECT 1 FROM outbox WHERE message_id=?', id)) return;
     this.settle(id, raw, p.messageId, () => { if (store.account(m.accountId).kind !== 'local') store.queue(m.accountId, 'draft', id, m.remoteId, { from: m.folderId, fromRemote: store.folder(m.folderId).remoteId, uid: m.uid }); });
     store.onChange({ messages: [m.folderId] });
   }
@@ -154,7 +172,13 @@ export class Composer {
     store.onChange({ messages: [m.folderId], folders: true });
   }
 
-  async send(id: number): Promise<{ outboxId: number; sendAfter: number }> {
+  /** Pressing Send twice sends once. */
+  send(id: number): Promise<{ outboxId: number; sendAfter: number }> {
+    let p = this.sending.get(id);
+    if (!p) { p = this.queue(id).finally(() => this.sending.delete(id)); this.sending.set(id, p); }
+    return p;
+  }
+  private async queue(id: number): Promise<{ outboxId: number; sendAfter: number }> {
     const { store } = this, d = this.data(id), m = store.message(id);
     if (!d || !m) throw new Error('This draft no longer exists.');
     const everyone = [...d.to, ...d.cc, ...d.bcc];
@@ -163,7 +187,9 @@ export class Composer {
     if (bad) throw new Error(`"${bad.address || bad.name}" isn't a complete email address.`);
     const account = store.account(m.accountId);
     if (account.kind === 'local' && !store.kv('demo')) throw new Error('Add an email account before sending.');
-    const raw = await this.build(id, d, true), p = await parseMail(raw);
+    const before = this.stamp(id), raw = await this.build(id, d, true), p = await parseMail(raw);
+    if (!this.data(id)) throw new Error('This draft no longer exists.');
+    if (this.stamp(id) !== before) return this.queue(id); // a last change was saved meanwhile, and it has to go along
     const sendAfter = Date.now() + store.settings().undoSendSeconds * 1000, outbox = store.role(m.accountId, 'outbox');
     const envelope: Envelope = { from: account.email, to: [...new Set(everyone.map(a => a.address))] };
     this.settle(id, raw, p.messageId, () => {
@@ -171,6 +197,7 @@ export class Composer {
       store.db.run('UPDATE messages SET folder_id=?, remote_id=NULL, uid=NULL, is_draft=0, is_read=1, received=?, thread_key=? WHERE id=?', outbox.id, Date.now(), p.references[0] ?? p.inReplyTo ?? p.messageId, id);
       store.db.run('INSERT INTO outbox(message_id,account_id,state,send_after,envelope) VALUES(?,?,?,?,?)', id, m.accountId, 'queued', sendAfter, JSON.stringify({ ...envelope, mode: d.mode, sourceId: d.sourceId }));
     });
+    this.live.delete(id);
     for (const a of everyone) store.remember(a);
     store.onChange({ messages: [m.folderId, outbox.id], folders: true });
     return { outboxId: id, sendAfter };
@@ -180,6 +207,7 @@ export class Composer {
     if (!o || !m || o.state === 'sending') return null;
     const e = JSON.parse(o.envelope), drafts = store.role(m.accountId, 'drafts');
     store.db.tx(() => { store.db.run('DELETE FROM outbox WHERE message_id=?', id); store.db.run('UPDATE messages SET folder_id=?, is_draft=1 WHERE id=?', drafts.id, id); });
+    store.relabel([id]);
     store.onChange({ messages: [m.folderId, drafts.id], folders: true });
     const d = await this.load(id);
     store.db.run("UPDATE drafts SET data=json_set(data,'$.mode',?,'$.sourceId',?) WHERE message_id=?", e.mode, e.sourceId, id);

@@ -7,7 +7,8 @@ export type PstMessage = { type: 'scan'; done: number; total: number } | ({ type
 /** Places in the shared memory: the item being read, a sign of life, batches used by the other side, and whether we are waiting for it. */
 export const AT = 0, BEAT = 1, USED = 2, WAITING = 3;
 
-function verify(file: string): string[] {
+/** What is wrong with a database file, or null if it couldn't be looked at. */
+function verify(file: string): string[] | null {
   try {
     const db = new DatabaseSync(file, { readOnly: true });
     try {
@@ -15,7 +16,7 @@ function verify(file: string): string[] {
       const orphans = db.prepare('PRAGMA foreign_key_check').all() as { table: string; parent: string }[];
       return [...rows.map(r => r.integrity_check).filter(r => r !== 'ok'), ...orphans.slice(0, 10).map(o => `A row in ${o.table} points at a missing row in ${o.parent}`)];
     } finally { db.close(); }
-  } catch (e) { return [(e as Error).message]; }
+  } catch (e) { return [11, 26].includes(((e as { errcode?: number }).errcode ?? 0) & 0xff) ? [(e as Error).message] : null; } // damaged, or not a database
 }
 
 /** At most two batches are ever on their way, so memory stays level however slowly they are used. */
