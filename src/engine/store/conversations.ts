@@ -33,17 +33,31 @@ export class Conversations {
   constructor(db: Db, inboxes: () => number[], binned: () => number[]) { this.db = db; this.inboxes = inboxes; this.binned = binned; }
 
   private folders(q: T.MessageQuery) { return q.folder === 'inboxes' ? this.inboxes() : [q.folder]; }
-  private total(q: T.MessageQuery) { return this.db.get<{ n: number }>('SELECT COALESCE(SUM(n),0) n FROM conversation_counts WHERE filter=? AND folder_id IN (SELECT value FROM json_each(?))', FILTERS[q.filter], JSON.stringify(this.folders(q)))!.n; }
+  private fits(q: T.MessageQuery) { return q.keep === undefined ? FITS[FILTERS[q.filter]]! : `(${FITS[FILTERS[q.filter]]} OR m.id=${Number(q.keep)})`; }
+  /** The conversation of a message that only stays because it is being read: as it is with that one in it, and what the table has of it. */
+  private kept(q: T.MessageQuery): Head & { was?: Head } | null {
+    if (q.keep === undefined) return null;
+    const m = this.db.get<Head>(`SELECT m.folder_id f, ${CONV} t, m.id, m.received FROM messages m WHERE m.id=? AND NOT (${FITS[FILTERS[q.filter]]})`, q.keep); if (!m || !this.folders(q).includes(m.f)) return null;
+    const was = this.db.get<Head>('SELECT folder_id f, thread t, id, received FROM conversations WHERE folder_id=? AND filter=? AND thread=?', m.f, FILTERS[q.filter], m.t);
+    return { ...(was && newest(was, m) < 0 ? was : m), was };
+  }
+  private total(q: T.MessageQuery) { const k = this.kept(q); return Number(k && !k.was) + this.db.get<{ n: number }>('SELECT COALESCE(SUM(n),0) n FROM conversation_counts WHERE filter=? AND folder_id IN (SELECT value FROM json_each(?))', FILTERS[q.filter], JSON.stringify(this.folders(q)))!.n; }
   /** How many are newer than this: from that moment on, or before a message in the order of the list. */
   private newer(q: T.MessageQuery, folders: number[], received: number, id = -1) {
-    let n = 0; for (const f of folders) n += this.db.get<{ n: number }>('SELECT COUNT(*) n FROM conversations WHERE folder_id=? AND filter=? AND (received,id)>(?,?)', f, FILTERS[q.filter], received, id)!.n;
+    const k = this.kept(q), after = (h?: Head | null) => Number(!!h && newest(h, { received, id }) < 0);
+    let n = after(k) - after(k?.was); for (const f of folders) n += this.db.get<{ n: number }>('SELECT COUNT(*) n FROM conversations WHERE folder_id=? AND filter=? AND (received,id)>(?,?)', f, FILTERS[q.filter], received, id)!.n;
     return n;
   }
   private heads(q: T.MessageQuery, offset: number, limit: number): Head[] {
-    const folders = this.folders(q), total = this.total(q), n = Math.min(limit, total - offset);
+    const folders = this.folders(q), total = this.total(q), n = Math.min(limit, total - offset), k = this.kept(q);
     if (n <= 0 || !folders.length) return [];
+    if (!k) return this.walk(q, folders, total, offset, n);
+    const before = this.newer(q, folders, k.received, k.id), at = (q.desc ? before : total - 1 - before) - offset, here = at >= 0 && at < n;
+    return this.walk(q, folders, total - 1, at < 0 ? offset - 1 : offset, here ? n - 1 : n, k.t).toSpliced(here ? at : 0, 0, ...(here ? [k] : []));
+  }
+  private walk(q: T.MessageQuery, folders: number[], total: number, offset: number, n: number, except?: number): Head[] {
     const back = offset > total / 2, d = q.desc !== back ? 'DESC' : 'ASC';
-    const rows = this.db.all<Head>(`${folders.map(() => 'SELECT folder_id f, thread t, id, received FROM conversations WHERE folder_id=? AND filter=?').join(' UNION ALL ')} ORDER BY received ${d}, id ${d} LIMIT ? OFFSET ?`,
+    const rows = this.db.all<Head>(`${folders.map(() => `SELECT folder_id f, thread t, id, received FROM conversations WHERE folder_id=? AND filter=?${except === undefined ? '' : ` AND thread<>${except}`}`).join(' UNION ALL ')} ORDER BY received ${d}, id ${d} LIMIT ? OFFSET ?`,
       ...folders.flatMap((f): Param[] => [f, FILTERS[q.filter]]), n, back ? total - offset - n : offset);
     return back ? rows.reverse() : rows;
   }
@@ -51,7 +65,7 @@ export class Conversations {
   private members(q: T.MessageQuery, heads: Head[]): Map<number, Members> {
     const home = new Map(heads.map(h => [h.t, h.f])), out = new Map<number, Members>(heads.map(h => [h.t, { here: [], other: [] }])), bin = new Set(q.others ? this.binned() : []);
     const rows = this.db.all<Member>(`SELECT ${CONV} t, m.id, m.folder_id f, m.received, m.is_read, m.flag, m.importance, m.has_attachments, m.categories FROM json_each(?) h JOIN messages m INDEXED BY messages_conversation ON ${CONV}=h.value
-      WHERE ${FITS[FILTERS[q.filter]]}${q.others ? '' : ' AND m.folder_id IN (SELECT value FROM json_each(?))'}`, JSON.stringify(heads.map(h => h.t)), ...(q.others ? [] : [JSON.stringify([...new Set(home.values())])]));
+      WHERE ${this.fits(q)}${q.others ? '' : ' AND m.folder_id IN (SELECT value FROM json_each(?))'}`, JSON.stringify(heads.map(h => h.t)), ...(q.others ? [] : [JSON.stringify([...new Set(home.values())])]));
     for (const r of rows) { const g = out.get(r.t)!; if (r.f === home.get(r.t)) g.here.push(r); else if (!bin.has(r.f)) g.other.push(r); }
     const mixed = [...out.values()].filter(g => g.other.length);
     if (mixed.length) {
@@ -66,9 +80,10 @@ export class Conversations {
   /** Where the opened ones are. The same until anything at all changes. */
   private opened(q: T.MessageQuery): Opened[] {
     const open = q.open?.slice(-OPEN) ?? []; if (!open.length) return [];
-    const folders = this.folders(q), key = JSON.stringify([folders, q.filter, q.desc, q.others, open, this.db.get<{ n: number }>('SELECT total_changes() n')!.n]);
+    const folders = this.folders(q), key = JSON.stringify([folders, q.filter, q.desc, q.others, open, q.keep, this.db.get<{ n: number }>('SELECT total_changes() n')!.n]);
     if (this.last?.key === key) return this.last.opened;
-    const heads = this.db.all<Head>('SELECT c.folder_id f, c.thread t, c.id, c.received FROM json_each(?) o CROSS JOIN json_each(?) l CROSS JOIN conversations c ON c.folder_id=l.value AND c.filter=? AND c.thread=o.value', JSON.stringify([...new Set(open)]), JSON.stringify(folders), FILTERS[q.filter]);
+    const k = this.kept(q), heads = this.db.all<Head>('SELECT c.folder_id f, c.thread t, c.id, c.received FROM json_each(?) o CROSS JOIN json_each(?) l CROSS JOIN conversations c ON c.folder_id=l.value AND c.filter=? AND c.thread=o.value', JSON.stringify([...new Set(open)]), JSON.stringify(folders), FILTERS[q.filter]).filter(h => h.t !== k?.t);
+    if (k && open.includes(k.t)) heads.push(k);
     const members = this.members(q, heads), total = this.total(q);
     const opened = heads.map(h => { const m = members.get(h.t)!, before = this.newer(q, folders, h.received, h.id); return { at: q.desc ? before : total - 1 - before, f: h.f, t: h.t, received: h.received, all: [...m.here, ...m.other].sort(newest) }; }).filter(o => o.all.length > 1).sort((a, b) => a.at - b.at);
     this.last = { key, opened };
@@ -131,8 +146,8 @@ export class Conversations {
   locate(q: T.MessageQuery, id: number, head = false): number {
     const opened = this.opened(q); let line = 0;
     for (const o of opened) { const i = head ? -1 : o.all.findIndex(m => m.id === id); if (i >= 0) return o.at + line + 1 + i; line += o.all.length; }
-    const folders = this.folders(q), c = this.db.get<Head>(`SELECT c.received, c.id FROM messages m JOIN conversations c ON c.folder_id=m.folder_id AND c.filter=? AND c.thread=${CONV} WHERE m.id=? AND ${FITS[FILTERS[q.filter]]} AND m.folder_id IN (SELECT value FROM json_each(?))`, FILTERS[q.filter], id, JSON.stringify(folders));
-    if (!c) return -1;
+    const folders = this.folders(q), k = this.kept(q), m = this.db.get<{ f: number; t: number }>(`SELECT m.folder_id f, ${CONV} t FROM messages m WHERE m.id=? AND ${this.fits(q)}`, id); if (!m || !folders.includes(m.f)) return -1;
+    const c = m.t === k?.t ? k : this.db.get<Head>('SELECT received, id FROM conversations WHERE folder_id=? AND filter=? AND thread=?', m.f, FILTERS[q.filter], m.t)!;
     const before = this.newer(q, folders, c.received, c.id), at = q.desc ? before : this.total(q) - 1 - before;
     return at + opened.reduce((n, o) => o.at < at ? n + o.all.length : n, 0);
   }

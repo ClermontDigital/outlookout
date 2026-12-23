@@ -158,6 +158,18 @@ test('messages in other folders are named, except copies and what was thrown awa
   assert.deepEqual(page(s, q(a.sent))[0]!.conversation!.people, ['Me'], 'in Sent Items, whom it was sent to');
 });
 
+test('a message that is being read stays where it was in a list it no longer fits, and nothing around it moves', t => {
+  const s = opened(t), a = account(s), b = account(s, 'imap', 'me@fabrikam.com'); let n = 0;
+  for (const box of [a.inbox, b.inbox, a.sent]) s.upsert(box, Array.from({ length: 30 }, (_, i) => { const x = `${box === b.inbox ? 'b' : 'a'}${i % 9}`, m = mail(`${x}-${n++}`, (i * 37) % 50, { subject: x, references: [`<${x}>`], isRead: i % 4 === 0 }); return m; }));
+  for (const folder of [a.inbox, 'inboxes'] as const) for (const desc of [true, false]) for (const others of [true, false]) {
+    const plain = q(folder, { filter: 'unread', desc, others }), ids = page(s, { ...plain, conversations: false }).map(m => m.id), threads = [...new Set(ids.map(i => s.threads.of(i)!))];
+    for (const id of ids.filter((_, i) => i % 5 === 0)) for (const open of [[], [s.threads.of(id)!], threads]) {
+      const look = (query: MessageQuery) => { const rows = page(s, query), n = rows.length; return { rows: rows.map(({ isRead: _, conversation: c, ...r }) => ({ ...r, c: c && { ...c, unread: 0 } })), layout: s.layout(query), at: ids.map(i => [s.locate(query, i), s.locate(query, i, true)]), parts: [0, n >> 1, n - 2].map(o => [s.page(query, Math.max(0, o), 3).map(r => r.id), s.ids(query, Math.max(0, o), 3)]) }; };
+      const was = look({ ...plain, open }); s.setRead([id], true); assert.deepEqual(look({ ...plain, open, keep: id }), was); s.setRead([id], false); assert.deepEqual(look({ ...plain, open, keep: id }), was, 'and it changes nothing for one that fits');
+    }
+  }
+});
+
 /** What the version before this left behind: every message with the one key that had then. */
 function before(dir: string) { const s = new MailStore(dir), refs = s.db.all<{ id: number; k: string | null }>('SELECT id, message_id k FROM messages'); crash(s); return { db: older(path.join(dir, 'mail.db'), 5), refs }; }
 function old(t: T, n: number) {
