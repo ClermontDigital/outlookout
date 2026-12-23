@@ -30,10 +30,12 @@ interface Mark {
   /** Messages the server counts that aren't kept here: marked as deleted, or not readable. */
   extra: number;
   unseen: number; swept: number;
+  /** When replies, forwards and categories were last read for every message. */
+  read?: number;
   /** The server renumbered the folder and matching the messages up again hasn't finished. */
   rematch?: boolean;
 }
-const PAGE = 250, LOCAL = 10_000, SWEEP = 5 * 60_000;
+const PAGE = 250, LOCAL = 10_000, SWEEP = 5 * 60_000, DAY = 86_400_000;
 const ROW = { uid: true, flags: true, internalDate: true, size: true, envelope: true, bodyStructure: true, headers: HEADERS };
 const tick = () => new Promise<void>(r => setImmediate(r));
 
@@ -160,7 +162,7 @@ export class ImapProvider implements Provider {
   private async syncFolder(id: number, quick = false): Promise<void> {
     const { store } = this.ctx;
     let f = store.folder(id);
-    if (f.role === 'inbox') { this.inboxAt = Date.now(); this.news = { mail: false, other: false }; }
+    if (f.role === 'inbox') { quick &&= !this.news.other; this.inboxAt = Date.now(); this.news = { mail: false, other: false }; }
     const { c, box } = await this.open(f, true);
     // Taken now: imapflow moves these along as it reads, and anything that changes from here on belongs to the next sync.
     const at = { next: box.uidNext ?? 0, modseq: box.highestModseq && !box.noModseq ? String(box.highestModseq) : null }, validity = String(box.uidValidity);
@@ -189,7 +191,7 @@ export class ImapProvider implements Provider {
     const waiting = store.pendingOps(this.ctx.accountId) > 0;
     store.setFolderState(id, {
       // It also leaves out messages being moved or deleted, so the lists are compared once more when those are done.
-      cursor: JSON.stringify({ next: Math.max(at.next, old.next), extra: waiting ? -1 : extra(), unseen: swept?.unseen ?? old.unseen, swept: swept?.at ?? old.swept } satisfies Mark),
+      cursor: JSON.stringify({ next: Math.max(at.next, old.next), extra: waiting ? -1 : extra(), unseen: swept?.unseen ?? old.unseen, swept: swept?.at ?? old.swept, read: swept ? swept.read : old.read } satisfies Mark),
       // The store ignores news about messages with changes still queued, so ask for it again once those are through.
       modseq: waiting && f.modseq ? f.modseq : at.modseq, complete: true, syncedAt: Date.now(),
     });
@@ -309,7 +311,7 @@ export class ImapProvider implements Provider {
   }
 
   /** Bring read, flagged and similar marks up to date. */
-  private async flags(f: FolderRec, now: string | null, old: Mark, quick: boolean): Promise<{ swept?: { at: number; unseen: number }; strays?: boolean }> {
+  private async flags(f: FolderRec, now: string | null, old: Mark, quick: boolean): Promise<{ swept?: { at: number; unseen: number; read?: number }; strays?: boolean }> {
     const { store, accountId } = this.ctx, { c, box } = await this.open(f), keywords = canKeep(c, '\\*'), first = f.syncedAt === null;
     let strays = false; // news about messages that aren't here: no longer marked as deleted, perhaps
     const apply = (list: FetchMessageObject[]) => {
@@ -341,16 +343,18 @@ export class ImapProvider implements Provider {
       return { strays };
     }
     // Without a change log: ask which messages are unread and which are flagged, and compare. Everything is right already after a first download.
-    if (quick && !first && f.complete && !this.news.other && Date.now() - old.swept < this.sweep && old.unseen >= 0 && this.unseenHere(f.id) === old.unseen) return {};
+    if (quick && !first && f.complete && Date.now() - old.swept < this.sweep && old.unseen >= 0 && this.unseenHere(f.id) === old.unseen) return {};
     const unseen = new Set(await this.search(c, { seen: false })), flagged = new Set(await this.search(c, { flagged: true, deleted: false }));
     for (const page of this.known(f.id)) {
       const off = page.filter(m => Boolean(m.is_read) === unseen.has(m.uid) || (m.flag === 1) !== flagged.has(m.uid));
       if (off.length) store.updateStates(accountId, off.map(m => ({ remoteId: imapKey(f.id, m.uid), isRead: !unseen.has(m.uid), flag: flagged.has(m.uid) ? 1 as const : m.flag === 2 ? 2 as const : 0 as const })));
       await tick();
     }
-    const recent = first ? [] : store.db.all<{ uid: number }>('SELECT uid FROM messages WHERE folder_id=? AND uid IS NOT NULL ORDER BY uid DESC LIMIT 200', f.id).map(r => r.uid);
-    if (recent.length) await read(ranges(recent)); // replied, forwarded and categories, where they're likely to have changed
-    return { swept: { at: Date.now(), unseen: unseen.size }, strays: strays || !first && old.extra !== 0 };
+    // Replied, forwarded and categories can only be read message by message: all of them in ordinary folders, and in huge ones the latest, with the rest once a day.
+    const all = box.exists <= 5000 || Date.now() - (old.read ?? 0) > DAY;
+    const recent = first || all ? [] : store.db.all<{ uid: number }>('SELECT uid FROM messages WHERE folder_id=? AND uid IS NOT NULL ORDER BY uid DESC LIMIT 1000', f.id).map(r => r.uid);
+    if (!first && box.exists && (all || recent.length)) await read(all ? '1:*' : ranges(recent));
+    return { swept: { at: Date.now(), unseen: unseen.size, read: first || all ? Date.now() : old.read }, strays: strays || !first && old.extra !== 0 };
   }
   private unseenHere(id: number) { return this.ctx.store.db.get<{ n: number }>('SELECT COUNT(*) n FROM messages WHERE folder_id=? AND is_read=0 AND uid IS NOT NULL', id)!.n; }
 

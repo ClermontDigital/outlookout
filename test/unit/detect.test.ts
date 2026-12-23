@@ -91,6 +91,7 @@ test('settings files: odd, hostile and unencrypted ones', () => {
   assert.equal(readAutoconfig(xml('imap.a.com/../x', 'bad host'), 'me@a.com'), null);
   const f = readAutoconfig(xml('imap.%EMAILDOMAIN%', 'smtp.a.com', '%EMAILLOCALPART%', '<incomingServer type="imap"><hostname>plain.a.com</hostname><port>143</port><socketType>plain</socketType></incomingServer><!-- <incomingServer type="imap"><hostname>old.a.com</hostname><port>993</port><socketType>SSL</socketType></incomingServer> -->'), 'me@a.com')!;
   assert.deepEqual([f.imap!.host, f.imap!.username, f.provider], ['imap.a.com', 'me', 'Example Hosting']);
+  assert.equal(readAutoconfig(xml('imap.a.com', 'smtp.a.com').replace('>Example Hosting<', '>%EMAILADDRESS%<'), 'me@a.com')!.provider, 'Example Hosting Ltd');
 });
 
 const cert = testCert();

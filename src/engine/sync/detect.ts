@@ -75,7 +75,7 @@ export function readAutoconfig(xml: string, email: string): Found | null {
     return all.find(s => s.security === 'tls') ?? all[0];
   };
   const imap = pick('incomingServer', 'imap'), smtp = pick('outgoingServer', 'smtp');
-  return imap || smtp ? { imap, smtp, provider: child(body, 'displayShortName') || child(body, 'displayName') || undefined } : null;
+  return imap || smtp ? { imap, smtp, provider: [child(body, 'displayShortName'), child(body, 'displayName')].find(n => n && !n.includes('%')) } : null;
 }
 
 // ---- the real network ------------------------------------------------------------------------------------
