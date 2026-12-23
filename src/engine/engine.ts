@@ -346,7 +346,7 @@ export function createEngine(o: EngineOptions) {
     },
     async stop() {
       stopping = true; halt.abort();
-      await Promise.all([manager.stop(), store.vault.halt(), mending?.catch(() => {}), Promise.race([Promise.all(closing), tick(2000)])]);
+      await Promise.all([manager.stop(), Promise.race([jobs.stop(), tick(3000)]), store.vault.halt(), mending?.catch(() => {}), Promise.race([Promise.all(closing), tick(2000)])]);
       if (timer) clearTimeout(timer);
       store.close();
     },
