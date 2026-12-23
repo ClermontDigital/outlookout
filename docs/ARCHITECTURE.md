@@ -50,6 +50,16 @@ Every change is applied to the local store at once and queued in the `ops` table
 - **IMAP** compares message numbers, uses IDLE for new mail and CONDSTORE where the server has it, and copes with renumbered folders by matching on Message-ID, size, time, subject and sender together.
 - **Sending** marks a message as sending on disk first. If Lookout stops before hearing back, it asks you to check rather than risk sending twice.
 
+## The calendar
+
+- **A repeating event is one row**, the *master*: its first date, its rule as iCalendar writes it, and the time zone whose clock it goes by, so nine o'clock stays nine o'clock when the clocks change. For a calendar kept on this computer the dates are worked out as they're looked at (`repeat.ts`, `store/calendar.ts`), so a series without an end takes no space. Only a date changed by itself gets a row, and deleted ones are listed in the master.
+- **Microsoft 365 lists the dates itself**, and each has a row. `graph-repeat.ts` translates the rule both ways.
+- **Every date has an id that lasts**, made from its series and the day it was planned for. It stays the same when that date is changed or moved.
+- **Changing "this and following"** ends the series before that date and starts a new one.
+- **An imported series keeps its rule** if Lookout can also show and edit that rule. Otherwise its dates become separate events, up to two years ahead.
+- **Invitations** (`invites.ts`) are matched to one entry by the meeting's id. The `invites` table holds the newest version seen and your answer, also for meetings that aren't in the calendar, so an older message never undoes a newer one.
+- **Reminders** (`reminders.ts`) come from sources: the calendar now, and anything else that can say what's due. Each source stores what was dismissed or put off, so a restart changes nothing.
+
 ## Showing mail safely
 
 Messages are shown in a frame with its own address (`lookout://mail/<id>`), no scripts, no forms, no access to the app and a content policy that blocks remote content until you allow it. The interface pages run sandboxed with context isolation, and the main process accepts requests only from them. HTML that goes into the editor when you reply is cleaned with DOMPurify first.
