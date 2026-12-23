@@ -110,3 +110,5 @@ These depend on behaviour Microsoft doesn't fully document, so try them with a t
 6. Copy a message into the mailbox from another account. It should not look like a draft.
 7. Make an all-day event, and check it's on the right day in both.
 8. Accept a meeting invitation, and check that the organiser hears about it.
+9. Open a draft in Lookout, change it in Outlook on the web, then change it in Lookout as well and close it. Both versions should be in Drafts, with Lookout's marked *From this computer*. Then edit a draft in Lookout alone: there should be only one.
+10. Move a contact to another contact folder in Outlook, and check that it's still in Lookout.
