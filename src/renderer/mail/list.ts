@@ -53,6 +53,8 @@ class MailList {
   private onHead = true;
   /** This very selection is a conversation, of which that message is shown. */
   private whole: { ids: number[]; id: number } | null = null;
+  /** Keys were pressed on a conversation whose messages are still on their way: how many of those to go down once they are here. */
+  private ahead: { id: number; steps: number } | null = null;
   /** This very selection is everything there is. */
   private everything: number[] | null = null;
   private loading = new Set<number>();
@@ -128,12 +130,18 @@ class MailList {
   /** Show a different folder, search, filter or order. */
   async open(asked: MessageQuery) {
     const my = ++this.epoch, picks = this.picks;
-    let q = this.view(asked), done = false, clicked: number | null = null;
+    let q = this.view(asked), done = false, clicked: number | null = null, one = false;
     // The same list, now with conversations or without: whoever was reading something goes on reading it.
     const turned = !!this.layout && !q.search && !this.q.search && listed(q) === listed(this.q) && same(q) !== same(this.q), stay = turned ? this.reading : null, onHead = this.onHead;
     this.opening = true;
     // A message clicked in the old list while waiting is the one they mean, if it is in this list too. Never put another in its place.
-    const chosen = () => this.wanted ?? clicked ?? (this.picks !== picks && !this.auto ? get().focused : null) ?? stay;
+    // one: they mean that message and not its whole conversation, so that has to be open around it.
+    const chosen = () => {
+      if (this.wanted !== null) { one = true; return this.wanted; }
+      if (clicked !== null) return clicked;
+      const c = this.cursor, id = this.picks !== picks && !this.auto ? get().focused : null; one = id !== null && !!c && 'row' in c && !this.row(c.row)?.conversation;
+      return id ?? stay;
+    };
     if (q.search && !this.q.search) this.place = this.here() ?? this.place;
     const back = !q.search && this.wanted === null && this.place?.of === same(q) ? this.place : null;
     // Asked for once more, as by choosing the filter that is on already: what is on screen stays until the answer is in.
@@ -144,12 +152,13 @@ class MailList {
     try {
       const read = () => Promise.all([call('messages.layout', q), call('messages.page', q, 0, PAGE)]);
       let [layout, first] = await read(), wanted = chosen(), at = -1;
-      for (let last: number | null = null; wanted !== last && my === this.epoch; wanted = chosen()) {
-        last = wanted; at = wanted === null ? -1 : await call('messages.locate', q, wanted, turned && wanted === stay && onHead);
-        // It's not the newest of its conversation, so that has to be open to show it.
-        if (at >= 0 && q.conversations) {
-          const r = (await call('messages.page', q, at, 1))[0];
-          if (r?.conversation && r.id !== wanted) { q = this.view(asked, [...q.open!, r.conversation.id].slice(-OPEN)); [layout, first] = await read(); at = await call('messages.locate', q, wanted!); }
+      for (let last = ''; `${wanted} ${one}` !== last && my === this.epoch; wanted = chosen()) {
+        last = `${wanted} ${one}`; at = wanted === null ? -1 : await call('messages.locate', q, wanted, turned && wanted === stay && onHead);
+        for (let i = 0; i < 5 && at >= 0 && q.conversations && my === this.epoch; i++) {
+          const r = (await call('messages.page', q, at, 1))[0], c = r?.conversation; if (r?.id === wanted && !(one && c)) break;
+          // Or the list has moved since it was looked up, and this is another one's row.
+          if (c?.ids.includes(wanted!) && !q.open!.includes(c.id)) { q = this.view(asked, [...q.open!, c.id].slice(-OPEN)); [layout, first] = await read(); }
+          at = await call('messages.locate', q, wanted!);
         }
       }
       if (back && this.wanted === null && at < 0 && layout.total) { const go = await this.back(q, layout, first, back); if (my !== this.epoch) return; done = true; this.place = null; this.entering = false; go(); return; }
@@ -170,7 +179,7 @@ class MailList {
   }
   private show(q: MessageQuery, layout: ListLayout | null, pages: Map<number, MessageRow[]>, top = 0) {
     this.gen++; this.q = q; this.want = q.open ?? []; this.layout = layout; this.error = ''; this.held = null; this.stale = false;
-    this.picks++; // A selection still being worked out was about the list before.
+    this.picks++; this.ahead = null; // A selection still being worked out was about the list before.
     this.put(pages); this.measure(); this.top = top; this.clamp(); this.jump++; this.cursor = null;
     this.emit();
   }
@@ -282,7 +291,7 @@ class MailList {
       this.clamp();
       if (!elsewhere() && focused !== null) {
         const old = this.cursor && 'row' in this.cursor ? this.cursor.row : 0;
-        if (cur >= 0) { this.cursor = { row: cur }; this.settle(cur); }
+        if (cur >= 0) { this.cursor = { row: cur }; if (!this.arrive(cur)) this.settle(cur); }
         else if (layout.total && q.filter === 'all' && !q.search) void this.pick(this.geo.at(this.geo.yOf(Math.min(old, layout.total - 1)) + this.headH) ?? { row: 0 }, 'only', undefined, true);
         else if (!layout.total && q.filter === 'all') { this.cursor = null; set({ selection: [], focused: null }); }
         else this.cursor = layout.total ? { row: Math.min(old, layout.total - 1) } : null;
@@ -292,13 +301,28 @@ class MailList {
       this.retries = 0; this.ensure(); this.emit();
     } catch {
       /* Keep showing the last good list meanwhile. */
-      if (this.retries++ < 5) setTimeout(() => { if (this.next === this.q) this.changed(); else void this.refresh(); }, 1000 * this.retries); else if (this.q.conversations) { this.want = this.q.open ?? []; this.emit(); }
+      if (this.retries++ < 5) setTimeout(() => { if (this.next === this.q) this.changed(); else void this.refresh(); }, 1000 * this.retries); else if (this.q.conversations) { this.want = this.q.open ?? []; if (this.ahead && this.cursor) void this.pick(this.cursor, 'only', undefined, true); this.emit(); }
     } finally {
       this.refreshing = false;
       // Another conversation was opened or closed meanwhile, or a message was read that would have gone from the list.
       if (ok && this.next !== this.q) { this.again = false; void this.refresh(); }
       else if (this.again) { this.again = false; this.changed(); }
     }
+  }
+  /** A key on a conversation that is still opening is about its messages, as it would have been a moment later. Until they are here nothing is selected, so that no other key can touch the wrong thing. */
+  private wait(key: 'up' | 'down' | 'left' | 'right'): boolean {
+    const c = this.cursor && 'row' in this.cursor ? this.row(this.cursor.row)?.conversation : undefined, n = this.ahead?.steps ?? 0;
+    if (!c || c.open || !this.isOpen(c.id)) return false;
+    const steps = key === 'right' ? Math.max(n, 1) : key === 'down' ? n + 1 : !n ? -1 : key === 'up' ? n - 1 : 0;
+    if (steps < 0) return false;
+    if (!steps) { void this.pick(this.cursor!); return true; }
+    this.picks++; this.ahead = { id: c.id, steps }; set({ selection: [] }); this.emit(); return true;
+  }
+  private arrive(row: number): boolean {
+    const a = this.ahead; if (!a || this.isOpen(a.id) && !this.q.open?.includes(a.id)) return false;
+    let to: Stop = { row }; const there = this.row(row + 1)?.within?.id === a.id;
+    if (there) for (let n = a.steps; n; n--) to = this.geo.step(to, 1) ?? to;
+    void this.pick(to, 'only', undefined, !there).then(() => { if (there) this.reveal(); }); return true;
   }
   /** The row of what is selected, as it is now. */
   private settle(row: number) {
@@ -355,7 +379,7 @@ class MailList {
   }
   async pick(to: Stop, how: Pick = 'only', known?: number, auto = false) {
     const my = ++this.picks;
-    this.cursor = to; this.auto = auto;
+    this.cursor = to; this.auto = auto; this.ahead = null;
     if ('head' in to) { this.anchor = null; if (how !== 'focus') set({ selection: [], focused: null }); this.emit(); return; }
     if (how === 'focus') { this.emit(); return; }
     const many = this.q.conversations; let row = this.row(to.row) ?? (many ? (await call('messages.page', this.live, to.row, 1).catch(() => []))[0] : undefined);
@@ -381,8 +405,11 @@ class MailList {
   }
   /** Arrow keys, paging and Home/End. */
   async go(where: 'up' | 'down' | 'pageup' | 'pagedown' | 'home' | 'end', how: Pick = 'only') {
-    const from = this.cursor ?? null;
-    let to: Stop | null;
+    if (how === 'only' && (where === 'up' || where === 'down') && this.wait(where)) return;
+    let from = this.cursor ?? null, to: Stop | null;
+    // Past the messages of a conversation that is closing.
+    const c = where === 'down' && from && 'row' in from ? this.row(from.row)?.conversation : undefined;
+    if (c?.open && !this.isOpen(c.id)) from = { row: (from as { row: number }).row + this.geo.blocks[this.geo.groupOf((from as { row: number }).row + 1)]!.count };
     if (!from || where === 'home' || where === 'end') to = this.geo.edge(where === 'end' ? 1 : -1);
     else if (where === 'up' || where === 'down') to = this.geo.step(from, where === 'up' ? -1 : 1);
     else {
@@ -394,11 +421,21 @@ class MailList {
     this.reveal();
     await done;
   }
+  /** Right opens a conversation and then goes to its first message. Left goes back to the conversation and then closes it. Returns false if there is none here. */
+  side(row: number, right: boolean): boolean {
+    if (!this.q.conversations) return false;
+    if (this.wait(right ? 'right' : 'left')) return true;
+    const r = this.row(row); if (!r) { this.reveal(); return true; } // Scrolled far away since. Back to it first.
+    const c = r.conversation, to = right ? c?.open && this.isOpen(c.id) ? row + 1 : -1 : this.headAbove(row);
+    if (to >= 0) { void this.pick({ row: to }); this.reveal(); return true; }
+    if (!c || !right && !this.isOpen(c.id)) return false;
+    this.expand(c.id, right); return true;
+  }
   /** To the first message of what was just asked for, and not of what is still on screen. */
   first() { if ((this.asked.get(this.q) ?? this.q) === get().query && this.layout) return this.go('home'); this.entering = true; }
   async all() {
     if (!this.total) return;
-    const my = ++this.picks, all = this.asked.get(this.q), ids = await (all ? call('messages.ids', all, 0, 1e9) : call('messages.ids', this.q, 0, this.total)).catch(() => null);
+    this.ahead = null; const my = ++this.picks, all = this.asked.get(this.q), ids = await (all ? call('messages.ids', all, 0, 1e9) : call('messages.ids', this.q, 0, this.total)).catch(() => null);
     if (my !== this.picks || !ids?.length) return;
     this.anchor = { index: 0, id: ids[0]!, head: true }; this.auto = false; this.everything = ids;
     set(s => ({ selection: ids, focused: s.focused ?? ids[0]! })); this.emit();

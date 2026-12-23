@@ -136,14 +136,6 @@ export function useMainKeys() {
   }), []);
 }
 
-/** Right opens a conversation and then goes to its first message. Left goes back to the conversation and then closes it. */
-function inConversation(row: number, right: boolean): boolean {
-  const m = list.row(row), id = m?.conversation?.id, to = right ? id !== undefined && m!.conversation!.open ? row + 1 : -1 : list.headAbove(row);
-  if (to >= 0 && (right || m?.within)) { void list.pick({ row: to }); list.reveal(); return true; }
-  if (id === undefined || !right && !list.isOpen(id)) return false;
-  list.expand(id, right); return true;
-}
-
 /** Keys while the message list has the focus. */
 export function listKey(e: React.KeyboardEvent): boolean {
   const how = e.shiftKey ? (mod(e) ? 'add' : 'range') : mod(e) ? 'focus' : 'only', c = list.cursor;
@@ -153,7 +145,7 @@ export function listKey(e: React.KeyboardEvent): boolean {
   else if (e.key === ' ' && mod(e) && c && 'row' in c) void list.pick(c, 'toggle');
   else if (e.key === ' ' && !mod(e) && !e.altKey && !(c && 'head' in c)) void readOn(e.shiftKey ? -1 : 1);
   else if (c && 'head' in c && (e.key === 'Enter' || e.key === 'ArrowRight' || e.key === ' ')) { list.toggleGroup(c.head, true); void list.pick({ row: list.geo.blocks[c.head]!.start }).then(() => list.reveal()); }
-  else if (c && 'row' in c && (e.key === 'ArrowRight' || e.key === 'ArrowLeft') && inConversation(c.row, e.key === 'ArrowRight')) { /* done */ }
+  else if (c && 'row' in c && (e.key === 'ArrowRight' || e.key === 'ArrowLeft') && list.side(c.row, e.key === 'ArrowRight')) { /* done */ }
   else if (c && 'row' in c && e.key === 'ArrowLeft') { const g = list.geo.headOf(c.row); if (g < 0) return false; list.toggleGroup(g, false); void list.pick({ head: g }); list.reveal(); }
   else if (c && 'row' in c && e.key === 'Enter' && !mod(e)) { const r = list.row(c.row); if (r) act.openInWindow(r); }
   else return false;
