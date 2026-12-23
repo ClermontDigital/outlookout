@@ -23,7 +23,7 @@ export type PstItem = { at: number } & (
   | { type: 'bad'; path: string[]; reason: string });
 export interface PstPlan { total: number; damaged: boolean; memory: number }
 
-const DAY = 86_400_000, MAX_FILE = 600 * 2 ** 20, YEARS_AHEAD = 2;
+const DAY = 86_400_000, MAX_FILE = 500 * 2 ** 20, YEARS_AHEAD = 2;
 export const DAMAGED = 'Damaged in original file', RECOVERED = 'Recovered items';
 const APPT = '0220060000000000c000000000000046', COMMON = '0820060000000000c000000000000046', PEOPLE = '0420060000000000c000000000000046', TASKS = '0320060000000000c000000000000046', MEETING = '90dad86e0b451b1098da00aa003f1305', STRINGS = '2903020000000000c000000000000046';
 const INTERNAL_CLASS = /^IPF\.(Configuration|Files|SkypeTeams|Contact\.(MeContact|RecipientCache|GalContacts|OrganizationalContacts|PeopleCentric|Company|MOC)|Note\.SocialConnector)/i;
@@ -59,7 +59,7 @@ function survey(file: PstFile): Place[] {
     const here = top ? at : [...at, a.name || `Folder ${id >>> 5}`], gone = deleted || id === trash || (!trash && /^deleted items$/i.test(a.name)), ids = file.children(id, 4);
     let missing = 0;
     // The folder's own list shows what should be there, which only matters once something is known to be broken.
-    if (file.damaged || file.faults) { const list = file.node(id + 12), have = new Set(ids); if (list) try { for (const row of file.heap(list).rows()) { const m = (row.num(0x67f2) ?? 0) >>> 0; if ((m & 31) === 4 && !have.has(m)) missing++; } } catch (e) { if (!(e instanceof PstError)) throw e; } }
+    if (file.damaged || file.faults) { const list = file.node(id + 12), have = new Set(ids); if (list) try { for (const row of file.heap(list).rows()) { const m = (row.num(0x67f2) ?? 0) >>> 0; if ((m & 31) === 4 && !have.has(m) && missing < 1_000_000) missing++; } } catch (e) { if (!(e instanceof PstError)) throw e; } }
     places.push({ path: here, ids, missing, deleted: gone, make: !top && !/^IPF\.(Appointment|Contact|Task|StickyNote|Journal|Note\.OutlookHomepage)/i.test(a.kind) });
     for (const k of file.children(id, 2)) visit(k, here, gone, false);
   };
@@ -87,17 +87,16 @@ export class PstReader {
     this.now = now; this.file = new PstFile(name, progress);
     try { this.names = new Names(this.file); } catch (e) { if (!(e instanceof PstError)) throw e; this.file.faults++; this.names = Object.create(Names.prototype, { ids: { value: new Map() } }) as Names; }
     this.places = survey(this.file);
-    this.plan = { total: this.places.reduce((n, p) => n + p.ids.length, 0), damaged: this.file.damaged, memory: this.file.memory };
+    this.plan = { total: this.places.reduce((n, p) => n + p.ids.length + p.missing, 0), damaged: this.file.damaged, memory: this.file.memory };
   }
   close() { this.file.close(); }
 
-  /** Everything in the file from a position on. started is told each position before it is read. */
+  /** Everything in the file, numbered in a fixed order so that reading can carry on from any point. started is told each number before it is read. */
   *items(from = 0, skip: Set<number> = new Set(), started: (at: number) => void = () => {}): Generator<PstItem> {
     let at = 0;
     for (const place of this.places) {
-      if (at + place.ids.length < from || (!place.ids.length && at < from)) { at += place.ids.length; continue; }
-      if (place.make) yield { at, type: 'folder', path: place.path };
-      for (let i = 0; i < Math.min(place.missing, 100_000) && at >= from; i++) yield { at, type: 'bad', path: place.path, reason: 'Listed in the folder, but no longer in the file.' };
+      if (place.make && at++ >= from) yield { at: at - 1, type: 'folder', path: place.path };
+      for (let i = 0; i < place.missing; i++) if (at++ >= from) yield { at: at - 1, type: 'bad', path: place.path, reason: 'Listed in the folder, but no longer in the file.' };
       for (const id of place.ids) {
         const here = at++; if (here < from) continue;
         started(here);
@@ -148,12 +147,12 @@ export class PstReader {
     const to: Address[] = [], cc: Address[] = [], bcc: Address[] = [], table = p.heap.subs.get(0x692);
     if (table) try { for (const r of this.file.heap(table).rows()) { r.codepage = p.codepage; const a = this.address(r.text(0x3001) || r.text(0x5ff6), r.text(0x3002), r.text(0x3003), r.text(0x39fe), [...listed.to, ...listed.cc]); if (a.name || a.address) (({ 2: cc, 3: bcc } as Record<number, Address[]>)[r.num(0xc15) ?? 1] ?? to).push(a); if (to.length + cc.length + bcc.length > 20_000) break; } } catch (e) { if (!(e instanceof PstError)) throw e; this.file.faults++; }
     if (!to.length && !cc.length && !bcc.length) { to.push(...listed.to.length ? listed.to : p.text(0xe04).split(';').map(s => s.trim()).filter(Boolean).map(name => ({ name, address: /^\S+@\S+$/.test(name) ? name : '' }))); cc.push(...listed.cc); }
-    const { html, text } = this.body(p), files: FilePart[] = [], lost: string[] = []; let whole: Buffer | null = null;
+    const { html, text } = this.body(p), files: FilePart[] = [], lost: string[] = []; let room = MAX_FILE, whole: Buffer | null = null;
     for (const [id, ref] of [...p.heap.subs].sort((a, b) => a[0] - b[0])) if ((id & 31) === 5) {
       let a: Props | null = null, name = '';
       try {
         a = this.file.props(ref); a.codepage = p.codepage; name = tidy(a.text(0x3707) || a.text(0x3704) || a.text(0x3001));
-        const f = this.attachment(a, name, depth, html); if (!f) continue;
+        const f = this.attachment(a, name, depth, room, html); if (!f) continue; room -= f.data.length;
         if (/^multipart\/signed/i.test(a.text(0x370e)) && /^IPM\.Note\.SMIME/i.test(kind) && /^content-type:/i.test(Buffer.from(f.data).toString('latin1', 0, 13))) whole = Buffer.from(f.data); else files.push(f);
       } catch (e) { if (!(e instanceof PstError)) throw e; this.file.faults++; lost.push(`${name || 'An attachment'}: ${e.message}`); }
     }
@@ -177,7 +176,7 @@ export class PstReader {
       importance, hasAttachments: files.some(f => !f.inline), categories: p.texts(this.names.id(STRINGS, 'Keywords')).filter(Boolean).slice(0, 30),
     } };
   }
-  private attachment(a: Props, name: string, depth: number, html?: string): FilePart | null {
+  private attachment(a: Props, name: string, depth: number, room: number, html?: string): FilePart | null {
     const method = a.num(0x3705) ?? 1, cid = a.text(0x3712).replace(/[<>\s]/g, ''), inline = Boolean(cid && html?.includes(`cid:${cid}`)), mime = a.text(0x370e).split(';')[0]!.trim();
     if (method === 5) {
       const ref = a.object(0x3701); if (!ref) throw new PstError('The attached message is missing.');
@@ -190,7 +189,7 @@ export class PstReader {
       return { name: `${name || 'Linked file'}.txt`, type: 'text/plain', data: Buffer.from(`This message links to a file instead of carrying a copy of it:\r\n${link}\r\n`) };
     }
     const ref: NodeRef | null = method === 6 ? a.object(0x3701) ?? a.external(0x3701) : a.external(0x3701), size = ref ? this.file.length(ref.data) : 0;
-    if (size > MAX_FILE) throw new PstError(`At ${(size / 2 ** 30).toFixed(1)} GB it is too large to bring in. It is still in the original file.`);
+    if (size > room) throw new PstError(`At ${Math.round(size / 2 ** 20)} MB it is too large to bring in. It is still in the original file.`);
     const data = ref ? this.file.bytes(ref.data) : a.bytes(0x3701); if (!data) { if (a.cells.has(0x3701)) throw new PstError('Its content could not be read.'); if (!name) return null; }
     return { name: name || (method === 6 ? 'Embedded object.ole' : 'attachment'), type: mime || TYPES[path.extname(name).toLowerCase()] || 'application/octet-stream', data: data ?? Buffer.alloc(0), cid: cid || undefined, inline };
   }
