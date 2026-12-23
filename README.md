@@ -6,6 +6,11 @@ Lookout is a free, open-source email, calendar and contacts app for **Windows** 
 
 It exists because people with busy mailboxes keep losing days to damaged `.ost` and `.pst` files, repair tools, and "delete the file and download everything again".
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/mail-dark.webp">
+  <img src="docs/images/mail.webp" alt="Lookout's mail window: the ribbon along the top, then folders, the message list and an open message side by side">
+</picture>
+
 > **Status: early (0.1).** Try it with sample mail first, and keep your existing mail program until you're comfortable. See [what isn't done yet](#not-done-yet).
 
 ## Why the mail store is different
@@ -30,12 +35,30 @@ The tests damage these files on purpose, and kill the app over and over in the m
 - **Themes and skins**: nine themes, three skins, or make your own from one colour and share it as a file.
 - **Private.** No tracking, no ads, no Lookout server. Remote pictures are blocked until you ask for them.
 
+## What it looks like
+
+These pictures are of the sample mailbox (`npm run demo`).
+
+**Replying**, in its own window:
+
+<img src="docs/images/compose.webp" width="720" alt="A reply being written, with the message ribbon, the address fields and the original message quoted below">
+
+**Calendar**:
+
+<img src="docs/images/calendar.webp" alt="The calendar showing a work week, with two small months and the list of calendars at the side">
+
+**Themes and skins**: the Clermont Digital theme, and the Forest theme with the Classic 2016 skin.
+
+| | |
+|---|---|
+| <img src="docs/images/mail-clermont.webp" alt="The mail window in the Clermont Digital theme: navy, cream and red"> | <img src="docs/images/mail-classic.webp" alt="The mail window in the Forest theme with the Classic skin: green, with square edges and the app switcher at the bottom"> |
+
 ## Try it
 
 You need [Node.js](https://nodejs.org) 24 or later.
 
 ```sh
-git clone https://github.com/ClermontDigital/lookout.git
+git clone --branch v0.1 https://github.com/ClermontDigital/lookout.git
 cd lookout
 npm install
 npm run demo    # sample mailbox, nothing to sign in to
