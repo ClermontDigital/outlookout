@@ -53,18 +53,19 @@ test('ignores forged, misdirected and repeated answers', async () => {
   let redirect = '';
   const seen: number[] = [];
   answer = () => ({ delay: 60, body: { access_token: 'a', refresh_token: 'r', id_token: idToken({ aud: 'app-1', nonce, email: 'a@b.co' }) } });
-  let nonce = '', finished!: () => void;
+  let nonce = '', used = '', finished!: () => void;
   const browsed = new Promise<void>(r => { finished = r; });
   const r = await signIn({ ...app(), openUrl: browser(async (q, back) => {
     redirect = q.get('redirect_uri')!; nonce = q.get('nonce')!; const state = q.get('state')!;
     seen.push((await back({ code: 'evil', state: 'guess' })).status, (await back({ code: 'evil' })).status, (await back({ code: 'c', state }, '/other')).status, (await back({ code: 'c', state }, '/', 'POST')).status);
     const both = await Promise.all([back({ code: 'good', state }), back({ code: 'again', state })]);
-    seen.push(...both.map(b => b.status)); finished();
+    // They race, so either may come first: the first is used and the other is turned away.
+    used = both[0].status === 200 ? 'good' : 'again'; seen.push(...both.map(b => b.status).sort()); finished();
   }) });
   await browsed;
   assert.equal(r.email, 'a@b.co');
   assert.deepEqual(seen, [400, 400, 404, 405, 200, 400]);
-  assert.equal(calls.at(-1)!.get('code'), 'good');
+  assert.equal(calls.at(-1)!.get('code'), used);
   assert.match(redirect, /localhost/);
 });
 
