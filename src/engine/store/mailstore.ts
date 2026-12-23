@@ -26,7 +26,7 @@ export interface RemoteMessage extends Partial<Recipients> {
 }
 export interface RemoteState { remoteId: string; isRead?: boolean; flag?: T.FlagState; isAnswered?: boolean; isForwarded?: boolean; importance?: T.Importance; categories?: string[] }
 export type OpKind = 'read' | 'flag' | 'categories' | 'answered' | 'move' | 'delete' | 'append' | 'draft' | 'draft-delete'
-  | 'folder-create' | 'folder-rename' | 'folder-delete' | 'folder-empty' | 'event-save' | 'event-delete' | 'event-respond' | 'contact-save' | 'contact-delete' | 'task-save' | 'task-delete';
+  | 'folder-create' | 'folder-rename' | 'folder-move' | 'folder-delete' | 'folder-empty' | 'event-save' | 'event-delete' | 'event-respond' | 'contact-save' | 'contact-delete' | 'task-save' | 'task-delete';
 export interface Op { id: number; accountId: string; kind: OpKind; messageId: number | null; remoteKey: string | null; payload: Row; attempts: number; created: number }
 export interface Secret { password?: string; refreshToken?: string; accessToken?: string; expires?: number }
 
@@ -179,7 +179,7 @@ export class MailStore {
       this.dropContent(rows.filter(r => r.h).map(r => ({ hash: r.h, shard: r.s })));
       await tick();
     }
-    this.db.tx(() => { this.db.run('DELETE FROM accounts WHERE id=?', id); this.db.run('DELETE FROM departed WHERE account_id=?', id); this.db.run('DELETE FROM kv WHERE key LIKE ?', `graph:${id}:%`); this.setKv('forget', '1'); });
+    this.db.tx(() => { this.db.run('DELETE FROM accounts WHERE id=?', id); this.db.run('DELETE FROM departed WHERE account_id=?', id); this.db.run('DELETE FROM kv WHERE key LIKE ? OR key=?', `graph:${id}:%`, `flat-trash:${id}`); this.setKv('forget', '1'); });
     if (email) this.vault.forget(email);
     this.saveProfile();
     this.onChange({ calendar: true, contacts: true, tasks: true });
@@ -210,7 +210,9 @@ export class MailStore {
     let changed = false;
     this.db.tx(() => {
       const mine = this.folders(accountId), byRemote = new Map(mine.filter(f => f.remoteId).map(f => [f.remoteId!, f])), ids = new Map<string, number>();
-      const creating = this.db.all<Row>("SELECT payload FROM ops WHERE account_id=? AND kind IN ('folder-create','folder-rename')", accountId).map(o => JSON.parse(o.payload).folderId as number);
+      // Changes to folders that the server hasn't heard of yet win over what it says.
+      const waiting = this.db.all<Row>("SELECT kind, payload FROM ops WHERE account_id=? AND kind IN ('folder-create','folder-rename','folder-move')", accountId).map(o => ({ kind: o.kind as OpKind, id: JSON.parse(o.payload).folderId as number }));
+      const creating = waiting.map(w => w.id), moved = new Set(waiting.filter(w => w.kind === 'folder-move').map(w => w.id)), held = new Set(creating.flatMap(id => this.tree(id)));
       for (const r of remote) {
         const position = r.role ? ORDER[r.role]! : 100 + (r.position ?? 0);
         const f = byRemote.get(r.remoteId) ?? (r.role ? mine.find(x => x.role === r.role && !x.remoteId) : undefined);
@@ -219,24 +221,41 @@ export class MailStore {
           if (f.remoteId !== r.remoteId || (f.name !== r.name && !creating.includes(f.id)) || f.role !== r.role || f.position !== position) { this.db.run('UPDATE folders SET remote_id=?, name=?, role=?, position=? WHERE id=?', r.remoteId, creating.includes(f.id) ? f.name : r.name, r.role, position, f.id); changed = true; }
         } else { ids.set(r.remoteId, Number(this.db.run('INSERT INTO folders(account_id,name,role,remote_id,position) VALUES(?,?,?,?,?)', accountId, r.name, r.role, r.remoteId, position).lastInsertRowid)); changed = true; }
       }
-      for (const r of remote) {
+      const put = (r: RemoteFolder) => {
         const parent = r.parentRemoteId ? ids.get(r.parentRemoteId) ?? null : null, id = ids.get(r.remoteId)!;
         if (parent !== id && this.db.run('UPDATE folders SET parent_id=? WHERE id=? AND parent_id IS NOT ?', parent, id, parent).changes) changed = true;
-      }
-      const keep = new Set(remote.map(r => r.remoteId));
-      for (const f of mine) if (f.remoteId && !keep.has(f.remoteId) && !creating.includes(f.id)) {
-        // Anything the server never received stays: it moves to the Inbox rather than vanishing with the folder.
-        this.db.run(`UPDATE messages SET folder_id=?, remote_id=NULL, uid=NULL WHERE folder_id=? AND (remote_id IS NULL OR id IN (SELECT message_id FROM drafts UNION SELECT message_id FROM outbox))`, this.role(accountId, 'inbox').id, f.id);
-        this.db.run('DELETE FROM folders WHERE id=?', f.id); changed = true;
-      }
+      };
+      for (const r of remote) if (!moved.has(ids.get(r.remoteId)!)) put(r);
+      // Moved into a folder that was meanwhile moved into this one by somebody else.
+      for (const r of remote) { const id = ids.get(r.remoteId)!; if (moved.has(id) && this.tree(id).includes(this.folder(id).parentId!)) put(r); }
+      const keep = new Set(remote.map(r => r.remoteId)), gone = mine.filter(f => f.remoteId && !keep.has(f.remoteId) && !held.has(f.id));
+      // Anything the server never received stays: it moves to the Inbox rather than vanishing with the folder.
+      for (const f of gone) this.db.run(`UPDATE messages SET folder_id=?, remote_id=NULL, uid=NULL WHERE folder_id=? AND (remote_id IS NULL OR id IN (SELECT message_id FROM drafts UNION SELECT message_id FROM outbox))`, this.role(accountId, 'inbox').id, f.id);
+      for (const f of gone) for (const c of this.db.all<{ id: number }>('SELECT id FROM folders WHERE parent_id=?', f.id)) if (!gone.some(g => g.id === c.id)) this.db.run('UPDATE folders SET parent_id=NULL WHERE id=?', c.id);
+      for (const f of gone) { this.db.run('DELETE FROM folders WHERE id=?', f.id); changed = true; }
     });
     if (changed) { this.saveProfile(); this.onChange({ folders: true }); }
   }
-  createFolder(accountId: string, parentId: number | null, name: string): FolderRec {
+  /** A folder and everything below it, from the top down. */
+  private tree(id: number): number[] { const all = new Set([id]); for (const x of all) for (const c of this.db.all<{ id: number }>('SELECT id FROM folders WHERE parent_id=?', x)) all.add(c.id); return [...all]; }
+  private inside(folderId: number): number[] { return this.db.all<{ id: number }>('SELECT id FROM messages WHERE folder_id=?', folderId).map(m => m.id); }
+  /** Whether a folder is Deleted Items, or somewhere below it. */
+  inTrash(id: number): boolean {
+    return !!this.db.get("WITH RECURSIVE up(id, parent_id, role, n) AS (SELECT id, parent_id, role, 0 FROM folders WHERE id=? UNION ALL SELECT f.id, f.parent_id, f.role, n+1 FROM folders f JOIN up ON f.id=up.parent_id WHERE n<50) SELECT 1 FROM up WHERE role='trash'", id);
+  }
+  private taken(accountId: string, parentId: number | null, name: string, but = 0) { return this.db.all<{ name: string }>('SELECT name FROM folders WHERE account_id=? AND parent_id IS ? AND id<>?', accountId, parentId, but).some(f => f.name.toLowerCase() === name.toLowerCase()); }
+  /** The name itself, or with a number behind it if there is one like it already. */
+  private freeName(accountId: string, parentId: number | null, name: string) { let free = name; for (let n = 2; this.taken(accountId, parentId, free); n++) free = `${name.slice(0, 190)} (${n})`; return free; }
+  private folderName(accountId: string, parentId: number | null, name: string, but = 0): string {
     name = name.trim();
     if (!name) throw new Error('Give the folder a name.');
     if (name.length > 200 || /[\u0000-\u001f]/.test(name)) throw new Error('That name can\'t be used for a folder.');
-    if (this.db.get('SELECT 1 FROM folders WHERE account_id=? AND parent_id IS ? AND name=? COLLATE NOCASE', accountId, parentId, name)) throw new Error(`There is already a folder called ${name} here.`);
+    if (this.taken(accountId, parentId, name, but)) throw new Error(`There is already a folder called ${name} ${parentId === null ? 'here' : `in ${this.folder(parentId).name}`}.`);
+    return name;
+  }
+  createFolder(accountId: string, parentId: number | null, name: string): FolderRec {
+    if (parentId !== null && this.folder(parentId).accountId !== accountId) throw new Error('That folder belongs to another account.');
+    name = this.folderName(accountId, parentId, name);
     const local = this.account(accountId).kind === 'local';
     const id = this.db.tx(() => {
       const id = Number(this.db.run('INSERT INTO folders(account_id,parent_id,name,position,complete) VALUES(?,?,?,100,1)', accountId, parentId, name).lastInsertRowid);
@@ -248,25 +267,93 @@ export class MailStore {
     return this.folder(id);
   }
   renameFolder(id: number, name: string) {
-    const f = this.folder(id); name = name.trim();
+    const f = this.folder(id);
     if (f.role) throw new Error('This folder is built in and can\'t be renamed.');
-    if (!name) throw new Error('Give the folder a name.');
-    this.db.tx(() => { this.db.run('UPDATE folders SET name=? WHERE id=?', name, id); this.queueRemote(f.accountId, 'folder-rename', null, f.remoteId, { folderId: id, name }); });
+    name = this.folderName(f.accountId, f.parentId, name, id);
+    if (name === f.name) return;
+    this.db.tx(() => { this.db.run('UPDATE folders SET name=? WHERE id=?', name, id); this.queueRemote(f.accountId, 'folder-rename', null, f.remoteId, { folderId: id, name }); this.relabelTree(id); });
     this.saveProfile();
     this.onChange({ folders: true });
   }
-  /** The folder's mail goes to Deleted Items, so this can be recovered from. */
+  /** Into another folder of the same account, or to the top level, with everything in it. */
+  moveFolder(id: number, parentId: number | null) {
+    const f = this.folder(id), to = parentId === null ? null : this.folder(parentId);
+    if (f.role) throw new Error('This folder is built in and can\'t be moved.');
+    if (to && to.accountId !== f.accountId) throw new Error('A folder can only be moved within its own account. Make a folder in the other account and move the mail there instead.');
+    if (to && this.tree(id).includes(to.id)) throw new Error(`${f.name} can't be moved into ${to.id === id ? 'itself' : 'one of its own subfolders'}.`);
+    if (to?.role === 'outbox') throw new Error('The Outbox can\'t hold other folders.');
+    if (f.parentId === parentId) return;
+    if (to && this.inTrash(to.id) && this.flatTrash(f.accountId)) throw new Error('This account can\'t keep folders in Deleted Items. Delete the folder instead, and its mail goes there.');
+    this.putFolder(f, parentId, to && this.inTrash(to.id) ? this.freeName(f.accountId, parentId, f.name) : this.folderName(f.accountId, parentId, f.name));
+  }
+  private putFolder(f: FolderRec, parentId: number | null, name: string) {
+    const bin = parentId !== null && this.inTrash(parentId), stars = bin ? this.tree(f.id).filter(x => this.folder(x).favorite) : [];
+    this.placeFolder(f.id, parentId, name, stars, false);
+    this.pushUndo(`${bin ? 'Deleted' : 'Moved'} the folder ${f.name}`, () => {
+      const back = this.scattered.get(f.id), parent = f.parentId !== null && this.db.get('SELECT 1 FROM folders WHERE id=?', f.parentId) ? f.parentId : null;
+      if (back) back(parent, f.name); else { this.folder(f.id); this.placeFolder(f.id, parent, this.freeName(f.accountId, parent, f.name), stars, true); }
+    });
+  }
+  private placeFolder(id: number, parentId: number | null, name: string, stars: number[], star: boolean) {
+    const f = this.folder(id);
+    this.db.tx(() => {
+      this.db.run('UPDATE folders SET parent_id=?, name=? WHERE id=?', parentId, name, id);
+      for (const s of stars) this.db.run('UPDATE folders SET favorite=? WHERE id=?', Number(star), s);
+      this.queueRemote(f.accountId, 'folder-move', null, f.remoteId, { folderId: id, parentId, name });
+      this.relabelTree(id);
+    });
+    this.saveProfile();
+    this.onChange({ folders: true });
+  }
+  /** To Deleted Items with everything in it; for good if it's already there. */
   async deleteFolder(id: number) {
     const f = this.folder(id);
     if (f.role) throw new Error('This folder is built in and can\'t be deleted.');
-    const trash = this.role(f.accountId, 'trash');
-    const tree = () => { const all = [id]; for (let i = 0; i < all.length; i++) all.push(...this.db.all<{ id: number }>('SELECT id FROM folders WHERE parent_id=?', all[i]!).map(x => x.id)); return all; };
-    const inside = (fid: number) => this.db.all<{ id: number }>('SELECT id FROM messages WHERE folder_id=?', fid).map(m => m.id);
+    if (this.inTrash(id)) return this.destroyFolder(id);
+    if (!this.flatTrash(f.accountId)) { const trash = this.role(f.accountId, 'trash').id; return this.putFolder(f, trash, this.freeName(f.accountId, trash, f.name)); }
+    await this.scatter(id);
+    this.pushUndo(`Deleted the folder ${f.name}`, () => this.scattered.get(id)?.(f.parentId !== null && this.db.get('SELECT 1 FROM folders WHERE id=?', f.parentId) ? f.parentId : null, f.name));
+  }
+  /** Whether this account's server keeps no folders inside Deleted Items. */
+  flatTrash(accountId: string) { return this.kv(`flat-trash:${accountId}`) !== null; }
+  setFlatTrash(accountId: string, flat: boolean) { if (flat !== this.flatTrash(accountId)) this.setKv(`flat-trash:${accountId}`, flat ? '1' : null); }
+  /** Folders that went without their mail, which is in Deleted Items, and how to put each back together. */
+  private scattered = new Map<number, (parentId: number | null, name: string) => void>();
+  /** Where Deleted Items can't hold folders: only the mail goes there, and the folder is gone. */
+  async scatter(id: number) {
+    const f = this.folder(id), trash = this.role(f.accountId, 'trash').id, was: { f: FolderRec; mail: number[] }[] = this.tree(id).map(x => ({ f: this.folder(x), mail: [] }));
+    const go = (fid: number, ids: number[]) => { let x = was.find(w => w.f.id === fid); if (!x) was.push(x = { f: this.folder(fid), mail: [] }); this.moveNow(ids, trash); x.mail.push(...ids); };
     // Whatever someone takes out of it meanwhile stays where they put it.
-    for (const fid of tree()) for (const ids of chunk(inside(fid))) { this.moveNow(this.messages(ids).filter(m => m.folderId === fid).map(m => m.id), trash.id); await tick(); }
+    for (const fid of this.tree(id)) for (const ids of chunk(this.inside(fid))) { if (!this.tree(id).includes(fid)) break; go(fid, this.messages(ids).filter(m => m.folderId === fid).map(m => m.id)); await tick(); }
+    this.dropFolders(id, go);
+    this.scattered.set(id, (parentId, name) => {
+      this.scattered.delete(id);
+      this.db.tx(() => {
+        for (const w of was) if (!this.db.get('SELECT 1 FROM folders WHERE id=?', w.f.id)) {
+          // The same numbers as before, which rules refer to. What was noted about the numbers of mail in it is about a folder that is no more.
+          this.db.run('DELETE FROM departed WHERE account_id=? AND remote_id>=? AND remote_id<?', f.accountId, `${w.f.id}:`, `${w.f.id};`);
+          const top = w.f.id === id, parent = top ? parentId : w.f.parentId;
+          this.db.run('INSERT INTO folders(id,account_id,parent_id,name,position,favorite,complete) VALUES(?,?,?,?,?,?,1)', w.f.id, f.accountId, parent, top ? this.freeName(f.accountId, parent, name) : w.f.name, w.f.position, Number(w.f.favorite));
+          this.queueRemote(f.accountId, 'folder-create', null, null, { folderId: w.f.id });
+        }
+      });
+      for (const w of was) for (const ids of chunk(w.mail)) this.moveNow(this.messages(ids).filter(m => m.folderId === trash).map(m => m.id), w.f.id);
+      this.saveProfile();
+      this.onChange({ folders: true });
+    });
+  }
+  /** For good. What arrives in it meanwhile was never part of the question, so that goes to Deleted Items. */
+  private async destroyFolder(id: number) {
+    const trash = this.role(this.folder(id).accountId, 'trash').id;
+    // Any of it can be taken out again meanwhile, and is safe then.
+    for (const fid of this.tree(id)) for (const ids of chunk(this.inside(fid), 200)) { if (!this.inTrash(id) || !this.tree(id).includes(fid)) break; this.destroy(this.messages(ids).filter(m => m.folderId === fid)); await tick(); }
+    if (this.inTrash(id)) this.dropFolders(id, (_, ids) => this.moveNow(ids, trash));
+  }
+  private dropFolders(id: number, rest: (folderId: number, mail: number[]) => void) {
     this.db.tx(() => {
-      // And what arrived in it meanwhile, or in a folder made inside it, goes along.
-      const all = tree(); for (const fid of all) this.moveNow(inside(fid), trash.id);
+      // Also what arrived in it since, or in a folder made inside it.
+      const all = this.tree(id).filter(x => this.db.get('SELECT 1 FROM folders WHERE id=?', x));
+      for (const fid of all) rest(fid, this.inside(fid));
       for (const fid of all.reverse()) { const x = this.folder(fid); this.db.run('DELETE FROM folders WHERE id=?', fid); this.queueRemote(x.accountId, 'folder-delete', null, x.remoteId, { remoteId: x.remoteId, name: x.name }); }
     });
     this.saveProfile();
@@ -812,6 +899,20 @@ export class MailStore {
   relabel(ids: number[]) {
     this.label(chunk(ids).flatMap(c => this.db.all(`SELECT * FROM messages WHERE content_hash IS NOT NULL AND id IN (${marks(c.length)})`, ...c)).map(m => ({ ref: { hash: m.content_hash, shard: m.content_shard }, origin: this.origin(m) })));
   }
+  /** Mail kept only here is labelled with the names of the folders it's in, and those have changed. */
+  private relabelTree(id: number) { this.setKv('relabel', JSON.stringify([...JSON.parse(this.kv('relabel') ?? '[]'), id])); queueMicrotask(() => void this.finishLabels().catch(e => { if (isDamage(e)) throw e; console.error('labels not updated', e); })); }
+  private labelling = false;
+  /** In steps, as there can be any amount of it. Goes on after a restart. */
+  async finishLabels() {
+    if (this.labelling || this.shut) return;
+    this.labelling = true;
+    try {
+      for (let ids: number[]; (ids = JSON.parse(this.kv('relabel') ?? '[]')).length;) {
+        for (const fid of this.tree(ids[0]!)) if (this.db.get('SELECT 1 FROM folders WHERE id=? AND remote_id IS NULL', fid)) for (const some of chunk(this.inside(fid), 200)) { this.relabel(some); await tick(); if (this.shut) return; }
+        ids = JSON.parse(this.kv('relabel') ?? '[]'); this.setKv('relabel', ids.length > 1 ? JSON.stringify(ids.slice(1)) : null);
+      }
+    } finally { this.labelling = false; }
+  }
   /** Labels only matter in a rebuild, so not being able to write one must not undo what the person just did. */
   private label(items: { ref: Stored; origin: Partial<Origin> }[]) {
     if (items.length) try { this.content.label(items); } catch (e) { if (isDamage(e)) throw e; console.error('labels not updated', (e as Error).message); }
@@ -819,8 +920,8 @@ export class MailStore {
 
   /** To Deleted Items; for good if asked, or if already there. */
   remove(ids: number[], permanent = false) {
-    const ms = this.messages(ids), role = new Map(ms.map(m => [m.folderId, this.folder(m.folderId).role]));
-    const forever = ms.filter(m => permanent || role.get(m.folderId) === 'trash' || this.db.get('SELECT 1 FROM outbox WHERE message_id=?', m.id));
+    const ms = this.messages(ids), binned = new Map([...new Set(ms.map(m => m.folderId))].map(f => [f, this.inTrash(f)]));
+    const forever = ms.filter(m => permanent || binned.get(m.folderId) || this.db.get('SELECT 1 FROM outbox WHERE message_id=?', m.id));
     for (const [acct, g] of Map.groupBy(ms.filter(m => !forever.includes(m)), m => m.accountId)) this.move(g.map(m => m.id), this.role(acct, 'trash').id, 'Deleted');
     this.destroy(forever);
   }
@@ -835,9 +936,11 @@ export class MailStore {
     this.dropContent(ms.filter(m => m.content).map(m => m.content!));
     this.changed(ms); this.onChange({ tasks: true });
   }
-  /** In steps, so that nothing freezes however much is in there. */
+  /** In steps, so that nothing freezes however much is in there. The folders in Deleted Items go as well. */
   async emptyFolder(id: number) {
-    for (const ids of chunk(this.db.all<{ id: number }>('SELECT id FROM messages WHERE folder_id=?', id).map(m => m.id), 200)) { this.destroy(this.messages(ids).filter(m => m.folderId === id)); await tick(); }
+    const below = this.folder(id).role === 'trash' ? this.tree(id).slice(1).filter(x => this.folder(x).parentId === id) : [];
+    for (const ids of chunk(this.inside(id), 200)) { this.destroy(this.messages(ids).filter(m => m.folderId === id)); await tick(); }
+    for (const x of below) if (this.db.get('SELECT 1 FROM folders WHERE id=? AND parent_id=?', x, id)) await this.destroyFolder(x);
   }
   archive(ids: number[]) { for (const [acct, g] of Map.groupBy(this.messages(ids), m => m.accountId)) this.move(g.map(m => m.id), this.role(acct, 'archive').id, 'Archived'); }
   junk(ids: number[], junk: boolean) { for (const [acct, g] of Map.groupBy(this.messages(ids), m => m.accountId)) this.move(g.map(m => m.id), this.role(acct, junk ? 'junk' : 'inbox').id, junk ? 'Moved to Junk' : 'Moved to Inbox'); }

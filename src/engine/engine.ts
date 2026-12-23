@@ -123,6 +123,7 @@ export function createEngine(o: EngineOptions) {
     }, 3000);
     every(30_000, () => { for (const event of pim.dueReminders(Date.now())) o.emit({ type: 'reminder', event }); }, 5000);
     void store.finishRemovals().then(async () => { if (store.kv('forget')) await forget(); }).catch(fatal);
+    void store.finishLabels().catch(fatal);
     void (async () => { for (const id of leftovers) if (!stopping && composer.unfinished().includes(id)) await composer.close(id).catch(fatal); })();
     if (!o.demo) manager.start();
     // Sample mailboxes have no server, so sending just files the message.
@@ -226,7 +227,7 @@ export function createEngine(o: EngineOptions) {
     'accounts.remove': async id => { if (store.account(id).kind === 'local') throw new Error('Mail stored on this computer can\'t be removed as an account.'); await manager.remove(id); await store.removeAccount(id); void forget().catch(fatal); },
 
     'folders.list': () => store.folders().map(({ id, accountId, parentId, name, role, total, unread, favorite, position }) => ({ id, accountId, parentId, name, role, total, unread, favorite, position })),
-    'folders.create': (a, p, n) => store.createFolder(a, p, n), 'folders.rename': (id, n) => store.renameFolder(id, n), 'folders.delete': id => store.deleteFolder(id),
+    'folders.create': (a, p, n) => store.createFolder(a, p, n), 'folders.rename': (id, n) => store.renameFolder(id, n), 'folders.move': (id, p) => store.moveFolder(id, p), 'folders.delete': id => store.deleteFolder(id),
     'folders.favorite': (id, on) => store.setFavorite(id, on), 'folders.markAllRead': id => store.markAllRead(id), 'folders.empty': id => store.emptyFolder(id),
 
     'messages.layout': q => searching(q, () => store.layout(q)),

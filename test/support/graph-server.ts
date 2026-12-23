@@ -78,7 +78,7 @@ export class GraphServer {
   private note(feed: Feed, id: string, props: string[] | null) { feed.log.push({ seq: ++this.seq, id, props }); }
   folder(name: string): Folder { return [...this.folders.values()].find(f => f.known === name || f.name === name || f.id === name) ?? no(404, 'ErrorItemNotFound', `No folder ${name}`); }
   addFolder(name: string, parent: string | null = null, o: Partial<Folder> = {}): Folder { const f: Folder = { id: `AQMk-f${++this.n}=`, name, parent, log: [], ...o }; this.folders.set(f.id, f); return f; }
-  dropFolder(name: string) { const f = this.folder(name); this.folders.delete(f.id); for (const m of this.messages.values()) if (m.folder === f.id) this.messages.delete(m.key); }
+  dropFolder(name: string) { const f = this.folder(name); this.folders.delete(f.id); for (const m of this.messages.values()) if (m.folder === f.id) this.messages.delete(m.key); for (const x of [...this.folders.values()]) if (x.parent === f.id) this.dropFolder(x.id); }
   /** A message as if it had just been delivered. */
   add(folder: string, p: Json = {}, raw: Buffer | null = null): string {
     const f = this.folder(folder), key = `k${++this.n}`, when = p.receivedDateTime ?? new Date().toISOString().replace(/\.\d+Z/, 'Z');
@@ -330,12 +330,20 @@ export class GraphServer {
     const children = (parent: string | null) => [...this.folders.values()].filter(f => f.parent === parent && !f.hidden).map(f => this.folderJson(f, q));
     const make = (parent: string | null) => { if (!body?.displayName) no(400, 'BadRequest'); if ([...this.folders.values()].some(f => f.parent === parent && f.name.toLowerCase() === body.displayName.toLowerCase())) no(409, 'ErrorFolderExists', 'A folder with the specified name already exists.'); return { status: 201, body: this.folderJson(this.addFolder(body.displayName, parent), q) }; };
     if (!s.length) return method === 'GET' ? this.page(q, children(null), path) : make(null);
-    const f = this.mailFolder(s[0]!);
+    if (/^(msgfolderroot|AQMk-root=)$/i.test(s[0]!) && s.length === 1 && method === 'GET') return { status: 200, body: { id: 'AQMk-root=' } };
+    const f = this.mailFolder(s[0]!), within = (x: Folder | undefined, id: string): boolean => !!x && (x.id === id || within(this.folders.get(x.parent ?? ''), id));
+    const free = (f: Folder, parent: string | null, name: string) => { if ([...this.folders.values()].some(x => x !== f && x.parent === parent && x.name.toLowerCase() === name.toLowerCase())) no(409, 'ErrorFolderExists', 'A folder with the specified name already exists.'); };
     if (s.length === 1) {
       if (method === 'GET') return { status: 200, body: this.folderJson(f, q) };
       if (f.known) no(403, 'ErrorDeleteDistinguishedFolder', 'Distinguished folders cannot be changed.');
-      if (method === 'PATCH') { f.name = body.displayName; return { status: 200, body: this.folderJson(f, q) }; }
-      if (method === 'DELETE') { f.parent = this.folder('deleteditems').id; return { status: 204 }; }
+      if (method === 'PATCH') { free(f, f.parent, body.displayName); f.name = body.displayName; return { status: 200, body: this.folderJson(f, q) }; }
+      if (method === 'DELETE') { const bin = this.folder('deleteditems'); if (within(f, bin.id)) this.dropFolder(f.id); else f.parent = bin.id; return { status: 204 }; }
+    }
+    if (s[1] === 'move' && method === 'POST') {
+      if (f.known) no(403, 'ErrorMoveDistinguishedFolder', 'Distinguished folders cannot be moved.');
+      const to = typeof body?.destinationId !== 'string' ? no(400, 'BadRequest') : /^(msgfolderroot|AQMk-root=)$/i.test(body.destinationId) ? null : this.mailFolder(body.destinationId);
+      if (to && within(to, f.id)) no(400, 'ErrorMoveCopyFailed', 'A folder cannot be moved into itself or one of its subfolders.');
+      free(f, to?.id ?? null, f.name); f.parent = to?.id ?? null; return { status: 200, body: this.folderJson(f, q) };
     }
     if (s[1] === 'childFolders') return method === 'GET' ? this.page(q, children(f.id), path) : make(f.id);
     if (s[1] === 'permanentDelete' && method === 'POST') { if (this.noPermanentDelete) no(400, 'BadRequest'); this.dropFolder(f.id); return { status: 204 }; }

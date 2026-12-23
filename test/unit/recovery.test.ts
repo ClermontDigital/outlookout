@@ -299,6 +299,12 @@ test('deleting a folder takes along what arrives in it meanwhile, and leaves alo
   const dir = temp(t), s = new MailStore(dir), { folder, ids } = keep(s, 700, 1), safe = s.createFolder(s.localId(), null, 'Keep').id, trash = s.role(s.localId(), 'trash').id;
   const deleting = s.deleteFolder(folder); await new Promise(r => setImmediate(r)); s.move([ids[699]!], safe); // still in the folder then
   const late = s.insert(s.localId(), folder, { ...mail(900), remoteId: null }), sub = s.createFolder(s.localId(), folder, 'Inside').id, inside = s.insert(s.localId(), sub, { ...mail(901), remoteId: null }); await deleting;
+  assert.deepEqual([late, inside, ids[0]!, ids[699]!].map(id => s.message(id)?.folderId), [folder, sub, folder, safe]); assert.deepEqual([s.folder(folder).parentId, s.folder(sub).parentId], [trash, folder]); assert.equal(count(s), 702); s.close();
+});
+test('the same where Deleted Items can\'t hold folders, so that only the mail goes there', async t => {
+  const dir = temp(t), s = new MailStore(dir), { folder, ids } = keep(s, 700, 1), safe = s.createFolder(s.localId(), null, 'Keep').id, trash = s.role(s.localId(), 'trash').id; s.setFlatTrash(s.localId(), true);
+  const deleting = s.deleteFolder(folder); await new Promise(r => setImmediate(r)); s.move([ids[699]!], safe); // still in the folder then
+  const late = s.insert(s.localId(), folder, { ...mail(900), remoteId: null }), sub = s.createFolder(s.localId(), folder, 'Inside').id, inside = s.insert(s.localId(), sub, { ...mail(901), remoteId: null }); await deleting;
   assert.deepEqual([late, inside, ids[0]!, ids[699]!].map(id => s.message(id)?.folderId), [trash, trash, trash, safe]); assert.throws(() => s.folder(folder)); assert.throws(() => s.folder(sub)); assert.equal(count(s), 702); s.close();
 });
 

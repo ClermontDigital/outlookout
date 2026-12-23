@@ -120,6 +120,8 @@ export class ImapProvider implements Provider {
     if (!plans.some(p => p.role === 'inbox')) throw new MailError('retry', 'The server sent an incomplete list of folders.');
     this.plans = new Map(plans.map(p => [p.remoteId, p]));
     store.syncFolders(accountId, plans);
+    const bin = found.find(l => l.path === plans.find(p => p.role === 'trash')?.remoteId);
+    store.setFlatTrash(accountId, this.gmail || !!bin && (!bin.delimiter || [...bin.flags].some(f => /^\\noinferiors$/i.test(f))));
     for (const f of store.folders(accountId)) if (f.remoteId && !f.complete && !this.plans.get(f.remoteId)?.selectable) store.setFolderState(f.id, { complete: true });
     return new Map(found.flatMap(l => l.status ? [[l.path, l.status] as const] : []));
   }

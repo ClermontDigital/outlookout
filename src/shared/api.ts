@@ -17,6 +17,9 @@ export interface EngineApi {
   'folders.list': () => T.Folder[];
   'folders.create': (accountId: string, parentId: number | null, name: string) => T.Folder;
   'folders.rename': (id: number, name: string) => void;
+  /** To another folder of the same account, or null for the top level. */
+  'folders.move': (id: number, parentId: number | null) => void;
+  /** To Deleted Items with everything in it. For good if it's there already. */
   'folders.delete': (id: number) => void;
   'folders.favorite': (id: number, on: boolean) => void;
   'folders.markAllRead': (id: number) => void;
