@@ -4,8 +4,9 @@ import type { FolderRec, MailStore, MessageRec, Op, Secret } from './store/mails
 /**
  * offline: no connection, try later. retry: the server is busy. auth: sign-in needed.
  * gone: the item no longer exists there. rejected: the server refused and will refuse again.
+ * closed: a shared mailbox can't be opened any more. Everything is kept as it is, and tried again now and then.
  */
-export type ErrorKind = 'offline' | 'retry' | 'auth' | 'gone' | 'rejected';
+export type ErrorKind = 'offline' | 'retry' | 'auth' | 'gone' | 'rejected' | 'closed';
 export class MailError extends Error {
   kind: ErrorKind; retryAfter?: number;
   /** Something else has to finish first, however long that takes. Not a failed attempt. */ queued?: boolean;
@@ -37,7 +38,7 @@ export interface Provider {
   /** Tell the server about one local change. Repeating one that already happened must succeed. */
   execute(op: Op): Promise<void>;
   fetchBody(m: MessageRec): Promise<Buffer>;
-  /** Resolves once the server has accepted the message. savedToSent: the server files a copy itself. */
-  send(raw: Buffer, envelope: Envelope): Promise<{ savedToSent: boolean }>;
+  /** Resolves once the server has accepted the message. savedToSent: the server files a copy itself. look: it might yet, so look for it before adding ours. */
+  send(raw: Buffer, envelope: Envelope): Promise<{ savedToSent: boolean; look?: boolean }>;
   close(): Promise<void>;
 }

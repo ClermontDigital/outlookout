@@ -69,6 +69,8 @@ export class GraphProvider implements Provider {
   private early = new Set<number>();
   private plain = false;
   private noPurge = false;
+  /** Microsoft doesn't say whether changes in a shared mailbox can be asked for. If it won't have it, folders are gone through by hand. */
+  private byHand = false;
   private checkedInbox = 0;
   private walked = 0;
   private left = 0;
@@ -218,9 +220,11 @@ export class GraphProvider implements Provider {
       if (this.store.db.get('SELECT 1 FROM messages WHERE folder_id=? AND remote_id IS NOT NULL LIMIT 1', f.id)) this.seen.set(f.id, new Set()); else this.seen.delete(f.id);
     }
     const seen = at?.mode === 'next' || at?.mode === 'delta' ? undefined : this.seen.get(f.id);
+    const all = `/me/mailFolders/${enc(f.remoteId!)}/messages`, order = '$orderby=receivedDateTime%20desc', link = at?.link ?? (this.byHand ? `${all}?$top=${PAGE}&${order}&${this.wanted()}` : `${all}/delta?${this.wanted()}&${order}`), tracked = /\/delta\W/.test(link);
     let r: any;
-    try { r = await this.http.get(at?.link ?? `/me/mailFolders/${enc(f.remoteId!)}/messages/delta?${this.wanted()}&$orderby=receivedDateTime%20desc`, { prefer: `odata.maxpagesize=${PAGE}` }); }
+    try { r = await this.http.get(link, { prefer: `odata.maxpagesize=${PAGE}` }); }
     catch (e) {
+      if (this.http.mailbox && tracked && e instanceof GraphError && e.status === 403 && await this.http.get(`${all}?$top=1&$select=id`).then(() => true, () => false)) { this.byHand = true; this.seen.delete(f.id); this.store.setFolderState(f.id, { cursor: null, modseq: null }); return false; }
       if (lostPlace(e)) {
         this.seen.delete(f.id); this.store.setFolderState(f.id, { cursor: null, modseq: null });
         if (at && !this.again.has(f.id)) { this.again.add(f.id); return false; } // once. A server that keeps forgetting is given time
@@ -229,7 +233,10 @@ export class GraphProvider implements Provider {
       throw e;
     }
     this.take(f, r.value, !f.complete, seen);
-    const next = r['@odata.nextLink'], delta = r['@odata.deltaLink'];
+    if (!tracked && at?.mode === 'delta') { // the newest have been looked at. If there are more or fewer than there were, so is everything else
+      const same = f.modseq === this.counts.get(f.remoteId!); this.store.setFolderState(f.id, same ? { syncedAt: Date.now() } : { cursor: null }); return same;
+    }
+    const next = r['@odata.nextLink'], delta = r['@odata.deltaLink'] ?? (tracked ? undefined : this.http.address(`${all}?$top=${PAGE}&${order}&${this.wanted()}`));
     if (next) { this.store.setFolderState(f.id, { cursor: `${seen ? 'check' : 'next'} ${next}` }); return false; }
     if (!delta) throw new GraphError('retry', 'Microsoft 365 is busy. Trying again shortly.', { code: 'noDeltaLink' });
     if (seen) await this.prune(f, seen);
@@ -477,7 +484,7 @@ export class GraphProvider implements Provider {
       if (e.kind === 'gone' && /ItemNotFound/i.test(e.code)) return;
       refused = e;
     }
-    try { await this.http.call('DELETE', url); if (refused && refused.status !== 403) this.noPurge = true; } catch (e) { if ((e as MailError).kind !== 'gone') throw e; }
+    try { await this.http.call('DELETE', url); if (refused && (refused.status !== 403 || this.http.mailbox)) this.noPurge = true; } catch (e) { if ((e as MailError).kind !== 'gone') throw e; }
   }
 
   private async special(op: Op) {
@@ -559,7 +566,10 @@ export class GraphProvider implements Provider {
           if (!ids.length) return;
           if (ids[0] === before) throw new GraphError('retry', 'Some messages could not be deleted yet.');
           before = ids[0]!;
-          await this.http.batch(ids.map(i => ({ method: this.noPurge ? 'DELETE' : 'POST', url: `/me/messages/${enc(i)}${this.noPurge ? '' : '/permanentDelete'}` })));
+          const r = await this.http.batch(ids.map(i => ({ method: this.noPurge ? 'DELETE' : 'POST', url: `/me/messages/${enc(i)}${this.noPurge ? '' : '/permanentDelete'}` })));
+          if (!this.http.mailbox || r.some(x => x.status !== 403)) continue;
+          if (this.noPurge) throw toError(r[0]!);
+          this.noPurge = true; before = '';
         }
         return;
       }
@@ -749,7 +759,7 @@ export class GraphProvider implements Provider {
   async send(raw: Buffer, _envelope: Envelope): Promise<{ savedToSent: boolean }> {
     const key = this.kv(`sending:${sha256(raw).slice(0, 32)}`), before = this.store.kv(key);
     // Once it has gone, nothing that happens here may make it look as if it hadn't.
-    const sent = () => { this.sentDue = Date.now() + 2 * MINUTE; try { this.store.setKv(key, null); } catch (e) { console.error('sent, but the note about it could not be cleared', e); } return { savedToSent: true }; };
+    const sent = () => { this.sentDue = Date.now() + 2 * MINUTE; try { this.store.setKv(key, null); } catch (e) { console.error('sent, but the note about it could not be cleared', e); } return this.http.mailbox ? this.filed(raw) : { savedToSent: true }; };
     let begun: Begun | undefined;
     if (before?.startsWith('part ')) { const id = before === 'part ?' ? await this.search(header(raw, 'message-id'), DRAFTS, { subject: '', fromAddr: '', received: 0 }, 'drafts', 0) : before.slice(5); if (id) begun = readBegun(id); }
     else if (before) {
@@ -771,13 +781,23 @@ export class GraphProvider implements Provider {
         await this.http.post(`/me/messages/${enc(id)}/send`, undefined, { once: true, timeout: 3 * MINUTE });
       }
     } catch (e) {
-      if (state.startsWith('part ')) { if (e instanceof GraphError) { e.uncertain = false; if (e.kind === 'rejected') this.store.setKv(key, null); } throw e; } // nothing has been sent yet
-      if (!(e instanceof GraphError) || !e.uncertain) { if (state !== 'direct') await this.discard(state); this.store.setKv(key, null); throw e; }
+      if (state.startsWith('part ')) { if (e instanceof GraphError) { e.uncertain = false; if (e.kind === 'rejected') this.store.setKv(key, null); } throw this.whyNot(e); } // nothing has been sent yet
+      if (!(e instanceof GraphError) || !e.uncertain) { if (state !== 'direct') await this.discard(state); this.store.setKv(key, null); throw this.whyNot(e); }
       // The answer was lost. Finding the message proves it went. Not finding it proves nothing, as it can take a while to appear.
       for (const ms of [1000, 3000]) if (await sleep(ms, this.http.signal).then(() => this.went(raw, state)).catch(() => null)) return sent();
       throw this.unsure();
     }
     return sent();
+  }
+  /** What goes out from a shared mailbox is filed there, unless an organisation has it filed with whoever sent it, or nowhere. If there's no sign of a copy, ours is kept. */
+  private async filed(raw: Buffer): Promise<{ savedToSent: boolean; look?: boolean }> {
+    for (const ms of [0, 1000, 3000]) if (await sleep(ms, this.http.signal).then(() => this.went(raw, 'direct')).catch(() => null)) return { savedToSent: true };
+    return { savedToSent: false, look: true };
+  }
+  /** Reading a shared mailbox and sending from it are two permissions, and only an administrator gives the second. */
+  private whyNot(e: unknown) {
+    if (!this.http.mailbox || !(e instanceof GraphError) || e.kind !== 'rejected' || e.status !== 403 || !/SendAsDenied|AccessDenied/i.test(e.code)) return e;
+    return new GraphError('rejected', `You can open ${this.http.mailbox}, but you aren't allowed to send from it. Ask your IT admin to give you Send As or Send on Behalf permission for it.`, { status: 403, code: e.code, detail: e.cause });
   }
   private unsure() { return new GraphError('offline', 'The connection dropped while this was being sent.', { uncertain: true }); }
   /** true: it went. false: it didn't. null: can't tell. */
@@ -790,7 +810,9 @@ export class GraphProvider implements Provider {
     }
     const id = header(raw, 'message-id');
     if (!id) return null;
-    const r = (await this.http.get(`/me/messages?$filter=internetMessageId%20eq%20${quote(id)}&$select=isDraft,parentFolderId`)).value;
+    const at = `/me/messages?$filter=internetMessageId%20eq%20${quote(id)}&$select=isDraft,parentFolderId`, r = (await this.http.get(at)).value;
+    // From a shared mailbox, the copy can be with whoever sent it.
+    if (this.http.mailbox && !r.length) r.push(...(await this.http.get(at, { own: true })).value.filter((x: any) => !x.isDraft));
     return r.some((x: any) => !waiting(x)) ? true : r.length ? null : false;
   }
 }

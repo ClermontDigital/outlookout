@@ -23,9 +23,10 @@ export function personCommand(c: string): boolean {
 async function items(a: Address, accountId: string): Promise<MenuItem[]> {
   const same = (x: string) => x.toLowerCase() === a.address.toLowerCase(), have = (await call('contacts.list', a.address).catch(() => [])).find(c => c.emails.some(same));
   const add = async () => {
+    const owner = get().accounts.find(x => x.id === accountId)?.config.sharedFrom ?? accountId; // a shared mailbox has no contacts
     // What the directory says about them is kept as well, if it doesn't take long to say it.
     const p = await Promise.race([call('directory.person', a.address).catch(() => null), new Promise<null>(r => setTimeout(r, 1500, null))]);
-    const c = await attempt(call('contacts.save', p ? { ...asContact(p, accountId), emails: [a.address] } : { accountId, name: a.name || a.address, company: '', title: '', emails: [a.address], phones: [], address: '', notes: '' }));
+    const c = await attempt(call('contacts.save', p ? { ...asContact(p, owner), emails: [a.address] } : { accountId: owner, name: a.name || a.address, company: '', title: '', emails: [a.address], phones: [], address: '', notes: '' }));
     if (c) toast(`${nameOf(a)} is in your contacts now.`, { action: { label: 'Open', run: () => inMain(`contact ${c.id}`) }, ms: 7000 });
   };
   const mine = get().accounts.find(x => x.id === accountId && isMailbox(x));

@@ -1,3 +1,4 @@
+import { isShared } from '../../shared/accounts.ts';
 import type { ComposeMode, FlagState, FollowUp, Folder, MessageRow } from '../../shared/types.ts';
 import { call, command, shortcut } from '../lib/api.ts';
 import { attempt, get, openDialog, set, toast } from '../lib/store.ts';
@@ -129,8 +130,8 @@ export function junkItems(t: Target): MenuItem[] {
   return [{ label: 'Mark as junk', icon: 'mail_prohibited', disabled: none || j, run: () => void junk(t, true) }, { label: 'Not junk', icon: 'mail_inbox', disabled: none || !j, run: () => void junk(t, false) }];
 }
 export function ruleItems(t: Target): MenuItem[] {
-  const m = t.rows[0];
-  return [{ label: m ? `Always move messages from ${senderOf(m)}…` : 'Always move messages from this sender…', icon: 'folder_arrow_right', disabled: !m, run: () => ruleFor(t) }, 'separator', { label: 'Manage rules…', icon: 'mail_settings', run: () => openDialog('rules') }];
+  const m = t.rows[0], theirs = isShared(get().accounts.find(a => a.id === accountOf(t))); // rules only sort one's own mail
+  return [{ label: m ? `Always move messages from ${senderOf(m)}…` : 'Always move messages from this sender…', icon: 'folder_arrow_right', disabled: !m || theirs, run: () => ruleFor(t) }, 'separator', { label: 'Manage rules…', icon: 'mail_settings', run: () => openDialog('rules') }];
 }
 export const moveMenu = (t: Target): MenuItem[] => t.ids.length ? [...moveItems(accountOf(t), folderOf(t)?.id, id => void move(t, id)), { label: 'Copy to folder…', icon: 'copy', shortcut: shortcut('Ctrl+Shift+Y'), run: () => pickCopy(t) }] : [{ label: 'Select a message first', disabled: true }];
 

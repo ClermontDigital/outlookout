@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { ownAccounts } from '../../shared/accounts.ts';
 import type { MessageRow, Rule, RuleInput } from '../../shared/types.ts';
 import { call } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
@@ -50,7 +51,7 @@ export function Rules({ fromMessage, onClose }: { fromMessage?: number | Message
   return <Dialog title="Rules" width={680} onClose={onClose} footer={<Button primary onClick={onClose}>Done</Button>}>
     <p className="lead">Rules sort new mail as it arrives, from the top of the list down.</p>
     <div className="bar"><Button icon="add" onClick={() => setEditing(blank())}>New rule</Button>
-      {!!rules?.length && <label className="inline">Run now in <select value={runIn} onChange={e => setRunIn(Number(e.target.value))}>{accounts.map(a => <optgroup key={a.id} label={accountLabel(a)}>{flatten(folders, a.id).map(n => <option key={n.folder.id} value={n.folder.id}>{n.path}</option>)}</optgroup>)}</select></label>}</div>
+      {!!rules?.length && <label className="inline">Run now in <select value={runIn} onChange={e => setRunIn(Number(e.target.value))}>{ownAccounts(accounts).map(a => <optgroup key={a.id} label={accountLabel(a)}>{flatten(folders, a.id).map(n => <option key={n.folder.id} value={n.folder.id}>{n.path}</option>)}</optgroup>)}</select></label>}</div>
     {rules && !rules.length && <div className="empty"><Icon name="arrow_repeat_all" size={36} /><b>No rules yet</b><p>For example: move newsletters to a folder, or flag everything from your manager.</p></div>}
     <ul className="rule-list">{rules?.map((r, i) => <li key={r.id} className={r.enabled ? '' : 'off'}>
       <input type="checkbox" checked={r.enabled} aria-label={`Turn on ${r.name}`} onChange={e => void tryTo(() => save({ ...r, enabled: e.target.checked }))} />

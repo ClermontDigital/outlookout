@@ -1,4 +1,5 @@
 import { useId, useRef, useState, type FormEvent } from 'react';
+import { isShared, writableCalendars } from '../../shared/accounts.ts';
 import type { EventInput, EventSeries } from '../../shared/types.ts';
 import { call } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
@@ -54,26 +55,29 @@ function Form({ event, draft, part }: Editor) {
   const leave = async () => !dirty || !!await attempt(call('host.confirm', { message: 'Discard your changes?', detail: 'This event has changes that haven’t been saved.', ok: 'Discard', cancel: 'Keep editing', danger: true }));
   const close = async () => { if (await leave()) cal.set({ editor: null }); };
   // Only Microsoft 365 sends invitations itself; elsewhere the list of people is just a note.
-  const account = accounts.find(a => a.id === e.accountId), sends = e.attendees.length > 0 && account?.kind === 'graph';
+  const account = accounts.find(a => a.id === e.accountId), sends = e.attendees.length > 0 && account?.kind === 'graph', shared = isShared(account);
+  // Some calendars can only be looked at. The form is still the place to read everything about an event.
+  const locked = event !== null && Boolean(account?.calendar), calendars = accounts.filter(a => a.id === e.accountId || writableCalendars(accounts).includes(a));
   const kind = e.attendees.length ? 'Meeting' : e.allDay ? 'Event' : 'Appointment';
   return <Dialog title={`${e.subject.trim() || 'Untitled'} – ${kind}`} onClose={() => void close()} width={800} className="event-dialog">
     <form ref={form} onSubmit={ev => void save(ev)} onKeyDown={ev => { if ((ev.ctrlKey || ev.metaKey) && (ev.key === 's' || ev.key === 'Enter')) { ev.preventDefault(); void save(); } }}>
       <div className="ed-tools" role="toolbar" aria-label="Event">
-        <Button primary icon="save" type="submit" disabled={saving}>{saving ? 'Saving…' : sends ? 'Save & Send' : 'Save & Close'}</Button>
-        {event && <Button icon="delete" onClick={() => { cal.set({ editor: null }); void remove(event, event.recurring ? part : undefined); }}>{event.cancelled ? 'Remove from calendar' : 'Delete'}</Button>}
-        <label className="ed-tool"><span>Show as</span><select value={e.showAs} onChange={ev => put({ showAs: ev.target.value as EventInput['showAs'] })}>{Object.entries(SHOW_AS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
-        <label className="ed-tool"><span>Reminder</span><select value={String(e.reminderMinutes)} onChange={ev => put({ reminderMinutes: ev.target.value === 'null' ? null : Number(ev.target.value) })}>{reminders.map(([m, text]) => <option key={String(m)} value={String(m)}>{text}</option>)}</select></label>
-        <label className="ed-tool"><span>Category</span><span className="ed-category" style={eventColor(e, accounts, categories)}><i className="swatch" /><select value={e.category} onChange={ev => put({ category: ev.target.value })}><option value="">None</option>{categories.map(c => <option key={c.name}>{c.name}</option>)}{e.category && !categories.some(c => c.name === e.category) && <option>{e.category}</option>}</select></span></label>
+        <Button primary icon="save" type="submit" disabled={saving || locked}>{saving ? 'Saving…' : sends ? 'Save & Send' : 'Save & Close'}</Button>
+        {event && <Button icon="delete" disabled={locked} onClick={() => { cal.set({ editor: null }); void remove(event, event.recurring ? part : undefined); }}>{event.cancelled ? 'Remove from calendar' : 'Delete'}</Button>}
+        <label className="ed-tool"><span>Show as</span><select disabled={locked} value={e.showAs} onChange={ev => put({ showAs: ev.target.value as EventInput['showAs'] })}>{Object.entries(SHOW_AS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+        {!shared && <label className="ed-tool"><span>Reminder</span><select value={String(e.reminderMinutes)} onChange={ev => put({ reminderMinutes: ev.target.value === 'null' ? null : Number(ev.target.value) })}>{reminders.map(([m, text]) => <option key={String(m)} value={String(m)}>{text}</option>)}</select></label>}
+        <label className="ed-tool"><span>Category</span><span className="ed-category" style={eventColor(e, accounts, categories)}><i className="swatch" /><select disabled={locked} value={e.category} onChange={ev => put({ category: ev.target.value })}><option value="">None</option>{categories.map(c => <option key={c.name}>{c.name}</option>)}{e.category && !categories.some(c => c.name === e.category) && <option>{e.category}</option>}</select></span></label>
       </div>
+      {locked && <p className="ed-note"><Icon name="info" size={16} />You can look at the calendar of {account!.name}, but not change it. Ask your IT admin if you should be able to.</p>}
       {event?.recurring && <p className="ed-note"><Icon name="arrow_repeat_all" size={16} /><span>{series ? <>{part === 'all' ? 'This is the entire series.' : 'This changes this date and all that follow.'}
         {series.changed > 0 && ` ${series.changed === 1 ? 'One of its dates was' : `${series.changed} of its dates were`} changed or deleted separately. If you change the time or how it repeats, ${series.changed === 1 ? 'that one goes' : 'those go'} back to the pattern.`}
         {series.zone && ` It goes by the clock in ${series.zone.split('/').at(-1)!.replace(/_/g, ' ')}, so its time here can shift when the clocks change.`}</>
         : `${event.repeat && event.repeat.every !== 'other' ? `${repeatText(event.repeat, weekStart)}.` : 'This event repeats.'} Changes here apply only to this one, not the whole series.`}</span>
         {!series && event.seriesId !== null && <button type="button" className="mw-link" onClick={() => void leave().then(ok => { if (ok) void openEditor(event, 'all'); })}>Open the series</button>}</p>}
       {event?.cancelled ? <p className="ed-note"><Icon name="calendar_cancel" size={16} />This meeting has been cancelled.</p>
-        : event?.response && <div className="ed-note"><Icon name="people" size={16} /><span>{event.response === 'none' ? 'You haven’t answered this invitation yet.' : SAID[event.response]}</span><Answers said={event.response} onAnswer={async a => { if (await leave()) await respond(event, a, part === 'following' ? undefined : part); }} /></div>}
+        : event?.response && !locked && <div className="ed-note"><Icon name="people" size={16} /><span>{event.response === 'none' ? 'You haven’t answered this invitation yet.' : SAID[event.response]}</span><Answers said={event.response} onAnswer={async a => { if (await leave()) await respond(event, a, part === 'following' ? undefined : part); }} /></div>}
       {failed && <p className="ed-note bad" role="alert"><Icon name="error_circle" size={16} />{failed}</p>}
-      <div className="ed-grid">
+      <fieldset className="ed-grid" disabled={locked}>
         <label htmlFor={`${id}title`}>Title</label>
         <input id={`${id}title`} className="ed-title" data-first value={e.subject} maxLength={255} placeholder="Add a title" onChange={ev => put({ subject: ev.target.value })} />
         <label htmlFor={`${id}people`}>Invite</label>
@@ -92,11 +96,11 @@ function Form({ event, draft, part }: Editor) {
         {part === 'one' && event?.recurring ? null : <RepeatFields id={`${id}repeat`} value={e.repeat ?? null} start={e.start} wrong={wrongUntil} onChange={repeat => put({ repeat })} />}
         <label htmlFor={`${id}place`}>Location</label>
         <input id={`${id}place`} value={e.location} placeholder="Add a room, an address or a link" onChange={ev => put({ location: ev.target.value })} />
-        {accounts.length > 1 && <><label htmlFor={`${id}cal`}>Calendar</label>
-          <select id={`${id}cal`} value={e.accountId} disabled={fixed} title={fixed ? 'Meetings and repeating events stay in the calendar they were made in.' : undefined} onChange={ev => put({ accountId: ev.target.value })}>{accounts.map(a => <option key={a.id} value={a.id}>{accountLabel(a)}</option>)}</select></>}
+        {calendars.length > 1 && <><label htmlFor={`${id}cal`}>Calendar</label>
+          <select id={`${id}cal`} value={e.accountId} disabled={fixed} title={fixed ? 'Meetings and repeating events stay in the calendar they were made in.' : undefined} onChange={ev => { const to = calendars.find(a => a.id === ev.target.value)!; put({ accountId: to.id, ...!event && isShared(to) !== shared ? { reminderMinutes: isShared(to) ? null : e.allDay ? 1080 : 15 } : {} }); }}>{calendars.map(a => <option key={a.id} value={a.id}>{accountLabel(a)}</option>)}</select></>}
         <label htmlFor={`${id}notes`} className="top">Notes</label>
         <textarea id={`${id}notes`} rows={6} value={e.notes} onChange={ev => put({ notes: ev.target.value })} />
-      </div>
+      </fieldset>
     </form>
   </Dialog>;
 }

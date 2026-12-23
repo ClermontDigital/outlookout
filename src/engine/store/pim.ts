@@ -1,9 +1,10 @@
+import { isShared } from '../../shared/accounts.ts';
 import { dayStart } from '../../shared/days.ts';
 import type * as T from '../../shared/types.ts';
 import { dayOf } from '../repeat.ts';
 import { localZone } from '../timezones.ts';
 import { Calendar, eventRow, over, TIMES, type EventKind } from './calendar.ts';
-import type { Param, Row } from './db.ts';
+import { OWN, type Param, type Row } from './db.ts';
 import type { MailStore } from './mailstore.ts';
 
 /** An event as a server describes it. subject null on an occurrence: everything but its times comes from the series. */
@@ -52,7 +53,8 @@ export class Pim extends Calendar {
 
   /** Create or change something here, and queue only what changed for the server. */
   private save(kind: 'contact' | 'task', accountId: string, id: number | undefined, values: Record<string, Param>): number {
-    const { db } = this.store, table = TABLE[kind], graph = this.store.account(accountId).kind === 'graph';
+    const { db } = this.store, table = TABLE[kind], account = this.store.account(accountId), graph = account.kind === 'graph';
+    if (isShared(account)) throw new Error(`${kind === 'contact' ? 'Contacts' : 'Tasks'} can’t be kept in a shared mailbox. Choose your own account.`);
     const old = id === undefined ? null : this.need(kind, id);
     const out = db.tx(() => {
       if (old && old.account_id === accountId) {
@@ -123,7 +125,7 @@ export class Pim extends Calendar {
     const { db } = this.store;
     return [
       ...db.all('SELECT t.* FROM tasks t JOIN accounts a ON a.id=t.account_id WHERE a.removed=0 ORDER BY t.done, t.due IS NULL, t.due, t.id').map(toTask),
-      ...db.all<Row>('SELECT m.id, m.account_id, m.subject, m.from_name, m.from_addr, m.importance, m.flag_due FROM messages m JOIN accounts a ON a.id=m.account_id WHERE a.removed=0 AND m.flag=1 ORDER BY m.flag_due IS NULL, m.flag_due, m.received DESC LIMIT 1000').map(m => this.flagged(m, false)),
+      ...db.all<Row>(`SELECT m.id, m.account_id, m.subject, m.from_name, m.from_addr, m.importance, m.flag_due FROM messages m JOIN accounts a ON a.id=m.account_id WHERE a.removed=0 AND m.flag=1 AND ${OWN} ORDER BY m.flag_due IS NULL, m.flag_due, m.received DESC LIMIT 1000`).map(m => this.flagged(m, false)),
     ];
   }
   private flagged(m: Row, done: boolean): T.Task { return { id: -m.id, accountId: m.account_id, subject: m.subject || '(no subject)', notes: m.from_name || m.from_addr, due: m.flag_due ? dayStart(m.flag_due) : null, done, importance: m.importance, messageId: m.id }; }

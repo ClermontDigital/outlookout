@@ -1,3 +1,4 @@
+import { ownAccounts } from '../../shared/accounts.ts';
 import type { FollowUp, Task } from '../../shared/types.ts';
 import { call } from '../lib/api.ts';
 import { attempt, get as app, toast } from '../lib/store.ts';
@@ -32,7 +33,7 @@ const update = (next: Task) => tasks.save(next, ({ messageId: _, ...input }) => 
 export const change = (t: Task, patch: Partial<Task>) => t.messageId === null ? update({ ...t, ...patch }) : undefined;
 
 export function add(subject: string) {
-  const account = app().accounts[0], { view } = todo.get();
+  const account = ownAccounts(app().accounts)[0], { view } = todo.get();
   if (!account) { toast('Add an account first, so there is somewhere to keep the task.', { error: true }); return; }
   const input = { accountId: account.id, subject, notes: '', due: view === 'today' ? L.startOfDay(Date.now()) : null, done: false, importance: 1 as const };
   if (view === 'done' || view === 'flagged') setView('all');

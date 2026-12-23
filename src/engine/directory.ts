@@ -1,3 +1,4 @@
+import { isShared } from '../shared/accounts.ts';
 import { bestFirst, domainOf, enough, fits, wordsOf } from '../shared/people.ts';
 import type { Account, DirectoryPerson } from '../shared/types.ts';
 import { MailError } from './provider.ts';
@@ -55,7 +56,7 @@ export class Directory {
 
   /** For the sample mailbox, which has no server. */
   invent(domain: string, people: Omit<DirectoryPerson, 'accountId'>[]) { this.invented = { domain, people }; }
-  isInvented(id: string) { const a = this.o.accounts().find(a => a.id === id); return a?.kind === 'local' && a.email !== '' && domainOf(a.email) === this.invented?.domain; }
+  isInvented(id: string) { const a = this.o.accounts().find(a => a.id === id); return a?.kind === 'local' && !isShared(a) && a.email !== '' && domainOf(a.email) === this.invented?.domain; }
   /** Somebody signed in again, allowed more, or removed the account. */
   forget(id: string) { this.open.delete(id); this.basic.delete(id); for (const k of this.answers.keys()) if (k.startsWith(`${id} `)) this.answers.delete(k); }
 
@@ -75,7 +76,7 @@ export class Directory {
     return (entries.find(e => same(e.person.address, a)) ?? entries.find(e => same(e.login, a)))?.person ?? null;
   }
 
-  private has(id: string) { const a = this.o.accounts().find(a => a.id === id); return !!a && (this.isInvented(id) || a.kind === 'graph' && !a.config.sharedFrom); }
+  private has(id: string) { const a = this.o.accounts().find(a => a.id === id); return !!a && (this.isInvented(id) || a.kind === 'graph' && !isShared(a)); }
   private once(entries: Entry[], typed: string) { const people = [...new Map(entries.map(e => [e.person.address.toLowerCase(), e.person])).values()]; return typed ? bestFirst(people, typed) : people; }
 
   /** Asks every organisation there is an account for, each once. One that can't be reached or isn't allowed is left alone for a while, without a word. */

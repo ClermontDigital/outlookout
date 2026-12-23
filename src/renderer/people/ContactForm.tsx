@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { ownAccounts } from '../../shared/accounts.ts';
 import type { ContactInput } from '../../shared/types.ts';
 import { call } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
@@ -12,7 +13,7 @@ const PHONES = ['Mobile', 'Work', 'Home', 'Fax', 'Other'];
 
 /** Add or change someone, where their card is. */
 export function ContactForm({ initial }: { initial: ContactInput }) {
-  const accounts = useStore(s => s.accounts);
+  const accounts = ownAccounts(useStore(s => s.accounts));
   const [c, setC] = useState(initial), [tried, setTried] = useState(false), [saving, setSaving] = useState(false), [failed, setFailed] = useState('');
   const put = (patch: Partial<ContactInput>) => { form.dirty = true; setFailed(''); setC(v => ({ ...v, ...patch })); };
   useEffect(() => { form.dirty = false; return () => { form.dirty = false; }; }, []);

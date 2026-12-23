@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { dayStart, dayText } from '../../shared/days.ts';
+import { isShared } from '../../shared/accounts.ts';
 import type * as T from '../../shared/types.ts';
 import { unturned } from '../../shared/unsafe.ts';
 import { isDue, LONGEST } from '../clock.ts';
 import type { ReminderSource } from '../reminders.ts';
 import { Careful } from './careful.ts';
 import { ContentAway, ContentDamaged, ContentMissing, ContentStore, sha256, type Origin, type Stored } from './content.ts';
-import { Db, isDamage, isStorage, keptIn, trouble, type Param, type Row } from './db.ts';
+import { Db, isDamage, isStorage, keptIn, OWN, trouble, type Param, type Row } from './db.ts';
 import { Diary } from './diary.ts';
 import { writeAtomic } from './files.ts';
 import { parseSearch, type ParsedSearch } from './query.ts';
@@ -195,6 +196,11 @@ export class MailStore {
     return this.db.all('SELECT id, kind, email, name, config, position FROM accounts WHERE removed=0 ORDER BY position, rowid').map(a => ({ id: a.id, kind: a.kind, email: a.email, name: a.name, config: JSON.parse(a.config), position: a.position }));
   }
   account(id: string) { const a = this.accounts().find(x => x.id === id); if (!a) throw new Error('That account no longer exists.'); return a; }
+  /** What can be done with the calendar of an account. Not set: everything. */
+  calendarOf(a: Pick<T.Account, 'id' | 'kind' | 'config'>): T.Account['calendar'] {
+    if (!isShared(a) || a.kind === 'local') return undefined;
+    const can = this.kv(`graph:${a.id}:calendar-can`); return can === '"write"' ? undefined : can === '"read"' ? 'read' : 'none';
+  }
   addAccount(a: { kind: T.AccountKind; email: string; name: string; config: T.AccountConfig; secret?: string; id?: string }): string {
     const id = a.id ?? randomUUID();
     this.db.tx(() => {
@@ -215,9 +221,10 @@ export class MailStore {
     if (p.secret === undefined) this.onChange({ accounts: true });
   }
   encryptedSecret(id: string): string | null { return this.db.get<{ secret: string | null }>('SELECT secret FROM accounts WHERE id=?', id)?.secret ?? null; }
-  /** Hidden at once, then cleared out in small steps so nothing freezes on a big mailbox. */
+  /** Hidden at once, then cleared out in small steps so nothing freezes on a big mailbox. The shared mailboxes it opened go with it: nothing else can open them. */
   async removeAccount(id: string) {
-    this.db.tx(() => { this.db.run('UPDATE accounts SET removed=1, secret=NULL WHERE id=?', id); this.setKv('removed-accounts', JSON.stringify([...new Set([...this.removedAccounts(), id])].slice(-50))); });
+    const along = this.db.all<{ id: string }>("SELECT id FROM accounts WHERE json_extract(config,'$.sharedFrom')=?", id).map(a => a.id);
+    this.db.tx(() => { for (const x of [id, ...along]) this.db.run('UPDATE accounts SET removed=1, secret=NULL WHERE id=?', x); this.setKv('removed-accounts', JSON.stringify([...new Set([...this.removedAccounts(), id, ...along])].slice(-50))); });
     this.saveProfile();
     this.onChange({ accounts: true, folders: true });
     const email = this.db.get<{ email: string }>('SELECT email FROM accounts WHERE id=?', id)?.email ?? '';
@@ -232,6 +239,7 @@ export class MailStore {
     if (email) this.vault.forget(email);
     this.saveProfile();
     this.onChange({ calendar: true, contacts: true, tasks: true });
+    for (const x of along) await this.removeAccount(x);
   }
   /** Removals that were cut short. Returns whether there were any. */
   async finishRemovals() { const left = this.db.all<{ id: string }>('SELECT id FROM accounts WHERE removed=1'); for (const a of left) await this.removeAccount(a.id); return left.length > 0; }
@@ -486,8 +494,8 @@ export class MailStore {
   }
   message(id: number): MessageRec | null { const r = this.db.get(`SELECT ${REC} FROM messages m WHERE m.id=?`, id); return r ? toRec(r) : null; }
   messages(ids: number[]): MessageRec[] { return chunk(ids).flatMap(c => this.db.all(`SELECT ${REC} FROM messages m WHERE m.id IN (${marks(c.length)})`, ...c).map(toRec)); }
-  /** The inboxes of all accounts, which All Inboxes shows together. */
-  inboxes(): number[] { return this.db.all<{ id: number }>("SELECT f.id FROM folders f JOIN accounts a ON a.id=f.account_id WHERE f.role='inbox' AND a.removed=0").map(f => f.id); }
+  /** The person's own inboxes, which All Inboxes shows together. */
+  inboxes(): number[] { return this.db.all<{ id: number }>(`SELECT f.id FROM folders f JOIN accounts a ON a.id=f.account_id WHERE f.role='inbox' AND a.removed=0 AND ${OWN}`).map(f => f.id); }
   /** The folders these are in, each once. */
   foldersOf(ids: number[]): number[] { return [...new Set(chunk(ids).flatMap(c => this.db.all<{ f: number }>(`SELECT DISTINCT folder_id f FROM messages WHERE id IN (${marks(c.length)})`, ...c).map(r => r.f)))]; }
   recipients(id: number): Recipients { return { to: [], cc: [], bcc: [], replyTo: [], ...JSON.parse(this.db.get<{ recipients: string }>('SELECT recipients FROM messages WHERE id=?', id)?.recipients ?? '{}') }; }
@@ -1177,6 +1185,11 @@ export class MailStore {
     return o && isDue(o.next_at) ? { id: o.id, accountId: o.account_id, kind: o.kind, messageId: o.message_id, remoteKey: o.remote_key, payload: JSON.parse(o.payload), attempts: o.attempts, created: o.created } : null;
   }
   pendingOps(accountId: string): number { return this.db.get<{ n: number }>('SELECT COUNT(*) n FROM ops WHERE account_id=?', accountId)!.n; }
+  /** What only this computer knows about an account and the shared mailboxes it opens. */
+  unsaved(accountId: string) {
+    const count = (table: 'ops' | 'outbox') => this.db.get<{ n: number }>(`SELECT COUNT(*) n FROM ${table} WHERE account_id IN (SELECT id FROM accounts WHERE id=? OR json_extract(config,'$.sharedFrom')=?)`, accountId, accountId)!.n;
+    return { mail: count('outbox'), changes: count('ops') };
+  }
   opDone(id: number) { this.db.run('DELETE FROM ops WHERE id=?', id); }
   /** counts: false when it only had to wait for its turn, which says nothing about whether it will work. */
   opRetry(id: number, error: string, inMs: number, counts = true) { this.db.run('UPDATE ops SET attempts=attempts+?, error=?, next_at=? WHERE id=?', Number(counts), error, Date.now() + Math.min(inMs, LONGEST), id); }

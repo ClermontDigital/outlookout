@@ -11,7 +11,7 @@ import { GRAPH_SCOPES_BEFORE, PERMISSIONS, widen } from '../../src/engine/sync/o
 import { newest } from '../../src/renderer/lib/newest.ts';
 import { enough, fits } from '../../src/shared/people.ts';
 import type { Account } from '../../src/shared/types.ts';
-import { GraphServer, type User } from '../support/graph-server.ts';
+import { GraphServer, OWN, type User } from '../support/graph-server.ts';
 
 const who = (displayName: string, user: string, more: Partial<User> = {}): User => ({ displayName, userPrincipalName: `${user}@contoso.com`, mail: `${user}@contoso.com`, ...more });
 const STAFF: User[] = [
@@ -20,9 +20,11 @@ const STAFF: User[] = [
   who('Siobhán O\'Brien', 'so\'brien', { givenName: 'Siobhán', surname: 'O\'Brien' }), who('李四 (David Li)', 'david.li', { surname: '李' }), who('Ольга Петрова', 'olga'), who('דנה לוי', 'dana.levi'), who('Anna-Lena Groß', 'al.gross'),
   who('Room 4, Quiet', 'room4'), who('No Mailbox', 'nomailbox', { mail: null }), who('Visiting Guest', 'guest_fabrikam.com#EXT#', { mail: 'guest@fabrikam.com' }),
 ];
+/** An organisation that doesn't let people look each other up. */
+const without = () => new Set(OWN.filter(p => p !== PERMISSIONS.directory[0]));
 interface Org { server: GraphServer; account: Omit<Account, 'status'>; secret: Secret }
 /** Accounts, each with a Microsoft 365 of its own unless they share one. */
-async function setup(t: TestContext, ...orgs: { email?: string; users?: User[]; with?: Partial<Pick<GraphServer, 'denied' | 'beyondBasic' | 'latency'>>; shares?: number; kind?: Account['kind']; config?: Account['config']; scopes?: string }[]) {
+async function setup(t: TestContext, ...orgs: { email?: string; users?: User[]; with?: Partial<Pick<GraphServer, 'approved' | 'beyondBasic' | 'latency'>>; shares?: number; kind?: Account['kind']; config?: Account['config']; scopes?: string }[]) {
   const all: Org[] = [];
   for (const [i, o] of (orgs.length ? orgs : [{}]).entries()) {
     const server = o.shares !== undefined ? all[o.shares]!.server : await new GraphServer().start(); if (o.shares === undefined) { server.users = o.users ?? STAFF; Object.assign(server, o.with); t.after(() => server.close().catch(() => {})); }
@@ -100,10 +102,10 @@ test('typing goes on in silence when it can\'t be asked; the address book hears 
   const wait = later(t), off = await setup(t); await off.server.close();
   assert.deepEqual(await off.names('dana'), []); assert.equal(await off.directory.person('dana@contoso.com'), null);
   await assert.rejects(off.directory.search('dana', 'a0'), /internet connection/);
-  const no = await setup(t, { with: { denied: ['User.ReadBasic.All'] } }); // allowed once, and since taken away by the organisation
+  const no = await setup(t, { with: { approved: without() } }); // allowed once, and since taken away by the organisation
   assert.deepEqual(await no.names('dana'), []); const n = no.asked(); assert.deepEqual(await no.names('danae'), []); wait(60_000); await no.names('okoro'); assert.equal(no.asked(), n, 'left alone for a while');
   await assert.rejects(no.directory.search('dana', 'a0'), /Your organisation doesn't let Outlookout look people up/);
-  no.server.denied = []; assert.equal((await no.names('dana', 'a0')).length, 3); assert.equal((await no.names('dana')).length, 3, 'and open again once it works');
+  no.server.approved = new Set(OWN); assert.equal((await no.names('dana', 'a0')).length, 3); assert.equal((await no.names('dana')).length, 3, 'and open again once it works');
   const once = await setup(t); once.server.fail(/users/, { status: 500 }, 9); assert.deepEqual(await once.names('dana'), []); const m = once.asked(); assert.deepEqual(await once.names('dana'), []); assert.equal(once.asked(), m); once.server.faults = []; wait(20_000); assert.equal((await once.names('dana')).length, 3, 'a hiccup is over soon');
 });
 
@@ -113,10 +115,10 @@ test('an answer that takes for ever is not waited for', { timeout: 20_000 }, asy
 });
 
 test('a sign-in from version 0.1 is not asked about at every letter, and works once it is allowed', async t => {
-  const { names, all, server, asked, directory } = await setup(t, { with: { denied: ['User.ReadBasic.All'] }, scopes: GRAPH_SCOPES_BEFORE });
+  const { names, all, server, asked, directory } = await setup(t, { with: { approved: without() }, scopes: GRAPH_SCOPES_BEFORE });
   for (const text of ['da', 'dan', 'dana']) assert.deepEqual(await names(text), []);
   assert.equal(asked(), 0); assert.equal(server.refreshes, 1);
-  server.denied = []; all[0]!.secret.scopes += ` ${PERMISSIONS.directory}`; directory.forget('a0'); assert.equal((await names('dana')).length, 3);
+  server.approved = new Set(OWN); all[0]!.secret.scopes += ` ${PERMISSIONS.directory}`; directory.forget('a0'); assert.equal((await names('dana')).length, 3);
 });
 
 test('several accounts: each organisation is asked once, each person shows once, and shared mailboxes have none', async t => {
@@ -145,8 +147,8 @@ test('in the app: allowed when asked for, found, and never written to disk', asy
   t.after(async () => { globalThis.fetch = real; await e.stop(); await server.close(); rmSync(dir, { recursive: true, force: true }); });
   e.store.setSettings({ microsoftClientId: 'app-1' });
   const id = e.store.addAccount({ kind: 'graph', email: 'me@contoso.com', name: 'Me', config: {}, secret: JSON.stringify({ refreshToken: server.refresh, accessToken: server.access, expires: Date.now() + 3e6 }) }), call = <T,>(m: string, ...a: unknown[]) => e.call(m, a) as Promise<T>;
-  server.denied = ['User.ReadBasic.All']; assert.equal(await call('accounts.can', id, 'directory'), 'ask'); assert.deepEqual(await call('directory.search', 'zebe'), []);
-  server.denied = []; assert.equal(await call('accounts.can', id, 'directory'), 'yes'); assert.equal((await call<{ title: string }[]>('directory.search', 'zebe', id))[0]!.title, 'Beekeeper'); assert.equal((await call<unknown[]>('directory.search', 'quarter')).length, 1); assert.equal((await call<{ name: string }>('directory.person', 'zebedee@contoso.com')).name, 'Zebedee Quartermain');
+  server.approved = without(); assert.equal(await call('accounts.can', id, 'directory'), 'ask'); assert.deepEqual(await call('directory.search', 'zebe'), []);
+  server.approved = new Set(OWN); assert.equal(await call('accounts.can', id, 'directory'), 'yes'); assert.equal((await call<{ title: string }[]>('directory.search', 'zebe', id))[0]!.title, 'Beekeeper'); assert.equal((await call<unknown[]>('directory.search', 'quarter')).length, 1); assert.equal((await call<{ name: string }>('directory.person', 'zebedee@contoso.com')).name, 'Zebedee Quartermain');
   await call('health.backup');
   const files = readdirSync(dir, { recursive: true, withFileTypes: true }).filter(f => f.isFile()); assert.ok(files.length > 2);
   for (const f of files) assert.ok(!/zebedee|quartermain|beekeeper/i.test(readFileSync(path.join(f.parentPath, f.name)).toString('latin1')), f.name);

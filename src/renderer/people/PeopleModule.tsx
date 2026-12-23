@@ -1,4 +1,5 @@
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ownAccounts } from '../../shared/accounts.ts';
 import type { RibbonTab } from '../mail/ribbon-types.ts';
 import '../styles/modules.css';
 import '../styles/calendar.css';
@@ -22,7 +23,7 @@ type Line = { top: number; height: number } & ({ letter: string } | { contact: P
 const HEAD = 28, ROW = { compact: 48, normal: 56, roomy: 64 };
 
 export default function PeopleModule() {
-  const accounts = useStore(s => s.accounts), paneOpen = useStore(s => s.settings.folderPaneOpen);
+  const accounts = ownAccounts(useStore(s => s.accounts)), paneOpen = useStore(s => s.settings.folderPaneOpen);
   const { items, loaded, loading, error } = contacts.use(s => s);
   const account = people.use(s => s.account), search = people.use(s => s.search), selected = people.use(s => s.selected), editing = people.use(s => s.editing);
   const query = useDeferredValue(search);

@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import type { ListLayout, MessageQuery, MessageRow } from '../../shared/types.ts';
 import { call, on } from '../lib/api.ts';
 import { get, set, toast } from '../lib/store.ts';
+import { isOwnInbox } from './folders.ts';
 import { Geometry, type Stop } from './geometry.ts';
 
 export const PAGE = 100;
@@ -155,7 +156,7 @@ class MailList {
   /** The mailbox changed. Batches bursts, so a big sync doesn't redraw the list for every message. */
   changed(folderIds?: number[]) {
     const { folder, search, scope } = this.q;
-    const ids = folder === 'inboxes' ? get().folders.filter(f => f.role === 'inbox').map(f => f.id) : [folder];
+    const ids = folder === 'inboxes' ? get().folders.filter(isOwnInbox).map(f => f.id) : [folder];
     if (folderIds && !(search && scope && scope !== 'folder') && !folderIds.some(f => ids.includes(f))) return;
     if (this.held !== null && this.held === get().focused) { this.stale = true; return; }
     if (this.timer) return;
@@ -318,7 +319,7 @@ class MailList {
     const m = await call('messages.get', id).catch(() => null);
     if (!m) { toast('That message is no longer in your mailbox.'); return; }
     this.wanted = id;
-    const inbox = get().query.folder === 'inboxes' && get().folders.find(f => f.id === m.folderId)?.role === 'inbox';
+    const inbox = get().query.folder === 'inboxes' && get().folders.some(f => f.id === m.folderId && isOwnInbox(f));
     set({ module: 'mail', query: { folder: inbox ? 'inboxes' : m.folderId, filter: 'all', sort: 'date', desc: true } });
   }
 }

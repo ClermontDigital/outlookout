@@ -5,7 +5,7 @@ Microsoft only lets an app read mail if the app is registered with Microsoft fir
 1. **Whoever builds or distributes Outlookout** registers it once.
 2. **An administrator of each organisation** approves it once for their people.
 
-If your IT team gave you an ID, skip to [Put the ID into Outlookout](#put-the-id-into-outlookout).
+If your IT team gave you an ID, skip to [Put the ID into Outlookout](#put-the-id-into-outlookout). If you set this up for version 0.1, see [Coming from version 0.1](#coming-from-version-01).
 
 > Outlookout's Microsoft 365 support has been tested against a stand-in server written from Microsoft's documentation, not yet against a real Microsoft 365 organisation. Try it with a test mailbox first. See [What to check first](#what-to-check-first).
 
@@ -35,11 +35,20 @@ You need an account in a Microsoft Entra organisation with at least the *Applica
    | `Calendars.ReadWrite` | Shows and changes the calendar, and answers invitations |
    | `Contacts.ReadWrite` | Shows and changes contacts |
    | `Tasks.ReadWrite` | Shows and changes To Do tasks |
-   | `MailboxSettings.Read` | Reads the mailbox's time zone, so all-day events fall on the right day |
+   | `MailboxSettings.ReadWrite` | Reads the mailbox's time zone, so all-day events fall on the right day, and shows and changes automatic replies |
+   | `User.ReadBasic.All` | Looks people up in your organisation: their name and address, as in Outlook's address book. Not asked for at personal addresses, which have no organisation |
    | `offline_access` | Stays signed in |
    | `openid`, `profile`, `email` | Finds the name and address of the person signing in |
 
-These are all *delegated* permissions. Outlookout can only do what the signed-in person can do, in that person's mailbox. It can't open anyone else's.
+   Signing in asks for all of those. Add these three as well. Outlookout asks for them only when someone opens a [shared mailbox](#shared-mailboxes):
+
+   | Permission | What Outlookout does with it |
+   |---|---|
+   | `Mail.ReadWrite.Shared` | Reads, files, flags and deletes mail in mailboxes the person has been given access to |
+   | `Mail.Send.Shared` | Sends mail from those addresses, if the person is allowed to |
+   | `Calendars.ReadWrite.Shared` | Shows and changes the calendars of those mailboxes, if the person is allowed to |
+
+These are all *delegated* permissions. Outlookout can only do what the signed-in person can do. It opens that person's own mailbox, and the shared ones they choose to open and have been given access to in Exchange. Approving the permissions gives nobody access to a mailbox they couldn't open before.
 
 If you give Outlookout to other organisations, consider [publisher verification](https://learn.microsoft.com/entra/identity-platform/publisher-verification-overview). It puts a verified badge on the approval page, which administrators look for.
 
@@ -61,20 +70,50 @@ Either will do. The first wins if both are set.
 An administrator opens this link once, with your ID in place of `YOUR-CLIENT-ID`:
 
 ```
-https://login.microsoftonline.com/organizations/v2.0/adminconsent?client_id=YOUR-CLIENT-ID&scope=openid%20profile%20email%20offline_access%20https%3A%2F%2Fgraph.microsoft.com%2FUser.Read%20https%3A%2F%2Fgraph.microsoft.com%2FMail.ReadWrite%20https%3A%2F%2Fgraph.microsoft.com%2FMail.Send%20https%3A%2F%2Fgraph.microsoft.com%2FCalendars.ReadWrite%20https%3A%2F%2Fgraph.microsoft.com%2FContacts.ReadWrite%20https%3A%2F%2Fgraph.microsoft.com%2FTasks.ReadWrite%20https%3A%2F%2Fgraph.microsoft.com%2FMailboxSettings.Read&redirect_uri=http%3A%2F%2Flocalhost&state=outlookout
+https://login.microsoftonline.com/organizations/v2.0/adminconsent?client_id=YOUR-CLIENT-ID&scope=openid%20profile%20email%20offline_access%20https%3A%2F%2Fgraph.microsoft.com%2FUser.Read%20https%3A%2F%2Fgraph.microsoft.com%2FMail.ReadWrite%20https%3A%2F%2Fgraph.microsoft.com%2FMail.Send%20https%3A%2F%2Fgraph.microsoft.com%2FCalendars.ReadWrite%20https%3A%2F%2Fgraph.microsoft.com%2FContacts.ReadWrite%20https%3A%2F%2Fgraph.microsoft.com%2FTasks.ReadWrite%20https%3A%2F%2Fgraph.microsoft.com%2FMailboxSettings.ReadWrite%20https%3A%2F%2Fgraph.microsoft.com%2FUser.ReadBasic.All%20https%3A%2F%2Fgraph.microsoft.com%2FMail.ReadWrite.Shared%20https%3A%2F%2Fgraph.microsoft.com%2FMail.Send.Shared%20https%3A%2F%2Fgraph.microsoft.com%2FCalendars.ReadWrite.Shared&redirect_uri=http%3A%2F%2Flocalhost&state=outlookout
 ```
 
-They sign in, check the list and select **Accept**. **The browser then says it can't reach the page. That's expected**: Microsoft sends it to `localhost`, where nothing is listening. If the address bar contains `admin_consent=True` and no `error=`, it worked.
+The link covers everything in both tables. They sign in, check the list and select **Accept**. **The browser then says it can't reach the page. That's expected**: Microsoft sends it to `localhost`, where nothing is listening. If the address bar contains `admin_consent=True` and no `error=`, it worked.
 
-When someone signs in to Outlookout before this has been done, Outlookout shows them the finished link to pass on.
+When someone signs in to Outlookout before this has been done, Outlookout shows them the finished link to pass on. Once it has been done, nobody is asked for a permission again, also not when they open a shared mailbox.
+
+If you'd rather not approve shared mailboxes for everyone, take the three permissions that end in `.Shared` out of the link. Everything else works without them.
 
 The administrator needs to be a *Cloud Application Administrator*, *Application Administrator* or higher. To limit who can use Outlookout, they can open **Enterprise apps** > **Outlookout** > **Properties**, turn on **Assignment required**, and choose people or groups. To withdraw approval, they delete Outlookout from **Enterprise apps**.
+
+### Coming from version 0.1
+
+Version 0.2 can do more, so it needs more permissions: `MailboxSettings.ReadWrite` in place of `MailboxSettings.Read`, `User.ReadBasic.All`, and the three for shared mailboxes.
+
+1. **Whoever registered Outlookout** adds them under **API permissions**, as in step 7 above. Leave `MailboxSettings.Read` there until nobody uses 0.1 any more.
+2. **The administrator of each organisation** opens the new link above and accepts once more. The old approval stays valid for what it covered.
+
+The ID stays the same, and nobody has to sign in again because of the update. Until the new approval is given, mail, calendar, contacts and tasks go on as before. Only automatic replies, looking people up and shared mailboxes ask for permission when someone first uses them, and if your organisation doesn't let people approve apps themselves, they have to wait for you. Someone who signs in anew before then sees the message that Outlookout needs approval.
 
 ### Why approval is usually needed
 
 None of these permissions needs an administrator by its nature. But each organisation decides what its people may approve for themselves, and Microsoft's recommended setting, which is the default for new organisations, doesn't let them approve apps that read mail, calendars, contacts or tasks. A few well-known mail apps, such as Apple Mail and Thunderbird, are [exempted by name](https://learn.microsoft.com/entra/identity/enterprise-apps/manage-app-consent-policies). Outlookout isn't one of them.
 
 Using IMAP doesn't avoid this: Microsoft restricts that permission in the same way. Personal Outlook.com accounts have no administrator, so their owners approve Outlookout themselves.
+
+## Shared mailboxes
+
+Someone who has access to a mailbox such as info@contoso.com opens it with **Open shared mailbox…**: right-click their own address in the folder pane, or go to **Options** > **Accounts**, or **File** > **Open & Export**. It needs a work or school account.
+
+**What to give people**, in the [Exchange admin center](https://admin.exchange.microsoft.com) under **Recipients** > **Mailboxes** > the mailbox > **Mailbox delegation**:
+
+| Permission | What it's for |
+|---|---|
+| **Read and manage (Full Access)** | Opening the mailbox. Always needed, also for sending |
+| **Send as**, or **Send on behalf** | Sending from its address. With *Send on behalf*, people see who wrote it. For a shared mailbox, that one may have to be set with [PowerShell](https://learn.microsoft.com/exchange/recipients-in-exchange-online/manage-permissions-for-recipients) |
+
+- It can take a while before Microsoft acts on a change. If a mailbox doesn't open just after you gave access, try again later.
+- A mailbox that is hidden from the address lists can't be opened or sent from this way. That is Microsoft's rule.
+- Sharing a single folder isn't enough. Outlookout needs access to the whole mailbox.
+- **Sent mail** is filed in the shared mailbox, where everyone who works in it can see it. If your organisation has it filed only with the person who sent it, that's where it is.
+- **The calendar** of the mailbox shows up if the person may see it. Contacts, tasks and automatic replies of a shared mailbox don't: Microsoft gives other people no access to these.
+- **Other people work in it too.** So it isn't part of All Inboxes or the number on the icon, new mail in it isn't announced, its events don't remind anyone, and people's own rules leave it alone.
+- **When access ends**, Outlookout says so and keeps what is already on the computer, along with changes that haven't been sent yet, until the person closes the mailbox. If you take access away for security, remember that the computer still has a copy.
 
 ## If signing in doesn't work
 
@@ -95,7 +134,7 @@ If Outlookout says it can't reach Microsoft, a firewall or proxy may be in the w
 - **Limits set by Microsoft.** One attachment can be up to 150 MB, though many organisations allow far less. Signed or encrypted messages can't be larger than 3 MB, because splitting one would break the signature.
 - **Speed.** Microsoft allows each app 10,000 requests per mailbox every 10 minutes, and four at a time. Outlookout lists the newest mail first. Message contents follow in the background, one request each, so a very large mailbox takes hours to download in full. You can use it meanwhile.
 - **Deleting for good.** Emptying Deleted Items uses Microsoft's *permanent delete*, so **Recover Deleted Items** in Outlook won't list those messages. Government and China clouds don't have it, so there the ordinary kind is used.
-- **What's included.** Your own mailbox, your main calendar from 6 months ago to 18 months ahead, contacts, and To Do lists. Not yet: shared mailboxes, other calendars, online archives and public folders.
+- **What's included.** Your own mailbox and the shared ones you open, the main calendar of each from 6 months ago to 18 months ahead, your contacts, and your To Do lists. Not yet: other calendars, online archives and public folders.
 - **Repeating events.** Daily, weekly, monthly and yearly events can be made and changed, one date at a time or all together. Microsoft allows one date to be moved only as far as the dates before and after it. Reminders you dismiss in Outlookout aren't dismissed in Outlook.
 - **National clouds.** Outlookout uses the worldwide service. US Government and China organisations have separate addresses, which aren't supported yet.
 
@@ -115,3 +154,10 @@ These depend on behaviour Microsoft doesn't fully document, so try them with a t
 10. Make an event that repeats every week, move one date, and delete the later ones with **This and all following**. Check both in Outlook, also for a week after the clocks change.
 11. Open a draft in Outlookout, change it in Outlook on the web, then change it in Outlookout as well and close it. Both versions should be in Drafts, with Outlookout's marked *From this computer*. Then edit a draft in Outlookout alone: there should be only one.
 12. Move a contact to another contact folder in Outlook, and check that it's still in Outlookout.
+13. Turn automatic replies on in Outlookout, look at them in Outlook on the web, and turn them off there.
+14. Look up a colleague you've never written to.
+15. Open a shared mailbox you have full access to. Its folders and mail should appear, and its calendar. Leave Outlookout open for an hour and check that mail arriving in it still shows up, and that a new event made by someone else does too.
+16. Read, flag, move and delete a message in the shared mailbox, and look at it in Outlook on the web. Then empty its Deleted Items.
+17. Answer from the shared mailbox. The answer should come from its address, arrive once, and appear once in the Sent Items of the shared mailbox.
+18. Try a shared mailbox you may open but not send from, one you have no access to, and an address that doesn't exist. Each should say what is wrong. The message you couldn't send should be in the Outbox.
+19. Take the access to a shared mailbox away, wait until Outlookout says so, and give it back. All mail should still be there, and a message you marked in between should be marked in Outlook as well.

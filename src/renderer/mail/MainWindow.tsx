@@ -1,12 +1,12 @@
-import { lazy, Suspense, useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { boot, get, openDialog, saveSettings, set, useStore, type Module } from '../lib/store.ts';
 import { on } from '../lib/api.ts';
 import { Toasts } from '../dialogs/Toasts.tsx';
 import { FolderPane } from './FolderPane.tsx';
 import { AppBar, Banner, MainTitle, Splitter, StatusBar, useBadge } from './Frame.tsx';
 import { Icon } from '../lib/icons.tsx';
-import { isMailbox } from './folders.ts';
-import { list } from './list.ts';
+import { home, isMailbox } from './folders.ts';
+import { list, setQuery } from './list.ts';
 import { focusList, useMainKeys } from './keys.ts';
 import { MailDialogs } from './MailDialogs.tsx';
 import { MessageList } from './MessageList.tsx';
@@ -79,10 +79,8 @@ export default function MainWindow() {
   const ready = useStore(s => s.ready), engine = useStore(s => s.engine), module = useStore(s => s.module), skin = useStore(s => s.settings?.skin), backstage = useUi(u => u.backstage);
   const [error, setError] = useState('');
   useEffect(() => { void boot(setError).then(() => {
-    const real = get().accounts.filter(isMailbox);
-    // One account opens straight to its own inbox, as Outlook does.
-    if (real.length === 1) { const i = get().folders.find(f => f.role === 'inbox' && f.accountId === real[0]!.id); if (i) set(s => ({ query: { ...s.query, folder: i.id } })); }
-    if (!real.length) openDialog('add-account', { firstRun: true });
+    set(s => ({ query: { ...s.query, folder: home() } }));
+    if (!get().accounts.some(isMailbox)) openDialog('add-account', { firstRun: true });
     const asked = /^(\w+):(-?\d+)$/.exec(new URLSearchParams(location.search).get('show') ?? ''); if (asked) show(asked[1]!, Number(asked[2]));
   }); }, []);
   useEffect(() => on('show', e => show(e.what, e.id)), []);
@@ -95,6 +93,9 @@ function Ready({ module, skin, backstage }: { module: string; skin: string; back
   useBadge();
   // The arrow keys work from the start, and again on coming back from another module.
   useEffect(() => { if (module === 'mail') focusList(); }, [module]);
+  // The folder on screen can go away: its mailbox is closed, or somebody deletes it in another program.
+  const folder = useStore(s => s.query.folder), there = useStore(s => folder === 'inboxes' || s.folders.some(f => f.id === folder)), seen = useRef<typeof folder>(null);
+  useEffect(() => { if (there) seen.current = folder; else if (seen.current === folder) setQuery({ folder: home(), search: undefined, scope: undefined, everywhere: undefined, filter: 'all' }); }, [folder, there]);
   // Chosen once per visit, so a page that finishes loading while it is open isn't started afresh.
   const Other = useMemo(() => modules[module]?.get(), [module]), Backstage = useMemo(() => backstagePage.get(), [backstage]);
   useEffect(() => { const t = setTimeout(() => { for (const p of [...Object.values(modules), backstagePage]) p.warm().catch(() => {}); }, 400); return () => clearTimeout(t); }, []);

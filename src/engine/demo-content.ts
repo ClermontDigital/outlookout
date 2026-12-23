@@ -300,3 +300,19 @@ export const EVENTS: [number, string, number, string, string, 'busy' | 'tentativ
   [6, '13:00', 60, 'Lunch with the retired surveyors', 'Bowling club', 'oof', '', ['marg'], 30], [7, '10:30', 60, 'Shire planning drop-in', 'Shire offices, counter 2', 'busy', 'Orange category', ['helena'], 30],
   [8, '09:00', 420, 'Drone course', 'Training field, Hillgrove', 'oof', 'Purple category', ['wes'], 60], [9, '15:00', 45, 'Year 4: how to measure a mountain', 'Corrigal Primary School', 'busy', 'Purple category', ['sal', 'callum'], 30],
 ];
+
+/** A mailbox the whole office answers. It is there once somebody opens it: when, who, subject, text, and how it stands. sent: the office wrote it, to that person. */
+export const ENQUIRIES = {
+  name: 'Enquiries', address: 'enquiries@harrowfinch.example',
+  mail: [
+    [0, '09:12', ['Colette Abernathy', 'colette@abernathy-family.example'], 'Where does our boundary run?', "Hello,\n\nOur neighbour is about to put up a new fence and we can't agree on where the old one stood. The house is at 27 Observatory Hill, and the title is from 1964.\n\nWhat would it cost to have the boundary marked, and how soon could someone come?\n\nKind regards,\nColette Abernathy", {}],
+    [0, '08:05', ['Jarrah Playgroup', 'committee@jarrahplaygroup.example'], 'Levels for a new sandpit', "Hi there,\n\nWe're a small playgroup with a big plan for a sandpit. The council wants a sketch with levels before we dig. It's a corner of about ten by ten metres.\n\nIs that something you do, and is there a price for not-for-profits?\n\nThank you,\nThe committee", {}],
+    [1, '15:40', ['Anselm Thackeray', 'anselm@thackeraywines.example'], 'Survey of the lower vineyard', "Good afternoon,\n\nWe're replanting the lower vineyard next winter and would like contours at half a metre over about six hectares. A plan our irrigation people can open would be ideal.\n\nCould you send me a quote?\n\nAnselm Thackeray", { flag: 1 }],
+    [2, '11:21', ['Colette Abernathy', 'colette@abernathy-family.example'], 'Office hours', "Hello, are you open on Saturdays? I'd like to come by with some old papers about our house.\n\nColette", { read: true, answered: true }],
+    [5, '10:02', ['Pavel Ostrowski', 'pavel@ostrowskijoinery.example'], 'Copy of a plan from 2019', "Hi,\n\nYou surveyed our workshop at 4 Tannery Lane in 2019 and I can't find the plan. Could you send me another copy? Happy to pay for the time.\n\nThanks,\nPavel", { read: true, answered: true }],
+    [9, '16:33', ['Colette Abernathy', 'colette@abernathy-family.example'], 'Do you do small jobs?', "Hello,\n\nBefore I send you the details: do you take on small jobs for private people, or only building sites?\n\nColette Abernathy", { read: true }],
+    [2, '12:05', ['Colette Abernathy', 'colette@abernathy-family.example'], 'RE: Office hours', "Hello Colette,\n\nWe're at 12 Mill Street from Monday to Friday, 8 to 4:30. If that doesn't suit, call us on (02) 5550 0140 and we'll find a time.\n\nKind regards,\nBettina\nHarrow & Finch Surveyors", { sent: true }],
+    [4, '09:17', ['Pavel Ostrowski', 'pavel@ostrowskijoinery.example'], 'RE: Copy of a plan from 2019', "Hi Pavel,\n\nNo charge for that. It's the plan of 4 Tannery Lane, revision B. Noor will send it this afternoon.\n\nKind regards,\nBettina\nHarrow & Finch Surveyors", { sent: true }],
+  ] as [ago: number, at: string, who: [name: string, address: string], subject: string, text: string, o: { read?: boolean; answered?: boolean; flag?: 1; sent?: boolean }][],
+  events: [[1, '10:00', 60, 'Colette Abernathy brings old papers', 'Front desk'], [2, '13:00', 30, 'Phone rota: Wes'], [3, '13:00', 30, 'Phone rota: Bettina']] as [ahead: number, at: string, minutes: number, subject: string, location?: string][],
+};

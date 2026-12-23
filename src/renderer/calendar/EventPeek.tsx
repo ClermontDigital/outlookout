@@ -1,3 +1,4 @@
+import { isShared } from '../../shared/accounts.ts';
 import type { CalendarEvent } from '../../shared/types.ts';
 import { call } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
@@ -31,7 +32,7 @@ function Card({ event: e, anchor, focus }: { event: CalendarEvent; anchor: Eleme
     </div>
     <div className="peek-body">
       {e.cancelled ? <p className="peek-row peek-off"><Icon name="calendar_cancel" size={16} /><span>This meeting has been cancelled.</span></p>
-        : e.response && <div className="peek-answer"><p>{e.response === 'none' ? 'You haven’t answered yet.' : SAID[e.response]}</p><Answers said={e.response} onAnswer={a => respond(e, a)} /></div>}
+        : e.response && !account?.calendar && <div className="peek-answer"><p>{e.response === 'none' ? 'You haven’t answered yet.' : SAID[e.response]}</p><Answers said={e.response} onAnswer={a => respond(e, a)} /></div>}
       <p className="peek-row"><Icon name="clock" size={16} /><span className="selectable">{whenText(e)}{e.recurring && <small><Icon name="arrow_repeat_all" size={12} /> {e.repeat && e.repeat.every !== 'other' ? repeatText(e.repeat, weekStart) : 'Repeats'}</small>}</span></p>
       {e.location && <p className="peek-row"><Icon name="location" size={16} /><span className="selectable">{e.location}</span></p>}
       {e.organizer && e.isMeeting && <p className="peek-row"><Icon name="person" size={16} /><span className="selectable">{organizerName(e, account)}<small>Organizer</small></span></p>}
@@ -39,14 +40,14 @@ function Card({ event: e, anchor, focus }: { event: CalendarEvent; anchor: Eleme
         {people.slice(0, 6).map(a => <li key={a.address}><Avatar name={a.name} address={a.address} size={24} /><span className="selectable" title={a.address}>{a.name || a.address}</span><small className={a.response}>{MARK[a.response] && <Icon name={MARK[a.response]} size={12} />}{responseText(a.response)}</small></li>)}
         {people.length > 6 && <li className="quiet">and {people.length - 6} more</li>}
       </ul></div>}
-      {e.reminderMinutes !== null && <p className="peek-row"><Icon name="alert" size={16} /><span>{reminderText(e.reminderMinutes)}</span></p>}
+      {e.reminderMinutes !== null && !isShared(account) && <p className="peek-row"><Icon name="alert" size={16} /><span>{reminderText(e.reminderMinutes)}</span></p>}
       {e.notes.trim() && <p className="peek-row"><Icon name="note" size={16} /><span className="selectable peek-notes">{e.notes.trim()}</span></p>}
       <p className="peek-tags"><span>{SHOW_AS[e.showAs]}</span>{e.category && <span><i className="swatch" style={{ background: 'var(--c)', ...color(e) }} />{e.category}</span>}{accounts.length > 1 && account && <span>{accountLabel(account)}</span>}</p>
     </div>
     <div className="peek-foot">
       {link && <Button primary icon="open" onClick={() => void attempt(call('host.openLink', link))}>Join</Button>}
-      <Button primary={!link} icon="edit" data-autofocus onClick={() => void edit(e)}>Edit</Button>
-      <Button icon="delete" onClick={() => void remove(e)}>{e.cancelled ? 'Remove from calendar' : 'Delete'}</Button>
+      <Button primary={!link} icon="edit" data-autofocus onClick={() => void edit(e)}>{account?.calendar ? 'Open' : 'Edit'}</Button>
+      <Button icon="delete" disabled={Boolean(account?.calendar)} onClick={() => void remove(e)}>{e.cancelled ? 'Remove from calendar' : 'Delete'}</Button>
     </div>
   </Popup>;
 }

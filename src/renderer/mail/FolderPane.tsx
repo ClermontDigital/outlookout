@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { accountName, isShared, opensShared, ownAccounts } from '../../shared/accounts.ts';
 import type { Account, Folder } from '../../shared/types.ts';
 import { call, isMac } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
@@ -13,7 +14,7 @@ import { getUi, recall, remember, setUi, useUi } from './ui-state.ts';
 
 const FOLDER = 'application/x-outlookout-folder';
 /** One visible line of the tree. */
-type Line = { key: string; depth: number; label: string; icon?: string; open?: boolean; count?: number; folder?: Folder; account?: Account; all?: boolean; naming?: 'new' | 'rename' };
+type Line = { key: string; depth: number; label: string; icon?: string; open?: boolean; count?: number; folder?: Folder; account?: Account; all?: boolean; naming?: 'new' | 'rename' | 'mailbox' };
 
 export function FolderPane() {
   const accounts = useStore(s => s.accounts), folders = useStore(s => s.folders), current = useStore(s => s.query.folder), searching = useStore(s => !!s.query.search);
@@ -26,18 +27,18 @@ export function FolderPane() {
 
   const lines = useMemo(() => {
     const out: Line[] = [], open = (k: string) => !closed.has(k);
-    const favs = folders.filter(f => f.favorite), real = accounts.filter(isMailbox);
-    const inboxes = folders.filter(f => f.role === 'inbox' && real.some(a => a.id === f.accountId));
-    if (favs.length || real.length > 1) {
+    const favs = folders.filter(f => f.favorite), real = accounts.filter(isMailbox), own = ownAccounts(real);
+    const inboxes = folders.filter(f => f.role === 'inbox' && own.some(a => a.id === f.accountId));
+    if (favs.length || own.length > 1) {
       out.push({ key: 'favs', depth: 0, label: 'Favorites', open: open('favs') });
       if (open('favs')) {
-        if (real.length > 1) out.push({ key: 'all', depth: 1, label: 'All Inboxes', icon: 'mail_multiple', all: true, count: inboxes.reduce((n, f) => n + f.unread, 0) });
-        for (const f of favs) { const a = accounts.find(x => x.id === f.accountId); out.push({ key: `fav:${f.id}`, depth: 1, label: real.length > 1 && f.role && a ? `${f.name} – ${a.email || a.name}` : f.name, icon: folderIcon(f), folder: f, count: badge(f) }); }
+        if (own.length > 1) out.push({ key: 'all', depth: 1, label: 'All Inboxes', icon: 'mail_multiple', all: true, count: inboxes.reduce((n, f) => n + f.unread, 0) });
+        for (const f of favs) { const a = accounts.find(x => x.id === f.accountId); out.push({ key: `fav:${f.id}`, depth: 1, label: real.length > 1 && f.role && a ? `${f.name} – ${accountName(a)}` : f.name, icon: folderIcon(f), folder: f, count: badge(f) }); }
       }
     }
     for (const a of [...accounts].sort((x, y) => x.position - y.position)) {
       const key = `acc:${a.id}`;
-      out.push({ key, depth: 0, label: a.email || a.name, open: open(key), account: a });
+      out.push({ key, depth: 0, label: accountName(a), open: open(key), account: a, naming: naming?.kind === 'mailbox' && naming.id === a.id ? 'mailbox' : undefined });
       if (!open(key)) continue;
       const add = (nodes: Node[], depth: number) => { for (const { folder: f, children } of nodes) {
         const k = `f:${f.id}`, adding = naming?.kind === 'new' && naming.parentId === f.id;
@@ -55,6 +56,8 @@ export function FolderPane() {
   // A favourite and its folder are the same place; highlight the one that was clicked.
   const active = (lines.find(l => l.key === chosen && isCurrent(l)) ?? lines.find(l => isCurrent(l) && !l.key.startsWith('fav')) ?? lines.find(isCurrent))?.key;
   const tabStop = lines.some(l => l.key === focus) ? focus : active ?? lines[0]?.key;
+  // A folder that was opened from somewhere else, such as a mailbox that is new here, can be further down.
+  useEffect(() => { if (active) box.current?.querySelector(`[data-key="${active}"]`)?.scrollIntoView({ block: 'nearest' }); }, [active]);
 
   const go = (l: Line) => {
     clearTimeout(timers.current.go); setChosen(l.key);
@@ -77,7 +80,7 @@ export function FolderPane() {
     else if (k === 'ArrowRight') { if (l.open === false) toggle(l.key, true); else if (l.open) focusLine(lines[i + 1]); }
     else if (k === 'ArrowLeft') { if (l.open) toggle(l.key, false); else focusLine(lines.slice(0, i).findLast(p => p.depth < l.depth)); }
     else if (k === 'Enter' || k === ' ') { if (l.folder || l.all) go(l); else toggle(l.key); }
-    else if (k === 'F2' && l.folder && !l.folder.role) renameFolder(l.folder.id);
+    else if (k === 'F2' && l.folder && !l.folder.role) renameFolder(l.folder.id); else if (k === 'F2' && isShared(l.account)) setUi({ naming: { kind: 'mailbox', id: l.account!.id } });
     else if (k === 'Delete' && l.folder) void deleteFolder(l.folder.id);
     else if (k === 'Backspace') { /* must not archive the message in the list */ }
     else if (k.length === 1) {
@@ -89,7 +92,9 @@ export function FolderPane() {
 
   const menu = (l: Line): MenuItem[] => {
     const f = l.folder, a = l.account;
-    if (a) return [{ label: 'New folder…', icon: 'folder_add', run: () => newFolder(a.id, null) }, ...(a.kind === 'local' ? [] : ['separator' as const, { label: 'Send/receive this account', icon: 'arrow_sync', run: () => void attempt(call('sync.now', a.id)) }, { label: 'Account settings…', icon: 'settings', run: () => openDialog('options', { page: 'accounts', accountId: a.id }) }])];
+    if (a) return [{ label: 'New folder…', icon: 'folder_add', run: () => newFolder(a.id, null) }, ...(a.kind === 'local' ? [] : ['separator' as const, { label: 'Send/receive this account', icon: 'arrow_sync', run: () => void attempt(call('sync.now', a.id)) }, { label: 'Account settings…', icon: 'settings', run: () => openDialog('options', { page: 'accounts', accountId: a.id }) }]),
+      ...(isShared(a) ? ['separator' as const, { label: 'Rename', icon: 'edit', shortcut: 'F2', run: () => setUi({ naming: { kind: 'mailbox', id: a.id } }) }, { label: 'Close this mailbox…', icon: 'dismiss', run: () => void import('../dialogs/Accounts.tsx').then(m => m.removeAccount(a)) }] : []),
+      ...(opensShared(a) ? ['separator' as const, { label: 'Open shared mailbox…', icon: 'people_team', run: () => openDialog('shared-mailbox', { accountId: a.id }) }] : [])];
     if (!f) return [];
     return [
       { label: 'New folder…', icon: 'folder_add', run: () => { toggle(`f:${f.id}`, true); newFolder(f.accountId, f.id); } },
@@ -126,7 +131,7 @@ export function FolderPane() {
     <div className="mw-folder-tree" role="tree" aria-label="Mail folders" ref={box} data-pane="folders" onKeyDown={onKeyDown}>
       {lines.map(l => l.naming ? <NameBox key={l.key} line={l} /> :
         <div key={l.key} data-key={l.key} role="treeitem" aria-level={l.depth + 1} aria-expanded={l.open} aria-selected={l.key === active} tabIndex={l.key === tabStop ? 0 : -1}
-          aria-label={l.count ? `${l.label}, ${count(l.count)} ${l.folder && (l.folder.role === 'drafts' || l.folder.role === 'outbox') ? 'items' : 'unread'}` : l.label} title={l.account ? `${l.label}${l.account.status.message ? `\n${l.account.status.message}` : ''}` : undefined}
+          aria-label={l.count ? `${l.label}, ${count(l.count)} ${l.folder && (l.folder.role === 'drafts' || l.folder.role === 'outbox') ? 'items' : 'unread'}` : l.label} title={l.account ? `${l.label}${isShared(l.account) ? `\n${l.account.email}` : ''}${l.account.status.message ? `\n${l.account.status.message}` : ''}` : undefined}
           className={`mw-line${l.depth === 0 ? ' mw-top' : ''}${l.count ? ' mw-has-unread' : ''}${over === l.key ? ' mw-over' : ''}`} style={{ paddingLeft: l.depth === 0 ? 4 : 4 + l.depth * 14 }}
           draggable={!!l.folder && !l.folder.role} onDragStart={e => { dragged.current = l.folder!; e.dataTransfer.setData(FOLDER, String(l.folder!.id)); e.dataTransfer.effectAllowed = 'move'; }} onDragEnd={() => { dragged.current = null; setOver(null); }}
           onMouseMove={l.account ? undefined : e => { const n = e.currentTarget.querySelector<HTMLElement>('.mw-name'); e.currentTarget.title = n && n.scrollWidth > n.clientWidth ? l.label : ''; }}
@@ -136,7 +141,7 @@ export function FolderPane() {
           onDragLeave={() => { setOver(o => o === l.key ? null : o); clearTimeout(timers.current.open); }} onDrop={e => { if (droppable(l, e)) drop(l, e); }}>
           <span className="mw-twist" onClick={e => { if (l.open === undefined) return; e.stopPropagation(); toggle(l.key); }}>{l.open !== undefined && <Icon name="chevron_right" size={12} />}</span>
           {l.icon && <Icon name={l.icon} size={18} filled={l.key === active} />}
-          <span className="mw-name">{l.label}</span>{l.account && l.account.status.state === 'auth' && <Icon name="warning" size={14} className="mw-warn" />}
+          <span className="mw-name">{l.label}</span>{l.account && (l.account.status.state === 'auth' || l.account.status.state === 'error' && isShared(l.account)) && <Icon name="warning" size={14} className="mw-warn" />}
           {l.count ? <span className="mw-unread-count mw-num">{count(l.count)}</span> : null}
         </div>)}
       {!accounts.length && <Fragment><p className="mw-hint">No accounts yet.</p><button type="button" className="btn" onClick={() => openDialog('add-account', { firstRun: true })}>Add account</button></Fragment>}
@@ -153,11 +158,12 @@ function NameBox({ line }: { line: Line }) {
     const n = name.trim(), was = getUi().naming;
     setUi({ naming: null });
     if (!save || !n || n === line.label) return;
-    if (was?.kind === 'rename') await attempt(call('folders.rename', was.id, n));
+    if (was?.kind === 'mailbox') await attempt(call('accounts.update', was.id, { name: n }));
+    else if (was?.kind === 'rename') await attempt(call('folders.rename', was.id, n));
     else if (was) await attempt(call('folders.create', was.accountId, was.parentId, n));
   };
   return <div className="mw-line mw-naming" style={{ paddingLeft: 4 + line.depth * 14 }}><span className="mw-twist" />{line.icon && <Icon name={line.icon} size={18} />}
-    <input ref={ref} value={name} aria-label={line.naming === 'new' ? 'New folder name' : 'Folder name'} maxLength={200} onChange={e => setName(e.target.value)} onBlur={() => void finish(true)}
+    <input ref={ref} value={name} aria-label={{ new: 'New folder name', rename: 'Folder name', mailbox: 'Mailbox name' }[line.naming!]} maxLength={200} onChange={e => setName(e.target.value)} onBlur={() => void finish(true)}
       onKeyDown={e => {
         e.stopPropagation(); if (e.key !== 'Enter' && e.key !== 'Escape') return;
         const tree = e.currentTarget.closest('[role=tree]');

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Account, Address, Contact, ContactGroup, DirectoryPerson } from '../../shared/types.ts';
+import { isShared } from '../../shared/accounts.ts';
 import { domainOf } from '../../shared/people.ts';
 import { display, parseList, readable, same } from '../compose/addresses.ts';
 import { FIELD_LABELS, type FieldName } from '../compose/RecipientField.tsx';
@@ -26,7 +27,7 @@ function useBooks(): Book[] | null {
   const accounts = useStore(s => s.accounts), all = accounts.map(a => a.id).join(' '), [books, setBooks] = useState<Book[] | null>(null);
   useEffect(() => {
     let live = true;
-    const can = async (a: Account): Promise<Book | null> => { const open = a.email && !a.config.sharedFrom && (a.kind === 'graph' || a.kind === 'local') ? await call('accounts.can', a.id, 'directory').catch(() => a.kind === 'graph' ? 'yes' as const : 'no' as const) : 'no'; return open === 'no' ? null : { id: a.id, domain: domainOf(a.email), open }; };
+    const can = async (a: Account): Promise<Book | null> => { const open = a.email && !isShared(a) && (a.kind === 'graph' || a.kind === 'local') ? await call('accounts.can', a.id, 'directory').catch(() => a.kind === 'graph' ? 'yes' as const : 'no' as const) : 'no'; return open === 'no' ? null : { id: a.id, domain: domainOf(a.email), open }; };
     void Promise.all(accounts.map(can)).then(all => { if (live) setBooks([...Map.groupBy(all.filter(b => b !== null), b => b.domain).values()].map(same => same.find(b => b.open === 'yes') ?? same[0]!)); });
     return () => { live = false; };
   }, [all]);

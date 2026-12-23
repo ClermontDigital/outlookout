@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { accountName, isShared, ownAccounts, writableCalendars } from '../../shared/accounts.ts';
 import type { Account, Answer, CalendarEvent, Category, EventInput } from '../../shared/types.ts';
 import { contrast, parse } from '../../shared/themes.ts';
 import { ask } from '../dialogs/ask.tsx';
@@ -76,9 +77,10 @@ export function defaultSlot(date = cal.get().date): L.Span {
 }
 function draftFrom(slot: L.Span, patch: Partial<EventInput> = {}): EventInput | null {
   const { accounts } = app(), { hidden } = cal.get();
-  const account = accounts.find(a => !hidden.includes(a.id)) ?? accounts[0];
+  // Their own calendar, unless they are only looking at somebody else's.
+  const all = writableCalendars(accounts), own = ownAccounts(all), seen = (a: Account) => !hidden.includes(a.id), account = own.find(seen) ?? all.find(seen) ?? own[0];
   if (!account) { toast('Add an account first, so there is a calendar to save to.', { error: true }); return null; }
-  return { accountId: account.id, subject: '', location: '', notes: '', start: slot.start, end: slot.end, allDay: slot.allDay, showAs: slot.allDay ? 'free' : 'busy', category: '', reminderMinutes: slot.allDay ? 1080 : 15, attendees: [], repeat: null, ...patch };
+  return { accountId: account.id, subject: '', location: '', notes: '', start: slot.start, end: slot.end, allDay: slot.allDay, showAs: slot.allDay ? 'free' : 'busy', category: '', reminderMinutes: isShared(account) ? null : slot.allDay ? 1080 : 15, attendees: [], repeat: null, ...patch };
 }
 export function newEvent(patch: Partial<EventInput> = {}, slot = cal.get().slot ?? defaultSlot()) {
   const draft = draftFrom(slot, patch);
@@ -222,10 +224,9 @@ export function useEventColor() {
 
 export const isMine = (e: CalendarEvent, account?: Account) => Boolean(account?.email && e.organizer.toLowerCase().includes(account.email.toLowerCase()));
 /** The organizer as a person would say it. */
-export const organizerName = (e: CalendarEvent, account?: Account) => isMine(e, account) ? 'You' : e.attendees.find(a => a.address.toLowerCase() === e.organizer.toLowerCase())?.name || e.organizer;
+export const organizerName = (e: CalendarEvent, account?: Account) => isMine(e, account) ? isShared(account) ? account!.name : 'You' : e.attendees.find(a => a.address.toLowerCase() === e.organizer.toLowerCase())?.name || e.organizer;
 
-/** An account's calendar, contacts and tasks go by its address, as in the folder pane; two accounts can share a person's name. */
-export const accountLabel = (a: Account) => a.email || a.name;
+export const accountLabel = accountName;
 
 export const SHOW_AS: Record<CalendarEvent['showAs'], string> = { free: 'Free', tentative: 'Tentative', busy: 'Busy', oof: 'Out of office', elsewhere: 'Working elsewhere' };
 export const REMINDERS: [number | null, string][] = [[null, 'None'], [0, 'At start time'], [5, '5 minutes before'], [10, '10 minutes before'], [15, '15 minutes before'], [30, '30 minutes before'], [60, '1 hour before'], [120, '2 hours before'], [1080, '18 hours before'], [1440, '1 day before'], [2880, '2 days before'], [10080, '1 week before']];

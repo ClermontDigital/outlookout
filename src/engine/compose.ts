@@ -1,3 +1,4 @@
+import { isShared } from '../shared/accounts.ts';
 import type { Address, ComposeMode, Draft, DraftAttachment } from '../shared/types.ts';
 import { fileName } from '../shared/unsafe.ts';
 import { buildMail, esc, innerHtml, newMessageId, parseMail, previewOf, type Parsed, type Part } from './mime.ts';
@@ -37,7 +38,7 @@ export class Composer {
   }
 
   /** "Me" is whoever the mailbox belongs to: another account in the app can be another person. Mail kept only on this computer doesn't say whose it is. */
-  private mine(accountId: string) { const all = this.store.accounts(), own = all.find(a => a.id === accountId)?.email; return new Set((own ? [own] : all.map(a => a.email)).map(e => e.toLowerCase()).filter(Boolean)); }
+  private mine(accountId: string) { const all = this.store.accounts(), own = all.find(a => a.id === accountId)?.email; return new Set((own ? [own] : all.filter(a => !isShared(a)).map(a => a.email)).map(e => e.toLowerCase()).filter(Boolean)); }
   private async source(id: number) {
     const m = this.store.message(id), raw = m && this.store.raw(id);
     if (!m || !raw) throw new Error('This message is still downloading. Try again in a moment.');
@@ -61,7 +62,7 @@ export class Composer {
   async create(input: CreateInput): Promise<Draft> {
     const { store } = this, s = store.settings();
     const src = input.sourceId !== undefined && input.mode !== 'new' ? await this.source(input.sourceId) : null;
-    const accounts = store.accounts();
+    const accounts = store.accounts().filter(a => !isShared(a));
     const accountId = input.accountId ?? src?.m.accountId ?? (accounts.find(a => a.kind !== 'local') ?? accounts[0]!).id;
     const d: Data = { mode: input.mode, sourceId: input.sourceId ?? null, to: input.to ?? [], cc: [], bcc: [], subject: '', html: '', importance: 1, readReceipt: false, savedAt: 0 };
     if (input.mailto) Object.assign(d, readMailto(input.mailto));

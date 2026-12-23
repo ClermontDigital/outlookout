@@ -1,3 +1,4 @@
+import { isShared } from '../shared/accounts.ts';
 import type { Rule, RuleInput } from '../shared/types.ts';
 import type { MailStore, MessageRec } from './store/mailstore.ts';
 import type { Row } from './store/db.ts';
@@ -67,6 +68,7 @@ export class Rules {
   run(id: number, folderId: number): number {
     const r = this.list().find(x => x.id === id); if (!r) return 0;
     if (this.lost(r)) throw new Error(`The folder for “${r.name}” has been deleted. Choose another one first.`);
+    if (isShared(this.store.account(this.store.folder(folderId).accountId))) throw new Error('Your rules only sort your own mail. Other people work in this mailbox too.');
     return this.store.aside(() => {
       let n = 0;
       for (const { id: mid } of this.store.db.all<{ id: number }>('SELECT id FROM messages WHERE folder_id=?', folderId)) { const m = this.store.message(mid); if (m && this.matches(r, m, '') && this.act(r, m)) n++; }
