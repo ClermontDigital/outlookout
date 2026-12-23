@@ -154,7 +154,7 @@ export class GraphHttp {
         const got = new Map<string, any>(r.responses.map((x: any) => [String(x.id), x]));
         for (const i of group) {
           const x = got.get(String(i)), reply: Reply = { status: x?.status ?? 504, headers: new Headers(x?.headers ?? {}), body: x?.body ?? null };
-          if (busy(reply.status) && n < TRIES - 1) { again.push(i); pause = Math.max(pause, wait(reply.headers) ?? backoff(n)); } else out[i] = reply;
+          if ((busy(reply.status) && n < TRIES - 1) || (calls[i]!.method === 'GET' && (reply.status === 500 || reply.status === 502) && n < FAULT_TRIES - 1)) { again.push(i); pause = Math.max(pause, wait(reply.headers) ?? backoff(n)); } else out[i] = reply;
         }
       }
       todo = again; n++;

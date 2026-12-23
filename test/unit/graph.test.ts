@@ -273,6 +273,65 @@ test('a server that keeps losing our place is asked again only after a pause, an
   }
 });
 
+test('which folder is which is only settled by a clear answer', async t => {
+  const busy = { status: 503, headers: { 'Retry-After': '0' }, body: { error: { code: 'ServiceUnavailable' } } }, broken = { status: 500, body: { error: { code: 'InternalServerError' } } };
+  for (const [name, role, fault, times] of [['inbox', 'inbox', broken, 1], ['inbox', 'inbox', broken, 3], ['deleteditems', 'trash', busy, 6], ['sentitems', 'sent', busy, 6], ['drafts', 'drafts', broken, 3], ['archive', 'archive', busy, 6]] as const) {
+    const c = await connect(t), { server, store } = c, a = server.add(name), b = server.add('inbox'); await c.sync();
+    const id = c.folder(role).id;
+    c.reopen(); server.fail(new RegExp(`mailFolders/${name}\\?`), fault, times);
+    if (times === 1) await c.sync(); else { await assert.rejects(c.sync(), kind('retry')); assert.deepEqual(server.faults.map(f => f.times), [0]); await c.sync(); }
+    assert.deepEqual([c.folder(role).id, c.folder(role).remoteId, c.msg(a)!.folderId], [id, server.folder(name).id, id], name);
+    store.remove([c.msg(b)!.id]); await c.sync(); await c.sync(true);
+    assert.deepEqual([server.in('deleteditems').some(m => m.key === b), c.msg(b)!.folderId], [true, c.folder('trash').id]);
+    assert.equal(store.folders(c.account).filter(f => f.role === role).length, 1);
+  }
+});
+
+test('an Archive folder made later is recognised, whatever it is called, and so is one asked for here meanwhile', async t => {
+  const c = await connect(t), { server, store } = c; server.folders.delete(server.folder('archive').id);
+  const [a, b] = [server.add('inbox'), server.add('inbox')]; await c.sync();
+  // Filed here first, while the server is out of reach; made there meanwhile by another device.
+  store.archive([c.msg(a)!.id]); const mine = c.folder('archive').id; assert.equal(c.folder('archive').remoteId, null);
+  const made = server.addFolder('Archiv', null, { known: 'archive' }), old = server.add('archive');
+  await c.sync(); await c.sync();
+  assert.deepEqual([c.folder('archive').id, c.folder('archive').remoteId, store.folders(c.account).filter(f => /archiv/i.test(f.name)).length], [mine, made.id, 1]);
+  assert.deepEqual(server.in('archive').map(m => m.key).sort(), [a, old].sort()); assert.deepEqual(c.in('archive').length, 2);
+  store.archive([c.msg(b)!.id]); await c.sync(); assert.equal(server.in('archive').length, 3);
+  // The same, but it was known here as an ordinary folder before it became the Archive.
+  const d = await connect(t); d.server.folders.delete(d.server.folder('archive').id); const f = d.server.addFolder('Old mail'), k = d.server.add('Old mail'); await d.sync();
+  assert.equal(d.folder('Old mail').role, null); f.known = 'archive'; await d.sync();
+  assert.deepEqual([d.folder('archive').name, d.msg(k)!.folderId], ['Old mail', d.folder('archive').id]);
+});
+
+test('a second Deleted Items left by an earlier mix-up is joined with the real one, and what went missing in it is found', async t => {
+  const c = await connect(t), { server, store } = c, a = server.add('inbox'), b = server.add('deleteditems'); await c.sync();
+  // As it was left: the server's folder has lost its role, there is one of our own, and mail moved into that never left the Inbox there.
+  store.db.run('UPDATE folders SET role=NULL WHERE id=?', c.folder('trash').id); const own = store.role(c.account, 'trash').id;
+  store.db.run('UPDATE messages SET folder_id=? WHERE id=?', own, c.msg(a)!.id);
+  await c.sync(); await c.sync();
+  assert.equal(store.folders(c.account).filter(f => /deleted/i.test(f.name)).length, 1);
+  assert.deepEqual([c.in('trash').map(m => m.id), c.in('inbox').map(m => m.id)], [[c.msg(b)!.id], [c.msg(a)!.id]]);
+});
+
+test('mail filed into a folder that isn\'t on the server yet: the folder is made, or the mail stays visibly where it is', async t => {
+  const full = { status: 507, body: { error: { code: 'ErrorQuotaExceeded' } } };
+  for (const again of [false, true]) {
+    const c = await connect(t), { server, store } = c, keys = [1, 2, 3].map(() => server.add('inbox')), other = server.add('inbox'); await c.sync();
+    server.fail(/POST \/me\/mailFolders$/, full, again ? Infinity : 1);
+    const top = store.createFolder(c.account, null, 'Clients').id, sub = store.createFolder(c.account, top, 'Invoices').id;
+    if (!again) await c.flush(); // the outer one was refused, but making the inner one has made both
+    store.setRead([c.msg(other)!.id], true); store.move(keys.map(k => c.msg(k)!.id), sub); await c.sync(); await c.sync();
+    assert.equal(server.messages.get(other)!.props.isRead, true, 'what was waiting along with it went through');
+    for (const k of keys) assert.equal(server.folders.get(server.messages.get(k)!.folder)!.name, store.folder(c.msg(k)!.folderId).name);
+    assert.equal(c.msg(keys[0]!)!.folderId, again ? c.folder('inbox').id : sub); assert.equal(store.pendingOps(c.account), 0);
+    assert.equal(c.refused.filter(r => r.startsWith('move')).length, again ? 3 : 0);
+  }
+  // Deleted on another device just as mail was filed into it here.
+  const c = await connect(t), { server, store } = c, k = server.add('inbox'); server.addFolder('Going'); await c.sync();
+  store.move([c.msg(k)!.id], c.folder('Going').id); const op = store.nextOp(c.account)!; store.db.run('DELETE FROM folders WHERE id=?', c.folder('Going').id); assert.ok(op);
+  await c.sync(); await c.sync(); assert.equal(c.msg(k)!.folderId, c.folder('inbox').id);
+});
+
 test('changes that leave the counts as they were show up too', async t => {
   const c = await connect(t), { server, store } = c; for (const f of ['Work', 'Old', 'Open']) server.addFolder(f);
   const [a, b, x, o] = [server.add('Work'), server.add('Old'), server.add('Old'), server.add('Open')], d = server.add('drafts', { isDraft: true, subject: 'v0' }); await c.sync();

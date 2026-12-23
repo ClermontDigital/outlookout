@@ -3,7 +3,7 @@ import { MailError, type Context, type Envelope, type Provider } from '../provid
 import { sha256 } from '../store/content.ts';
 import type { Row } from '../store/db.ts';
 import type { FolderRec, MessageRec, Op, OpKind, RemoteFolder, RemoteMessage, RemoteState } from '../store/mailstore.ts';
-import { busy, GraphError, GraphHttp, sleep, type Call, type GraphOptions, type Reply } from './graph-http.ts';
+import { busy, GraphError, GraphHttp, sleep, toError, type Call, type GraphOptions, type Reply } from './graph-http.ts';
 import { asJson, fileJson, flagStatus, header, isSealed, split } from './graph-mime.ts';
 import { GraphPim } from './graph-pim.ts';
 
@@ -50,7 +50,7 @@ export class GraphProvider implements Provider {
   private started = Date.now();
   private seen = new Map<number, Set<string>>();
   private counts = new Map<string, string>();
-  private known: Map<string, string> | null = null;
+  private known = new Map<string, string>();
   private expected = 0;
   private later: Set<string> | null = null;
   private early = new Set<number>();
@@ -309,11 +309,12 @@ export class GraphProvider implements Provider {
   // ---- folders ----------------------------------------------------------------------------------------
   /** Read the whole folder tree. Anything short of all of it is thrown away, since a missing folder means a deleted one. */
   private async folders() {
-    if (!this.known || !this.known.has('archive')) {
-      const names = [...WELL_KNOWN.map(w => w[1]), ...SKIPPED], r = await this.http.batch(names.map(n => ({ method: 'GET', url: `/me/mailFolders/${n}?$select=id` })));
-      this.known = new Map(names.flatMap((n, i) => r[i]!.status === 200 ? [[n, r[i]!.body.id as string]] : []));
-    }
-    const skip = new Set(SKIPPED.map(n => this.known!.get(n))), roles = new Map(WELL_KNOWN.map(([role, n]) => [this.known!.get(n), role]));
+    // Not every mailbox has them all, and one may be made later, so those we don't have are asked for each time.
+    const names = [...WELL_KNOWN.map(w => w[1]), ...SKIPPED].filter(n => !this.known.has(n)), asked = await this.http.batch(names.map(n => ({ method: 'GET', url: `/me/mailFolders/${n}?$select=id` })));
+    // Only "there is no such folder" may count as that. A wrong guess here gives a second Deleted Items, and mail filed there goes nowhere.
+    for (const x of asked) if (x.status !== 200 && (x.status < 400 || x.status >= 500 || ['auth', 'retry'].includes(toError(x).kind))) throw new GraphError('retry', 'Microsoft 365 is busy. Trying again shortly.', { status: x.status, retryAfter: toError(x).retryAfter });
+    names.forEach((n, i) => { if (asked[i]!.status === 200) this.known.set(n, asked[i]!.body.id); });
+    const skip = new Set(SKIPPED.map(n => this.known.get(n))), roles = new Map(WELL_KNOWN.map(([role, n]) => [this.known.get(n), role]));
     const found: any[] = [], add = (list: any[]) => { const ok = list.filter(f => !skip.has(f.id) && !/searchfolder/i.test(f['@odata.type'] ?? '')); found.push(...ok); return ok.filter(f => f.childFolderCount > 0); };
     const top = await this.http.all(`/me/mailFolders?${FOLDER_FIELDS}`);
     for (let parents = add(top); parents.length;) {
@@ -325,13 +326,18 @@ export class GraphProvider implements Provider {
       }
       parents = next;
     }
-    if (!this.known.get('inbox') || !found.some(f => f.id === this.known!.get('inbox'))) throw new GraphError('retry', 'Microsoft 365 didn\'t return the folder list. Trying again shortly.', { code: 'noInbox' });
+    if (!this.known.get('inbox') || !found.some(f => f.id === this.known.get('inbox'))) throw new GraphError('retry', 'Microsoft 365 didn\'t return the folder list. Trying again shortly.', { code: 'noInbox' });
     await this.missing(found, skip);
     if (!this.known.has('archive')) { const a = top.find(f => /^archive$/i.test(f.displayName)); if (a) roles.set(a.id, 'archive'); }
     this.counts = new Map(found.map(f => [f.id, `${f.totalItemCount}/${f.unreadItemCount}`]));
     this.expected = found.reduce((n, f) => n + f.totalItemCount, 0);
     this.walked = Date.now();
     this.store.syncFolders(this.id, found.map((f): RemoteFolder => ({ remoteId: f.id, parentRemoteId: f.parentFolderId ?? null, name: f.displayName, role: roles.get(f.id) ?? null })));
+    // One of ours that was waiting to be made there, and has been made by someone else.
+    for (const f of this.store.folders(this.id)) {
+      const twin = f.role && f.role !== 'outbox' && !f.remoteId && this.find(f.role), { db } = this.store; if (!twin) continue;
+      if (f.total || f.favorite || db.get("SELECT 1 FROM folders WHERE parent_id=? UNION ALL SELECT 1 FROM ops WHERE account_id=? AND ? IN (json_extract(payload,'$.to'), json_extract(payload,'$.folderId'))", f.id, this.id, f.id)) this.linkFolder(f.id, twin.remoteId!); else db.run('DELETE FROM folders WHERE id=?', f.id);
+    }
   }
   /** Losing a folder means losing the mail in it, so if one we know isn't listed, ask for it by name before believing that. */
   private async missing(found: any[], skip: Set<string | undefined>) {
@@ -340,26 +346,26 @@ export class GraphProvider implements Provider {
     const r = await this.http.batch(lost.map(f => ({ method: 'GET', url: `/me/mailFolders/${enc(f.remoteId!)}?${FOLDER_FIELDS.replace('$top=100&', '')}` })));
     if (r.some(x => x.status !== 200 && x.status !== 404)) throw new GraphError('retry', 'Microsoft 365 is busy. Trying again shortly.', { code: 'folderUnsure' });
     // Deleted folders may still answer for a while, but from a place that isn't part of the tree.
-    listed.add(found.find(f => f.id === this.known!.get('inbox')).parentFolderId);
+    listed.add(found.find(f => f.id === this.known.get('inbox')).parentFolderId);
     let there = r.filter(x => x.status === 200 && !skip.has(x.body.id)).map(x => x.body);
     for (let n = -1; n !== there.length;) { n = there.length; there = there.filter(f => { if (!listed.has(f.parentFolderId)) return true; listed.add(f.id); found.push(f); return false; }); }
   }
   private linkFolder(id: number, remoteId: string) {
     const { db } = this.store;
     db.tx(() => {
-      const twin = db.get<Row>('SELECT id FROM folders WHERE account_id=? AND remote_id=? AND id<>?', this.id, remoteId, id);
-      if (twin) { db.run('UPDATE messages SET folder_id=? WHERE folder_id=?', id, twin.id); db.run('UPDATE folders SET parent_id=? WHERE parent_id=?', id, twin.id); db.run('DELETE FROM folders WHERE id=?', twin.id); }
-      db.run('UPDATE folders SET remote_id=?, complete=0, cursor=NULL WHERE id=?', remoteId, id);
+      const twin = db.get<Row>('SELECT id, name FROM folders WHERE account_id=? AND remote_id=? AND id<>?', this.id, remoteId, id);
+      if (twin) { db.run('UPDATE messages SET folder_id=? WHERE folder_id=?', id, twin.id); db.run('UPDATE folders SET parent_id=? WHERE parent_id=?', id, twin.id); db.run("UPDATE ops SET payload=json_set(payload,'$.to',?) WHERE account_id=? AND json_extract(payload,'$.to')=?", id, this.id, twin.id); db.run('DELETE FROM folders WHERE id=?', twin.id); }
+      db.run('UPDATE folders SET remote_id=?, name=COALESCE(?,name), complete=0, cursor=NULL WHERE id=?', remoteId, twin?.name ?? null, id);
     });
   }
-  /** The server's id for one of our folders. The Archive folder is made the first time it's needed, as Outlook does. */
+  /** The server's id for one of our folders, which is made there if it isn't yet. The Archive folder too is made the first time it's needed, as Outlook does. */
   private async folderId(id: number): Promise<string | null> {
     const f = this.rec(id);
     if (!f || f.remoteId) return f?.remoteId ?? null;
     const known = WELL_KNOWN.find(w => w[0] === f.role)?.[1];
-    if (!known) return null;
     let rid: string;
-    try { rid = (await this.http.get(`/me/mailFolders/${known}?$select=id`)).id; }
+    if (!known) rid = await this.makeFolder(f.parentId ? await this.folderId(f.parentId) : null, f.name);
+    else try { rid = (await this.http.get(`/me/mailFolders/${known}?$select=id`)).id; }
     catch (e) { if (f.role !== 'archive' || (e as MailError).kind !== 'gone') throw e; rid = await this.makeFolder(null, f.name); }
     this.linkFolder(id, rid);
     return rid;
@@ -395,7 +401,7 @@ export class GraphProvider implements Provider {
     const group = [{ op, ...first }], taken = new Set([first.rid]);
     for (const r of this.store.db.all<Row>('SELECT * FROM ops WHERE account_id=? AND id>? ORDER BY id LIMIT 19', this.id, op.id)) {
       const next: Op = { id: r.id, accountId: r.account_id, kind: r.kind, messageId: r.message_id, remoteKey: r.remote_key, payload: JSON.parse(r.payload), attempts: r.attempts, created: r.created };
-      const c = await this.callFor(next);
+      const c = await this.callFor(next).catch(() => null); // it gets its own turn, and its own answer
       if (!c || taken.has(c.rid)) break;
       group.push({ op: next, ...c }); taken.add(c.rid);
     }
@@ -421,7 +427,9 @@ export class GraphProvider implements Provider {
     if (op.kind === 'answered') { const f = p.how === 'forwarded'; return patch({ singleValueExtendedProperties: [{ id: 'Integer 0x1081', value: f ? '104' : '102' }, { id: 'SystemTime 0x1082', value: new Date(op.created).toISOString() }, { id: 'Integer 0x1080', value: f ? '262' : '261' }] }); }
     if (op.kind === 'delete') return { rid, call: this.noPurge ? { method: 'DELETE', url } : { method: 'POST', url: `${url}/permanentDelete` } };
     const to = await this.folderId(p.to);
-    return to ? { rid, call: { method: 'POST', url: `${url}/move`, body: { destinationId: to } } } : null; // folder deleted here since; a later change says where the message went
+    if (to) return { rid, call: { method: 'POST', url: `${url}/move`, body: { destinationId: to } } };
+    this.lookAgain([rid]); // folder deleted since. Here: a later change says where the message went. Elsewhere: it is still where it was
+    return null;
   }
   private async single(op: Op, rid: string, call: Call) {
     if (op.kind === 'delete') return this.purge(rid);
@@ -476,12 +484,7 @@ export class GraphProvider implements Provider {
         if (id && !this.store.db.get('SELECT 1 FROM messages WHERE account_id=? AND remote_id=?', this.id, id)) await this.discard(id, true);
         return;
       }
-      case 'folder-create': {
-        const f = this.rec(p.folderId);
-        if (!f || f.remoteId) return;
-        const parent = f.parentId ? await this.folderId(f.parentId) : null;
-        return this.linkFolder(f.id, await this.makeFolder(parent, f.name));
-      }
+      case 'folder-create': await this.folderId(p.folderId); return;
       case 'folder-rename': {
         const rid = op.remoteKey ?? this.rec(p.folderId)?.remoteId;
         if (rid) try { await this.http.call('PATCH', `/me/mailFolders/${enc(rid)}`, { body: { displayName: p.name } }); }
