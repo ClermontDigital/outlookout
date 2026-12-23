@@ -406,7 +406,7 @@ async function pretend(answers: Record<string, unknown>) {
 test('people picked from the address book, dragged to Cc, and a new From are all saved', async () => {
   const { w, id } = await open({ mode: 'new' });
   await w.getByRole('button', { name: 'To…' }).click();
-  await w.locator('.names [role=option]').first().click(); await w.locator('.names [role=option]').nth(2).click({ modifiers: [MOD] });
+  const people = w.locator('.names [role=option]').filter({ hasNotText: 'Group,' }); await people.first().click(); await people.nth(2).click({ modifiers: [MOD] });
   await w.getByRole('button', { name: 'To →' }).click(); await w.getByRole('button', { name: 'OK', exact: true }).click();
   assert.equal(await w.locator('.cw-token').count(), 2);
   await w.locator('.cw-token').first().dragTo(w.getByRole('combobox', { name: 'Cc', exact: true }));
@@ -417,6 +417,20 @@ test('people picked from the address book, dragged to Cc, and a new From are all
   await w.getByRole('tab', { name: 'Options' }).click(); await w.locator('.ribbon').getByRole('button', { name: 'Discard' }).click();
   await w.locator('dialog[open]').getByRole('button', { name: 'Discard' }).click(); await gone(w);
   await until('the draft to go', async () => !await exists(id));
+});
+
+test('a group is chosen like a person, and everyone in it is added once', async () => {
+  const p = (name: string) => ({ name, address: `${name.toLowerCase()}@example.com` }), id = (await call<{ id: number }>(main, 'groups.save', { name: 'Quarry visit', members: [p('Ana'), p('Ben'), p('Cleo')] })).id;
+  const { w } = await open({ mode: 'new', to: [p('Ben')] }), box = (n: string) => w.getByRole('combobox', { name: n, exact: true }), tokens = (n: string) => w.locator('.cw-row').filter({ has: box(n) }).locator('.cw-token').evaluateAll(all => all.map(e => e.getAttribute('aria-label')!.split(' ')[0]));
+  // From the suggestions, while typing.
+  await box('To').pressSequentially('visi'); await w.getByRole('option', { name: /Quarry visit.*3 people: Ana, Ben, Cleo/ }).waitFor(); await w.keyboard.press('ArrowUp'); await w.keyboard.press('Enter');
+  assert.deepEqual(await tokens('To'), ['Ben', 'Ana', 'Cleo'], 'who was there already isn\'t added again');
+  // By its whole name, without waiting for anything.
+  await box('Cc').fill('quarry VISIT'); await w.keyboard.press(';'); await until('the group', async () => (await tokens('Cc')).join() === 'Ana,Ben,Cleo');
+  // From the address book.
+  await w.getByRole('button', { name: 'Cc…' }).click(); await w.getByRole('combobox', { name: 'Search your address book' }).fill('quarry'); const row = w.locator('.names [role=option]', { hasText: 'Quarry visit' }); await row.getByText('Group, 3 people').waitFor(); await row.click();
+  await w.getByRole('button', { name: 'Bcc →' }).click(); await w.getByRole('button', { name: 'OK', exact: true }).click(); await until('Bcc', async () => (await tokens('Bcc')).join() === 'Ana,Ben,Cleo');
+  await call(main, 'groups.delete', id); await w.close({ runBeforeUnload: false });
 });
 
 test('the signature follows the From account, unless the person changed it or took it out', async () => {

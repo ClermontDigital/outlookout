@@ -88,6 +88,8 @@ export interface Contact {
   emails: string[]; phones: { label: string; number: string }[]; address: string; notes: string;
 }
 export type ContactInput = Omit<Contact, 'id'> & { id?: number };
+/** People who are written to together. Kept on this computer, for all accounts. */
+export interface ContactGroup { id: number; name: string; members: Address[] }
 
 export interface Attendee { name: string; address: string; response: 'none' | 'accepted' | 'tentative' | 'declined' | 'organizer' }
 

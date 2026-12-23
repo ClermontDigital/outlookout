@@ -121,12 +121,14 @@ export class MailStore {
   }
   categories(): T.Category[] { return JSON.parse(this.kv('categories') ?? 'null') ?? DEFAULT_CATEGORIES; }
   setCategories(c: T.Category[]) { this.setKv('categories', JSON.stringify(c)); this.saveProfile(); }
+  groups(): T.ContactGroup[] { return JSON.parse(this.kv('groups') ?? '[]'); }
+  setGroups(g: T.ContactGroup[]) { this.setKv('groups', JSON.stringify(g)); this.saveProfile(); this.onChange({ contacts: true }); }
 
   /** Accounts, folders and settings in a small readable file, so even total loss of the index doesn't mean setting up again. */
   saveProfile() {
     const all = (t: string) => this.db.all(`SELECT * FROM ${t}`);
     // The index already has it, so not being able to write this copy just now must not make the action itself fail.
-    try { writeAtomic(this.profileFile, JSON.stringify({ version: 1, accounts: all('accounts'), folders: this.db.all('SELECT id, account_id, parent_id, name, role, remote_id, position, favorite, complete FROM folders'), rules: all('rules'), kv: this.db.all("SELECT * FROM kv WHERE key IN ('settings','categories','removed-accounts')") }, null, 1)); this.profileWaiting = false; }
+    try { writeAtomic(this.profileFile, JSON.stringify({ version: 1, accounts: all('accounts'), folders: this.db.all('SELECT id, account_id, parent_id, name, role, remote_id, position, favorite, complete FROM folders'), rules: all('rules'), kv: this.db.all("SELECT * FROM kv WHERE key IN ('settings','categories','groups','removed-accounts')") }, null, 1)); this.profileWaiting = false; }
     catch (e) { this.profileWaiting = true; console.error('could not save the account list copy', (e as Error).message); }
   }
   private profileWaiting = false;

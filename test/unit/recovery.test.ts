@@ -146,6 +146,12 @@ test('with index and backups gone, folders keep their place, name and favourites
   assert.equal(new Rules(s).list()[0]!.enabled, true); s.close();
 });
 
+test('groups of people are still there with index and backups gone', async t => {
+  const dir = temp(t); let s = new MailStore(dir); s.setGroups([{ id: 5, name: 'Crew', members: [{ name: 'Ana', address: 'ana@example.com' }] }]); s.saveBodies([{ id: s.insert(s.localId(), s.role(s.localId(), 'inbox').id, { ...mail(1), remoteId: null }), raw: raw(1) }]); s.close();
+  for (const f of ['mail.db', 'search.db']) rmSync(path.join(dir, f));
+  s = new MailStore(dir); await s.reconcile(summarize); assert.deepEqual(s.groups(), [{ id: 5, name: 'Crew', members: [{ name: 'Ana', address: 'ana@example.com' }] }]); s.close();
+});
+
 test('a removed account leaves nothing behind: not in the index, the backups, the search file or the mail files', async t => {
   const dir = temp(t), e = createEngine({ dataDir: dir, emit: () => {}, encrypt: async x => x, decrypt: async x => x, openUrl: async () => {}, onFatal: x => { throw x; } }), s = e.store;
   const id = s.addAccount({ kind: 'graph', email: 'gone@example.com', name: 'Me', config: {}, secret: 'TOKENTOKEN' }), inbox = s.role(id, 'inbox').id; keep(s, 5);

@@ -72,6 +72,10 @@ export interface EngineApi {
   'contacts.save': (c: T.ContactInput) => T.Contact;
   'contacts.delete': (id: number) => void;
   'contacts.suggest': (prefix: string) => T.Address[];
+  'groups.list': () => T.ContactGroup[];
+  /** Without an id it is new. */
+  'groups.save': (g: Omit<T.ContactGroup, 'id'> & { id?: number }) => T.ContactGroup;
+  'groups.delete': (id: number) => void;
 
   'events.range': (start: number, end: number) => T.CalendarEvent[];
   'events.save': (e: T.EventInput) => T.CalendarEvent;

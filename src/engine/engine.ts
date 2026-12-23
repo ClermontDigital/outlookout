@@ -276,7 +276,7 @@ export function createEngine(o: EngineOptions) {
     'body.print': async ids => { await arrived(ids); const docs: string[] = []; for (const id of ids) docs.push(await api['body.html'](id, { print: true })); return together(docs); },
     'body.part': async (id, cid) => { const f = composer.file(id, cid); if (f) return f; const p = await parsed(id, p => p.parts.find(x => x.cid === cid)); return p ? { mime: p.mime, data: p.data } : null; },
 
-    'contacts.list': s => pim.contacts(s), 'contacts.save': c => pim.saveContact(c), 'contacts.delete': id => pim.deleteContact(id), 'contacts.suggest': p => pim.suggest(p),
+    'contacts.list': s => pim.contacts(s), 'contacts.save': c => pim.saveContact(c), 'contacts.delete': id => pim.deleteContact(id), 'contacts.suggest': p => pim.suggest(p), 'groups.list': () => pim.groups(), 'groups.save': g => pim.saveGroup(g), 'groups.delete': id => pim.deleteGroup(id),
     'events.range': (a, b) => pim.events(a, b), 'events.save': e => pim.saveEvent(e), 'events.delete': id => pim.deleteEvent(id),
     'invites.respond': async (messageId, response) => {
       const m = store.message(messageId)!, a = store.account(m.accountId), { calendar, invite } = await need(messageId, p => ({ calendar: p.calendar, invite: p.calendar && readInvite(p.calendar) }));

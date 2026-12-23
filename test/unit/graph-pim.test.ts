@@ -85,6 +85,16 @@ test('reminders come up once, again after a change of time, and never for what i
   assert.equal(pim.dueReminders(at(4, 9, 30) + MIN).length, 0);
 });
 
+test('groups: everyone once, a name of its own, and undoing a delete never replaces a newer group', () => {
+  const { pim, store } = fresh('imap'), p = (address: string, name = '') => ({ name, address }), names = () => pim.groups().map(g => g.name).sort();
+  const crew = pim.saveGroup({ name: '  Field   crew ', members: [p('ana@example.com', 'Ana'), p(' ANA@example.com '), p('ben@example.com')] });
+  assert.equal(crew.name, 'Field crew'); assert.deepEqual(crew.members.map(m => m.address), ['ANA@example.com', 'ben@example.com']);
+  assert.throws(() => pim.saveGroup({ name: 'field CREW', members: [p('x@example.com')] }), /already a group called/); assert.throws(() => pim.saveGroup({ name: ' ', members: [p('x@example.com')] }), /a name/); assert.throws(() => pim.saveGroup({ name: 'Nobody', members: [p(' ')] }), /at least one person/);
+  assert.equal(pim.saveGroup({ ...crew, name: 'Field Crew' }).id, crew.id); assert.deepEqual(names(), ['Field Crew']);
+  pim.deleteGroup(crew.id); const next = pim.saveGroup({ name: 'Family', members: [p('x@example.com')] }); assert.notEqual(next.id, crew.id);
+  pim.saveGroup(crew); assert.deepEqual(names(), ['Family', 'Field crew']); assert.ok(!store.nextOp(store.accounts().find(a => a.kind === 'imap')!.id), 'nothing for the server');
+});
+
 test('suggestions put the people written to most first and merge contacts', () => {
   const { pim, store, account } = fresh();
   for (let i = 0; i < 9; i++) store.remember({ name: 'Dana Swope', address: 'dana@contoso.com' });
