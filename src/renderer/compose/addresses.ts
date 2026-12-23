@@ -1,6 +1,7 @@
 import type { Address, ContactGroup } from '../../shared/types.ts';
 
-export interface Token extends Address { key: number }
+/** choices: a name that several people have, until somebody says who is meant. */
+export interface Token extends Address { key: number; choices?: Address[] }
 let next = 1;
 /** Marks that make text run backwards. They have no place in a name, and can dress up one address as another. */
 const TURN = /[\u202A-\u202E\u2066-\u2069]/g;

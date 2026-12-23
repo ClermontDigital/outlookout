@@ -3,6 +3,7 @@ import { call } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { Avatar, Button, Field } from '../lib/ui.tsx';
 import { AttendeeField, isEmail } from '../calendar/pickers.tsx';
+import { lookingUp } from './lookup.tsx';
 import type { Attendee } from '../../shared/types.ts';
 import { plural } from '../mail/format.ts';
 import { asPerson, contacts, editContact, email, form, leaveForm, meet, people, removeContact, type Group } from './store.ts';
@@ -33,7 +34,8 @@ export function GroupForm({ initial }: { initial: Omit<Group, 'id'> & { id?: num
   const change = (f: () => void) => { form.dirty = true; setFailed(''); f(); };
   const bad = members.find(m => !isEmail(m.address)), who = !members.length ? 'Add at least one person.' : bad ? `“${bad.address}” isn’t an email address. Remove it, or choose the person from the list that shows while you type.` : '';
   async function save(e?: FormEvent) {
-    e?.preventDefault(); setTried(true);
+    e?.preventDefault(); const at = e?.currentTarget as HTMLFormElement | undefined, names = bad && lookingUp(); if (names) { await names; setTimeout(() => at?.requestSubmit()); return; }
+    setTried(true);
     if (!name.trim() || who) { document.querySelector<HTMLElement>(name.trim() ? '.person-form .tokens input' : '.person-form [name=name]')?.focus(); return; }
     setSaving(true);
     try { const saved = asPerson(await call('groups.save', { id: initial.id && -initial.id, name, members })); form.dirty = false; contacts.put(saved, initial.id); people.set({ editing: null, selected: saved.id }); }

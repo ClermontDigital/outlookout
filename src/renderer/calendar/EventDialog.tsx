@@ -6,6 +6,7 @@ import { attempt, useStore } from '../lib/store.ts';
 import { Button, Dialog } from '../lib/ui.tsx';
 import { Answers, SAID } from './Answers.tsx';
 import * as L from './layout.ts';
+import { lookingUp } from '../people/lookup.tsx';
 import { AttendeeField, DateField, TimeField, isEmail } from './pickers.tsx';
 import { dayFrom, follow, repeatText } from './repeat.ts';
 import { RepeatFields } from './RepeatFields.tsx';
@@ -38,6 +39,7 @@ function Form({ event, draft, part }: Editor) {
 
   async function save(ev?: FormEvent) {
     ev?.preventDefault();
+    const names = wrongPeople && lookingUp(); if (names) { await names; setTimeout(() => form.current?.requestSubmit()); return; } // it may be known in a moment who is meant
     setTried(true);
     if (wrongEnd || wrongPeople || wrongUntil) { form.current!.querySelector<HTMLElement>(wrongEnd ? '.end-row input' : wrongPeople ? `[id="${id}people"]` : '.ed-repeat .date-field input')?.focus(); return; }
     setSaving(true);
