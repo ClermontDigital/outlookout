@@ -31,12 +31,12 @@ export interface Op { id: number; accountId: string; kind: OpKind; messageId: nu
 export interface Secret { password?: string; refreshToken?: string; accessToken?: string; expires?: number }
 
 export const imapKey = (folderId: number, uid: number) => `${folderId}:${uid}`;
-const ROW = `m.id, m.account_id, m.folder_id, m.subject, m.from_name, m.from_addr, m.to_text, m.received, m.size, m.preview, m.is_read, m.flag, m.is_answered, m.is_forwarded, m.is_draft, m.importance, m.has_attachments, m.categories`;
+const ROW = `m.id, m.account_id, m.folder_id, m.subject, m.from_name, m.from_addr, m.to_text, m.received, m.size, m.preview, m.is_read, m.flag, m.is_answered, m.is_forwarded, m.is_draft, m.importance, m.has_attachments, m.categories, (SELECT json_extract(o.envelope, '$.sendAt') FROM outbox o WHERE o.message_id=m.id) send_at`;
 const REC = `${ROW}, m.remote_id, m.uid, m.message_id, m.body_state, m.content_hash, m.content_shard`;
 const toRow = (r: Row): T.MessageRow => ({
   id: r.id, accountId: r.account_id, folderId: r.folder_id, subject: r.subject, fromName: r.from_name, fromAddr: r.from_addr, to: r.to_text,
   received: r.received, size: r.size, preview: r.preview, isRead: !!r.is_read, flag: r.flag, isAnswered: !!r.is_answered, isForwarded: !!r.is_forwarded,
-  isDraft: !!r.is_draft, importance: r.importance, hasAttachments: !!r.has_attachments, categories: r.categories === '[]' ? [] : JSON.parse(r.categories),
+  isDraft: !!r.is_draft, importance: r.importance, hasAttachments: !!r.has_attachments, categories: r.categories === '[]' ? [] : JSON.parse(r.categories), ...(r.send_at ? { sendAt: r.send_at } : {}),
 });
 const toRec = (r: Row): MessageRec => ({ ...toRow(r), remoteId: r.remote_id, uid: r.uid, messageId: r.message_id, bodyState: r.body_state, content: r.content_hash ? { hash: r.content_hash, shard: r.content_shard } : null });
 const toFolder = (r: Row): FolderRec => ({ id: r.id, accountId: r.account_id, parentId: r.parent_id, name: r.name, role: r.role, total: r.total, unread: r.unread, favorite: !!r.favorite, position: r.position,

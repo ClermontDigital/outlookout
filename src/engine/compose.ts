@@ -153,12 +153,12 @@ export class Composer {
   attached(id: number, fileId: number) { const f = this.store.db.get<Row>('SELECT * FROM draft_files WHERE message_id=? AND id=?', id, fileId); if (!f) throw new Error('That file is no longer attached.'); return { name: f.name as string, mime: f.mime as string, data: this.content(f) }; }
   file(id: number, cid: string) { const f = this.store.db.get<Row>('SELECT * FROM draft_files WHERE message_id=? AND cid=?', id, cid); return f ? { mime: f.mime as string, data: this.content(f) } : null; }
 
-  private async build(id: number, d: Data, final: boolean): Promise<Buffer> {
+  private async build(id: number, d: Data, final: boolean, date?: number): Promise<Buffer> {
     const { store } = this, m = store.message(id)!, account = store.account(m.accountId);
     const files = store.db.all<Row>('SELECT * FROM draft_files WHERE message_id=? ORDER BY id', id).map(f => ({ name: f.name, mime: f.mime, cid: f.cid, data: this.content(f) }));
     let thread: { inReplyTo: string; references: string[] } | null = null;
     if (d.sourceId && d.mode !== 'new') try { const { p } = await this.source(d.sourceId); if (p.messageId) thread = { inReplyTo: p.messageId, references: [...p.references, p.messageId].slice(-30) }; } catch { /* the original is gone; the reply still goes */ }
-    return buildMail({ ...d, from: { name: account.name, address: account.email }, files, messageId: newMessageId(account.email), ...(thread ?? {}), headers: final ? {} : { 'X-Lookout-Draft': `${d.mode} ${d.sourceId ?? 0}` } });
+    return buildMail({ ...d, from: { name: account.name, address: account.email }, files, messageId: newMessageId(account.email), ...(thread ?? {}), date, headers: final ? {} : { 'X-Lookout-Draft': `${d.mode} ${d.sourceId ?? 0}` } });
   }
   /** Replace the working copy with the finished message, in one step. */
   private settle(id: number, raw: Buffer, messageId: string | null, more: () => void) {
@@ -192,26 +192,27 @@ export class Composer {
     store.onChange({ messages: [m.folderId], folders: true });
   }
 
-  /** Pressing Send twice sends once. */
-  send(id: number): Promise<{ outboxId: number; sendAfter: number }> {
+  /** Pressing Send twice sends once. at: the moment the person chose for it to go. */
+  send(id: number, at?: number): Promise<{ outboxId: number; sendAfter: number }> {
     let p = this.sending.get(id);
-    if (!p) { p = this.queue(id).finally(() => this.sending.delete(id)); this.sending.set(id, p); }
+    if (!p) { p = this.queue(id, at).finally(() => this.sending.delete(id)); this.sending.set(id, p); }
     return p;
   }
-  private async queue(id: number): Promise<{ outboxId: number; sendAfter: number }> {
+  private async queue(id: number, at?: number): Promise<{ outboxId: number; sendAfter: number }> {
     const { store } = this, d = this.data(id), m = store.message(id);
     if (!d || !m) throw new Error('This draft no longer exists.');
+    if (at !== undefined) ahead(at);
     const everyone = [...d.to, ...d.cc, ...d.bcc];
     if (!everyone.length) throw new Error('Add at least one person to send this to.');
     const bad = everyone.find(a => !/^[^\s@<>,;]+@[^\s@<>,;]+$/.test(a.address));
     if (bad) throw new Error(`"${bad.address || bad.name}" isn't a complete email address.`);
     const account = store.account(m.accountId);
     if (account.kind === 'local' && !store.kv('demo')) throw new Error('Add an email account before sending.');
-    const before = this.stamp(id), raw = await this.build(id, d, true), p = await parseMail(raw);
+    const before = this.stamp(id), raw = await this.build(id, d, true, at), p = await parseMail(raw);
     if (!this.data(id)) throw new Error('This draft no longer exists.');
-    if (this.stamp(id) !== before) return this.queue(id); // a last change was saved meanwhile, and it has to go along
-    const sendAfter = Date.now() + store.settings().undoSendSeconds * 1000, outbox = store.role(m.accountId, 'outbox');
-    const envelope: Envelope = { from: account.email, to: [...new Set(everyone.map(a => a.address))] };
+    if (this.stamp(id) !== before) return this.queue(id, at); // a last change was saved meanwhile, and it has to go along
+    const sendAfter = at ?? Date.now() + store.settings().undoSendSeconds * 1000, outbox = store.role(m.accountId, 'outbox');
+    const envelope: Envelope = { from: account.email, to: [...new Set(everyone.map(a => a.address))], ...(at === undefined ? {} : { sendAt: at }) };
     this.settle(id, raw, p.messageId, () => {
       if (m.remoteId) store.queue(m.accountId, 'draft-delete', null, m.remoteId, { from: m.folderId, fromRemote: store.folder(m.folderId).remoteId, uid: m.uid });
       store.db.run('UPDATE messages SET folder_id=?, remote_id=NULL, uid=NULL, is_draft=0, is_read=1, received=?, thread_key=? WHERE id=?', outbox.id, Date.now(), p.references[0] ?? p.inReplyTo ?? p.messageId, id);
@@ -221,6 +222,16 @@ export class Composer {
     for (const a of everyone) store.remember(a);
     store.onChange({ messages: [m.folderId, outbox.id], folders: true });
     return { outboxId: id, sendAfter };
+  }
+  /** null: now. The date people see on the message goes along with it. */
+  reschedule(id: number, at: number | null) {
+    const { store } = this, o = store.db.get<Row>('SELECT state, envelope FROM outbox WHERE message_id=?', id), raw = store.raw(id);
+    if (!o || !raw || o.state !== 'queued') throw new Error(o?.state === 'sending' || !o ? 'It was too late to change this. The message is already on its way.' : 'This message can\'t be given another time. Choose Stop and edit instead.');
+    if (at !== null) ahead(at);
+    const when = at ?? Date.now(), { sendAt: _, ...envelope } = JSON.parse(o.envelope) as Envelope;
+    store.saveBodies([{ id, raw: dated(raw, when) }]);
+    store.db.run('UPDATE outbox SET send_after=?, envelope=? WHERE message_id=?', when, JSON.stringify(at === null ? envelope : { ...envelope, sendAt: at }), id);
+    store.onChange({ messages: [store.message(id)!.folderId], body: id });
   }
   async recall(id: number): Promise<Draft | null> {
     const { store } = this, o = store.db.get<Row>('SELECT * FROM outbox WHERE message_id=?', id), m = store.message(id);
@@ -235,6 +246,12 @@ export class Composer {
   }
 }
 
+function ahead(at: number) { if (!(at > Date.now()) || !Number.isFinite(new Date(at).getTime())) throw new Error('That time has already passed. Choose a later one.'); }
+/** The same message with another date on it. */
+export function dated(raw: Buffer, at: number): Buffer {
+  const end = raw.indexOf('\r\n\r\n'), head = raw.toString('latin1', 0, end < 0 ? raw.length : end);
+  return Buffer.concat([Buffer.from(head.replace(/^Date:.*$/im, `Date: ${new Date(at).toUTCString().replace('GMT', '+0000')}`), 'latin1'), raw.subarray(head.length)]);
+}
 /** Names without the marks that make text run backwards, which can dress one address up as another; and no reply address without an address. */
 function tidy(p: Parsed): Parsed {
   const one = (a: Address) => ({ name: a.name.replace(/[\u202A-\u202E\u2066-\u2069]/g, '').trim(), address: a.address });

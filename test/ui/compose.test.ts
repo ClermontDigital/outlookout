@@ -284,6 +284,48 @@ test('sending can be undone from the main window', async () => {
   await call(main, 'compose.discard', Number(new URL(back.url()).searchParams.get('id')) || id); await back.close({ runBeforeUnload: false });
 });
 
+test('a message can be sent later: it waits in the Outbox, says when it goes, and the time can be changed or the message taken back', async () => {
+  const outbox = (await folder('outbox')).find(f => f.name === 'Outbox')!, sendAt = async () => (await call<MessageRow | null>(main, 'messages.get', id))?.sendAt;
+  const { w, id } = await open({ mode: 'new', to: [{ name: 'Ana', address: 'ana@example.com' }] }), dialog = w.locator('dialog[open]');
+  await text(w).click(); await text(w).pressSequentially('Happy new year!');
+  // The same questions as for ordinary mail come first.
+  await w.getByRole('button', { name: 'More ways to send' }).click(); await w.getByRole('menuitem', { name: 'Send later…' }).click();
+  await w.getByRole('heading', { name: 'Send without a subject?' }).waitFor(); await w.keyboard.press('Enter'); await dialog.waitFor({ state: 'detached' });
+  await w.getByRole('textbox', { name: 'Subject' }).fill('New year');
+  await w.getByRole('tab', { name: 'Options' }).click(); await w.locator('.ribbon').getByRole('button', { name: 'Delay Delivery' }).click();
+  await dialog.getByText(/has to be open on this computer/).waitFor(); await w.keyboard.press('Escape'); await dialog.waitFor({ state: 'detached' });
+  assert.equal(await sendAt(), undefined, 'cancelled: still being written'); assert.ok(!w.isClosed());
+  await w.locator('.ribbon').getByRole('button', { name: 'Delay Delivery' }).click(); await dialog.getByText('Another time').waitFor();
+  await dialog.getByRole('textbox', { name: 'Date' }).fill('1/1/2020'); await w.keyboard.press('Enter');
+  await dialog.getByText('That time has already passed').waitFor(); assert.ok(await dialog.getByRole('button', { name: 'Send later' }).isDisabled());
+  const year = new Date().getFullYear() + 1, day = new Date(year, 0, 5); // a fixed day, whatever today is
+  await dialog.getByRole('textbox', { name: 'Date' }).fill(await w.evaluate(t => new Intl.DateTimeFormat(undefined, { dateStyle: 'short' }).format(t), day.getTime())); await w.keyboard.press('Enter');
+  await dialog.getByRole('combobox', { name: 'Time' }).fill('09:15'); await w.keyboard.press('Enter');
+  await dialog.locator('[role=status]').getByText('5 January').or(dialog.locator('[role=status]').getByText('January 5')).waitFor();
+  await dialog.getByRole('button', { name: 'Send later' }).click(); await gone(w);
+  assert.equal(await sendAt(), new Date(year, 0, 5, 9, 15).getTime());
+  await main.getByText(/Your message will be sent on .*Until then it waits in the Outbox/).waitFor();
+
+  const box = main.locator('.mw-line').filter({ has: main.getByText('Outbox', { exact: true }) }).first();
+  await main.evaluate(() => { for (const b of document.querySelectorAll<HTMLElement>('[role=treeitem][aria-expanded=false]')) b.click(); });
+  await box.click(); const row = main.locator(`#m-${id}`); await row.getByText(/^Goes on /).waitFor(); assert.match((await row.getAttribute('aria-label'))!, /Goes on /);
+  await row.click(); const bar = main.locator('.mw-infobar', { hasText: 'This message will be sent on' }); await bar.waitFor();
+  // Deleting it means it never goes, so that is asked first and never called moving to Deleted Items.
+  const asked = await app.evaluate(({ dialog }) => { const g = globalThis as { asked?: string }, real = dialog.showMessageBox; Object.assign(dialog, { showMessageBox: async (...a: unknown[]) => { g.asked = (a.at(-1) as { message: string }).message; Object.assign(dialog, { showMessageBox: real }); return { response: 1 }; } }); return true; });
+  assert.ok(asked); await main.keyboard.press('Delete'); await until('the question', () => app.evaluate(() => (globalThis as { asked?: string }).asked)); assert.equal(await app.evaluate(() => (globalThis as { asked?: string }).asked), 'Delete this message without sending?'); assert.ok(await exists(id));
+  await bar.getByRole('button', { name: 'Change the time…' }).click(); const change = main.locator('dialog[open]');
+  assert.equal(await change.getByRole('combobox', { name: 'Time' }).inputValue().then(v => /9:15/.test(v)), true, 'starts from the time it has');
+  await change.getByText('Tomorrow morning').click(); await change.getByRole('button', { name: 'Change' }).click();
+  await main.locator('.mw-infobar', { hasText: 'This message will be sent tomorrow at' }).waitFor(); await row.getByText(/^Goes tomorrow at /).waitFor();
+  const t = new Date(); t.setDate(t.getDate() + 1); t.setHours(8, 0, 0, 0); assert.equal(await sendAt(), t.getTime());
+
+  const [back] = await Promise.all([app.waitForEvent('window'), main.getByRole('button', { name: 'Stop and edit' }).click()]); watch(back); await text(back).waitFor();
+  assert.equal((await call<MessageRow>(main, 'messages.get', id)).isDraft, true); assert.equal((await text(back).innerText()).trim(), 'Happy new year!');
+  await back.getByRole('button', { name: 'More ways to send' }).click(); await back.getByRole('menuitem', { name: 'Send later…' }).click(); await back.locator('dialog[open]').getByRole('button', { name: 'Send later' }).click(); await gone(back);
+  await row.click(); await main.getByRole('button', { name: 'Send now' }).click(); await until('it to go', async () => (await call<MessageRow>(main, 'messages.get', id)).folderId !== outbox.id);
+  await call(main, 'messages.delete', [id], true); await main.locator('.mw-line').filter({ has: main.getByText('All Inboxes', { exact: true }) }).first().click();
+});
+
 test('nothing jumps or gets in the way while people and files are added', async () => {
   await app.context().addInitScript(() => { const w = window as unknown as { built: number; moved: string[] }, seen = new WeakSet<Element>(); w.built = 0; w.moved = [];
     new MutationObserver(() => { for (const e of document.querySelectorAll('.cw')) if (!seen.has(e)) { seen.add(e); w.built++; } }).observe(document, { childList: true, subtree: true });
@@ -479,7 +521,7 @@ test('formatting, links and lists', async () => {
 
 test('every dialog opens, takes the focus, and closes with Escape', async () => {
   const inbox = (await folder('inbox'))[0]!, m = await firstMail();
-  const all: [string, object?][] = [['add-account'], ['options'], ['options', { page: 'appearance' }], ['options', { page: 'compose' }], ['rules'], ['rules', { fromMessage: m.id }], ['categories'], ['new-folder', { accountId: inbox.accountId, parentId: null }], ['rename-folder', { id: inbox.id }], ['move-to', { ids: [m.id] }], ['health'], ['reauth', { accountId: inbox.accountId }], ['shortcuts'], ['about'], ['import'], ['export', { folderId: inbox.id }], ['recipients', {}]];
+  const all: [string, object?][] = [['add-account'], ['options'], ['options', { page: 'appearance' }], ['options', { page: 'compose' }], ['rules'], ['rules', { fromMessage: m.id }], ['categories'], ['new-folder', { accountId: inbox.accountId, parentId: null }], ['rename-folder', { id: inbox.id }], ['move-to', { ids: [m.id] }], ['health'], ['reauth', { accountId: inbox.accountId }], ['shortcuts'], ['about'], ['import'], ['export', { folderId: inbox.id }], ['recipients', {}], ['send-later'], ['send-later', { at: Date.now() + 7 * 86_400_000 }]];
   for (const [name, props] of all) {
     await app.evaluate(({ BrowserWindow }, c) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('event', { type: 'command', command: c }); }, `dialog:${name}${props ? ` ${JSON.stringify(props)}` : ''}`);
     const d = main.locator('dialog[open]'); await d.waitFor();

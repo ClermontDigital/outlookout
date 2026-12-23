@@ -256,7 +256,7 @@ export function createEngine(o: EngineOptions) {
       const { remoteId: _r, uid: _u, messageId: _m, bodyState: _b, content: _c, ...row } = m;
       return { ...row, toList: r.to, ccList: r.cc, bccList: r.bcc, replyTo: r.replyTo, attachments: [], hasRemoteImages: false, invite: null, ...p,
         body: p ? 'ready' : error || m.bodyState === 2 ? 'unavailable' : 'pending', bodyError: error ?? store.db.get<Row>('SELECT body_error e FROM messages WHERE id=?', id)?.e ?? undefined,
-        outbox: ob ? { state: ob.state, error: ob.error ?? undefined, sendAfter: ob.send_after } : undefined } satisfies MessageDetail;
+        outbox: ob ? { state: ob.state, error: ob.error ?? undefined, sendAfter: ob.send_after, sendAt: row.sendAt } : undefined } satisfies MessageDetail;
     },
     'messages.setRead': (ids, v, quiet) => store.setRead(ids, v, !quiet), 'messages.setFlag': (ids, f) => store.setFlag(ids, f), 'messages.setCategories': (ids, c) => store.setCategoriesOf(ids, c),
     'messages.move': (ids, f) => store.move(ids, f), 'messages.archive': ids => store.archive(ids), 'messages.junk': (ids, j) => store.junk(ids, j), 'messages.delete': (ids, p) => store.remove(ids, p),
@@ -264,8 +264,8 @@ export function createEngine(o: EngineOptions) {
     'messages.source': async id => { const raw = store.raw(id); if (!raw) throw new Error('This message is still downloading. Try again in a moment.'); return raw.toString('utf8').slice(0, 5e6); },
 
     'compose.create': async i => { if (i.attach) await arrived(i.attach); return composer.create(i); }, 'compose.load': id => composer.load(id), 'compose.save': d => composer.save(d), 'compose.attach': (id, f) => composer.attach(id, f), 'compose.detach': (id, f) => composer.detach(id, f), 'compose.file': (id, f) => composer.attached(id, f),
-    'compose.send': id => composer.send(id), 'compose.recall': id => composer.recall(id), 'compose.close': id => { const p: Promise<void> = composer.close(id).catch(fatal).finally(() => closing.delete(p)); closing.add(p); }, 'compose.discard': id => composer.discard(id),
-    'compose.retry': id => { store.db.run("UPDATE outbox SET state='queued', error=NULL, attempts=0, send_after=? WHERE message_id=? AND state<>'sending'", Date.now(), id); store.onChange({ body: id }); },
+    'compose.send': (id, at) => composer.send(id, at), 'compose.reschedule': (id, at) => composer.reschedule(id, at), 'compose.recall': id => composer.recall(id), 'compose.close': id => { const p: Promise<void> = composer.close(id).catch(fatal).finally(() => closing.delete(p)); closing.add(p); }, 'compose.discard': id => composer.discard(id),
+    'compose.retry': id => { store.db.run("UPDATE outbox SET state='queued', error=NULL, attempts=0, send_after=?, envelope=json_remove(envelope,'$.sendAt') WHERE message_id=? AND state<>'sending'", Date.now(), id); store.onChange({ body: id }); },
 
     'attachments.read': async (id, i) => { const p = await need(id, p => p.parts[i]); if (!p) throw new Error('That attachment could not be found.'); return { name: p.name, mime: p.mime, data: p.data }; },
     'body.html': (id, opts) => need(id, p => {

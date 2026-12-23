@@ -51,8 +51,10 @@ export interface EngineApi {
   'compose.attach': (id: number, files: { name: string; mime: string; data: Uint8Array; cid?: string }[]) => T.Draft;
   'compose.detach': (id: number, attachmentId: number) => T.Draft;
   'compose.file': (id: number, attachmentId: number) => { name: string; mime: string; data: Uint8Array };
-  /** Queues for sending. The person can still pull it back for undoSendSeconds. */
-  'compose.send': (id: number) => Promise<{ outboxId: number; sendAfter: number }>;
+  /** Queues for sending. The person can still pull it back for undoSendSeconds. at: the moment to send it, in ms, instead of now. */
+  'compose.send': (id: number, at?: number) => Promise<{ outboxId: number; sendAfter: number }>;
+  /** Another moment for a message that waits in the Outbox, or null to send it now. */
+  'compose.reschedule': (outboxId: number, at: number | null) => void;
   /** Pull a queued message back out of the Outbox; it becomes a draft again. */
   'compose.recall': (outboxId: number) => Promise<T.Draft | null>;
   'compose.retry': (outboxId: number) => void;

@@ -1,9 +1,13 @@
 import { useEffect } from 'react';
 import { call, on } from '../lib/api.ts';
-import { attempt, dismissToast, get, set, toast } from '../lib/store.ts';
+import { attempt, dismissToast, get, openDialog, set, toast } from '../lib/store.ts';
+import { whenText } from '../mail/format.ts';
 
-interface Sent { outboxId: number; sendAfter: number; subject: string }
+interface Sent { outboxId: number; sendAfter: number; subject: string; /** The person chose the time. */ later?: boolean }
 const CHANNEL = 'lookout-outbox';
+
+/** Ask for a moment to send something. at: the one it has now. Resolves to null when nothing was chosen. */
+export const askWhen = (at?: number) => new Promise<number | null>(onDone => openDialog('send-later', { at, onDone }));
 
 /** Tell the main window that something was just sent, so it can offer to take it back. */
 export function announceSend(s: Sent) { const c = new BroadcastChannel(CHANNEL); c.postMessage(s); c.close(); }
@@ -21,6 +25,7 @@ export function useOutboxToasts() {
     channel.onmessage = (e: MessageEvent<Sent>) => {
       const { outboxId, sendAfter } = e.data, left = () => Math.ceil((sendAfter - Date.now()) / 1000);
       told.delete(outboxId);
+      if (e.data.later) { toast(`Your message will be sent ${whenText(sendAfter)}. Until then it waits in the Outbox.`, { ms: 8000, action: { label: 'Undo', run: () => void undo(outboxId) } }); return; }
       if (left() < 1) { toast('Sending your message…', { ms: 3000 }); return; }
       const text = () => `Message will be sent in ${left()} s`;
       const id = toast(text(), { ms: sendAfter - Date.now(), action: { label: 'Undo', run: () => { stop(); void undo(outboxId); } } });

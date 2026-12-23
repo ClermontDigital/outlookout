@@ -35,8 +35,9 @@ async function leave(t: Target, work: () => Promise<unknown>, done: string, canU
 
 export async function remove(t: Target, permanent = false) {
   if (!t.ids.length) return;
-  const forGood = permanent || folderOf(t)?.role === 'trash';
-  if (forGood && !await call('host.confirm', { message: `Permanently delete ${t.ids.length === 1 ? 'this message' : items(t)}?`, detail: `You won't be able to get ${t.ids.length === 1 ? 'it' : 'them'} back.`, ok: 'Delete', danger: true })) return;
+  const unsent = folderOf(t)?.role === 'outbox', forGood = permanent || unsent || folderOf(t)?.role === 'trash';
+  if (unsent && !await call('host.confirm', { message: `Delete ${t.ids.length === 1 ? 'this message' : items(t)} without sending?`, detail: `${t.ids.length === 1 ? 'It hasn\'t been sent, and you won\'t be able to get it back. To keep it, open it and choose Stop and edit.' : 'They haven\'t been sent, and you won\'t be able to get them back.'}`, ok: 'Delete', danger: true })) return;
+  if (forGood && !unsent && !await call('host.confirm', { message: `Permanently delete ${t.ids.length === 1 ? 'this message' : items(t)}?`, detail: `You won't be able to get ${t.ids.length === 1 ? 'it' : 'them'} back.`, ok: 'Delete', danger: true })) return;
   await leave(t, () => call('messages.delete', t.ids, forGood), forGood ? `${items(t)} permanently deleted` : `${items(t)} moved to Deleted Items`, !forGood);
 }
 export const archive = (t: Target) => leave(t, () => call('messages.archive', t.ids), `${items(t)} archived`);

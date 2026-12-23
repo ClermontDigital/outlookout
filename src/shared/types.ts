@@ -39,6 +39,8 @@ export interface MessageRow {
   received: number; size: number; preview: string;
   isRead: boolean; flag: FlagState; isAnswered: boolean; isForwarded: boolean; isDraft: boolean;
   importance: Importance; hasAttachments: boolean; categories: string[];
+  /** In the Outbox: the moment somebody chose for it to go. */
+  sendAt?: number;
 }
 
 export interface AttachmentInfo { index: number; name: string; mime: string; size: number; inline: boolean; blocked: boolean }
@@ -52,7 +54,7 @@ export interface MessageDetail extends MessageRow {
   hasRemoteImages: boolean;
   invite: InviteInfo | null;
   /** Set for messages waiting in the Outbox. */
-  outbox?: { state: 'queued' | 'sending' | 'failed' | 'uncertain'; error?: string; sendAfter: number };
+  outbox?: { state: 'queued' | 'sending' | 'failed' | 'uncertain'; error?: string; sendAfter: number; /** The moment somebody chose for it, rather than the short wait that lets you undo. */ sendAt?: number };
 }
 
 export type MessageFilter = 'all' | 'unread' | 'flagged' | 'attachments' | 'important';
