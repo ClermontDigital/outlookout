@@ -1,0 +1,275 @@
+import { useSyncExternalStore } from 'react';
+import type { ListLayout, MessageQuery, MessageRow } from '../../shared/types.ts';
+import { call, on } from '../lib/api.ts';
+import { get, set, toast } from '../lib/store.ts';
+import { Geometry, type Stop } from './geometry.ts';
+
+export const PAGE = 100;
+const OVERSCAN = 8;
+const EMPTY: ListLayout = { total: 0, groups: [] };
+type Pick = 'only' | 'toggle' | 'range' | 'add' | 'focus';
+
+/**
+ * The message list's data: which rows exist, which are loaded, where the view is scrolled to and what is selected.
+ * What is on screen is only ever replaced by a complete newer answer, so changes in the mailbox don't flicker.
+ */
+class MailList {
+  q: MessageQuery = get().query;
+  layout: ListLayout | null = null;
+  geo = new Geometry(EMPTY, new Set(), 62, 30);
+  error = '';
+  /** Scroll position in list pixels. `jump` goes up when the app, not the person, moved it. */
+  top = 0; jump = 0; viewH = 600; rowH = 62; headH = 30;
+  cursor: Stop | null = null;
+  /** The app chose this selection, so looking at it must not mark it read. */
+  auto = true;
+  /** Marked unread by hand while open: leave it that way until something else is selected. */
+  keepUnread: number | null = null;
+  private pages = new Map<number, MessageRow[]>();
+  private rows = new Map<number, MessageRow>();
+  private loading = new Set<number>();
+  private closed = new Set<string>();
+  private anchor: { index: number; id: number } | null = null;
+  private epoch = 0; private gen = 0; private picks = 0;
+  private wanted: number | null = null;
+  private held: number | null = null; private stale = false;
+  private refreshing = false; private again = false; private timer = 0;
+  private version = 0; private listeners = new Set<() => void>();
+
+  subscribe = (l: () => void) => { this.listeners.add(l); return () => { this.listeners.delete(l); }; };
+  snapshot = () => this.version;
+  private emit() { this.version++; for (const l of this.listeners) l(); }
+
+  row(index: number) { return this.pages.get(Math.floor(index / PAGE))?.[index % PAGE]; }
+  byId(id: number) { return this.rows.get(id); }
+  get total() { return this.layout?.total ?? 0; }
+  isClosed(key: string) { return this.closed.has(this.q.sort + key); }
+
+  private measure() {
+    const prefix = this.q.sort, closed = { has: (k: string) => this.closed.has(prefix + k) } as ReadonlySet<string>;
+    this.geo = new Geometry(this.layout ?? EMPTY, closed, this.rowH, this.headH);
+  }
+  private clamp() { this.top = Math.max(0, Math.min(this.top, this.geo.height - this.viewH)); }
+  resize(viewH: number, rowH: number, headH: number) {
+    if (viewH === this.viewH && rowH === this.rowH && headH === this.headH) return;
+    const at = this.geo.at(this.top), into = at ? (this.top - this.geo.yOfStop(at)) / this.rowH : 0;
+    const same = rowH === this.rowH && headH === this.headH;
+    this.viewH = viewH; this.rowH = rowH; this.headH = headH;
+    this.measure();
+    if (!same && at) { this.top = this.geo.yOfStop(at) + into * rowH; this.jump++; }
+    this.clamp(); this.ensure(); this.emit();
+  }
+
+  // ---- loading ----------------------------------------------------------------------------------
+  /** Show a different folder, search, filter or order. */
+  async open(q: MessageQuery) {
+    const my = ++this.epoch;
+    let done = false;
+    // Keep the old list for a moment: most answers arrive before anyone could see a blank.
+    const slow = setTimeout(() => { if (my === this.epoch && !done) this.show(q, null, new Map()); }, 160);
+    try {
+      const [layout, first] = await Promise.all([call('messages.layout', q), call('messages.page', q, 0, PAGE)]);
+      const wanted = this.wanted, at = wanted !== null ? await call('messages.locate', q, wanted) : -1;
+      if (my !== this.epoch) return;
+      done = true; this.wanted = null;
+      this.show(q, layout, new Map([[0, first]]));
+      if (at >= 0) { await this.pick({ row: at }, 'only', wanted!); this.reveal('middle'); }
+      else if (layout.total && !q.search) { const s = this.geo.edge(-1); if (s) await this.pick(s, 'only', undefined, true); }
+      else { this.cursor = null; this.anchor = null; set({ selection: [], focused: null }); }
+    } catch (e) {
+      if (my !== this.epoch) return;
+      done = true; this.show(q, EMPTY, new Map()); this.error = (e as Error).message; this.emit();
+    } finally { clearTimeout(slow); }
+  }
+  private show(q: MessageQuery, layout: ListLayout | null, pages: Map<number, MessageRow[]>) {
+    this.gen++; this.q = q; this.layout = layout; this.error = ''; this.held = null; this.stale = false;
+    this.put(pages); this.measure(); this.top = 0; this.jump++; this.cursor = null;
+    this.emit();
+  }
+  private put(pages: Map<number, MessageRow[]>) {
+    this.pages = pages; this.loading.clear(); this.rows = new Map();
+    for (const p of pages.values()) for (const r of p) this.rows.set(r.id, r);
+  }
+  private visiblePages(geo = this.geo, top = this.top) {
+    const out = new Set<number>(), pad = OVERSCAN * this.rowH;
+    for (const s of geo.spots(Math.max(0, top - pad), top + this.viewH + pad)) if (s.kind === 'row') out.add(Math.floor(s.index / PAGE));
+    return out;
+  }
+  /** Load whatever is on screen and missing. */
+  ensure() {
+    if (!this.layout) return;
+    const gen = this.gen, q = this.q;
+    for (const p of this.visiblePages()) {
+      if (this.pages.has(p) || this.loading.has(p) || this.loading.size > 3) continue;
+      this.loading.add(p);
+      call('messages.page', q, p * PAGE, PAGE).then(rows => {
+        if (gen !== this.gen) return;
+        this.loading.delete(p); this.pages.set(p, rows);
+        for (const r of rows) this.rows.set(r.id, r);
+        if (this.pages.size > 80) { const near = this.visiblePages(), far = [...this.pages.keys()].filter(k => !near.has(k))[0]; if (far !== undefined) { for (const r of this.pages.get(far)!) this.rows.delete(r.id); this.pages.delete(far); } }
+        this.ensure(); this.emit();
+      }, () => { if (gen === this.gen) { this.loading.delete(p); setTimeout(() => { if (gen === this.gen) this.ensure(); }, 1000); } });
+    }
+  }
+
+  /** The mailbox changed. Batches bursts, so a big sync doesn't redraw the list for every message. */
+  changed(folderIds?: number[]) {
+    const { folder, search, scope } = this.q;
+    const ids = folder === 'inboxes' ? get().folders.filter(f => f.role === 'inbox').map(f => f.id) : [folder];
+    if (folderIds && !(search && scope && scope !== 'folder') && !folderIds.some(f => ids.includes(f))) return;
+    if (this.held !== null && this.held === get().focused) { this.stale = true; return; }
+    if (this.timer) return;
+    this.timer = window.setTimeout(() => { this.timer = 0; void this.refresh(); }, this.refreshing ? 250 : 30);
+  }
+  release() { this.held = null; if (this.stale) { this.stale = false; void this.refresh(); } }
+
+  async refresh() {
+    if (this.refreshing) { this.again = true; return; }
+    if (!this.layout) return void this.open(this.q);
+    this.refreshing = true;
+    const epoch = this.epoch, q = this.q, before = this.geo;
+    try {
+      const at = before.at(this.top), edgeRow = at && 'row' in at && this.top > 0 ? this.row(at.row) : undefined;
+      const focused = get().focused, anchor = this.anchor;
+      const find = (id?: number | null) => id === null || id === undefined ? Promise.resolve(-1) : call('messages.locate', q, id);
+      const [layout, edge, cur, anc] = await Promise.all([call('messages.layout', q), find(edgeRow?.id), find(focused), anchor && anchor.id !== focused ? find(anchor.id) : -1]);
+      const prefix = q.sort, geo = new Geometry(layout, { has: (k: string) => this.closed.has(prefix + k) } as ReadonlySet<string>, this.rowH, this.headH);
+      const shift = edge >= 0 && at && 'row' in at ? geo.yOf(edge) - before.yOf(at.row) : 0;
+      const need = [...this.visiblePages(geo, Math.max(0, Math.min(this.top + shift, geo.height - this.viewH)))];
+      const pages = new Map(await Promise.all(need.map(async p => [p, await call('messages.page', q, p * PAGE, PAGE)] as const)));
+      if (epoch !== this.epoch) return;
+      this.gen++; this.layout = layout; this.error = ''; this.put(pages); this.measure();
+      if (shift) { this.top += shift; this.jump++; }
+      this.clamp();
+      if (get().focused === focused && focused !== null) {
+        const old = this.cursor && 'row' in this.cursor ? this.cursor.row : 0;
+        if (cur >= 0) this.cursor = { row: cur };
+        else if (layout.total && q.filter === 'all' && !q.search) void this.pick(this.geo.at(this.geo.yOf(Math.min(old, layout.total - 1)) + this.headH) ?? { row: 0 }, 'only', undefined, true);
+        else if (!layout.total && q.filter === 'all') { this.cursor = null; set({ selection: [], focused: null }); }
+        else this.cursor = layout.total ? { row: Math.min(old, layout.total - 1) } : null;
+      } else if (focused === null && !get().selection.length && layout.total && !q.search && !this.cursor) void this.pick({ row: 0 }, 'only', undefined, true);
+      if (anchor && this.anchor === anchor) { const i = anchor.id === focused ? cur : anc; this.anchor = i >= 0 ? { id: anchor.id, index: i } : null; }
+      this.ensure(); this.emit();
+    } catch { /* The engine is restarting; its 'ready' event brings us back here. */ }
+    finally { this.refreshing = false; if (this.again) { this.again = false; this.changed(); } }
+  }
+
+  // ---- scrolling --------------------------------------------------------------------------------
+  /** Bring the cursor into view. */
+  reveal(how: 'nearest' | 'middle' = 'nearest') {
+    if (!this.cursor) return;
+    const y = this.geo.yOfStop(this.cursor), h = 'row' in this.cursor ? this.rowH : this.headH;
+    // Show a group's header along with its first message.
+    const first = 'row' in this.cursor && this.geo.blocks.some(b => b.head && b.start === (this.cursor as { row: number }).row) ? this.headH : 0;
+    const was = this.top;
+    if (how === 'middle' && (y < was || y + h > was + this.viewH)) this.top = y - (this.viewH - h) / 2;
+    else if (y - first < this.top) this.top = y - first;
+    else if (y + h > this.top + this.viewH) this.top = y + h - this.viewH;
+    this.clamp();
+    if (this.top !== was) { this.jump++; this.ensure(); }
+    this.emit();
+  }
+  toggleGroup(g: number, open?: boolean) {
+    const b = this.geo.blocks[g]; if (!b?.head) return;
+    const key = this.q.sort + b.key;
+    if (open ?? !b.open) this.closed.delete(key); else this.closed.add(key);
+    this.measure(); this.clamp(); this.jump++; this.ensure(); this.emit();
+  }
+  toggleAllGroups(open: boolean) { for (const b of this.geo.blocks) if (b.head) { if (open) this.closed.delete(this.q.sort + b.key); else this.closed.add(this.q.sort + b.key); } this.measure(); this.clamp(); this.jump++; this.ensure(); this.emit(); }
+
+  // ---- selection --------------------------------------------------------------------------------
+  private async idsIn(a: number, b: number): Promise<number[]> {
+    const from = Math.min(a, b), to = Math.max(a, b), out: number[] = [];
+    for (let i = from; i <= to; i++) { const r = this.row(i); if (!r) return call('messages.ids', this.q, from, to - from + 1); out.push(r.id); }
+    return out;
+  }
+  async pick(to: Stop, how: Pick = 'only', known?: number, auto = false) {
+    const my = ++this.picks;
+    this.cursor = to; this.auto = auto;
+    if ('head' in to) { this.anchor = null; if (how !== 'focus') set({ selection: [], focused: null }); this.emit(); return; }
+    if (how === 'focus') { this.emit(); return; }
+    const id = known ?? this.row(to.row)?.id ?? (await call('messages.ids', this.q, to.row, 1).catch(() => []))[0];
+    if (my !== this.picks || id === undefined) return;
+    const s = get().selection;
+    let selection = [id];
+    if (how === 'toggle') { selection = s.includes(id) ? s.filter(x => x !== id) : [...s, id]; this.anchor = { index: to.row, id }; }
+    else if ((how === 'range' || how === 'add') && this.anchor) {
+      const range = await this.idsIn(this.anchor.index, to.row).catch(() => [id]);
+      if (my !== this.picks) return;
+      selection = how === 'add' ? [...new Set([...s, ...range])] : range;
+    } else this.anchor = { index: to.row, id };
+    if (this.keepUnread !== id) this.keepUnread = null;
+    set({ selection, focused: id });
+    if (this.held !== null && this.held !== id) this.release();
+    this.emit();
+  }
+  /** Arrow keys, paging and Home/End. */
+  async go(where: 'up' | 'down' | 'pageup' | 'pagedown' | 'home' | 'end', how: Pick = 'only') {
+    const from = this.cursor ?? null;
+    let to: Stop | null;
+    if (!from || where === 'home' || where === 'end') to = this.geo.edge(where === 'end' ? 1 : -1);
+    else if (where === 'up' || where === 'down') to = this.geo.step(from, where === 'up' ? -1 : 1);
+    else {
+      const y = this.geo.yOfStop(from), page = Math.max(this.rowH, this.viewH - this.rowH);
+      to = this.geo.at(Math.max(0, Math.min(this.geo.height - 1, y + (where === 'pageup' ? -page : page) + 1)));
+    }
+    if (!to) return;
+    const done = this.pick(to, how);
+    this.reveal();
+    await done;
+  }
+  async all() {
+    if (!this.total) return;
+    const my = ++this.picks, ids = await call('messages.ids', this.q, 0, this.total).catch(() => null);
+    if (my !== this.picks || !ids) return;
+    this.anchor = { index: 0, id: ids[0]! }; this.auto = false;
+    set(s => ({ selection: ids, focused: s.focused ?? ids[0]! })); this.emit();
+  }
+  /** What Outlook selects once these are gone: the next message, or the one before when there is no next. */
+  async after(gone: number[]): Promise<{ row: number; id: number } | null | undefined> {
+    const focused = get().focused, out = new Set(gone);
+    if (focused === null || !out.has(focused) || !this.cursor || !('row' in this.cursor)) return undefined;
+    if (gone.length >= this.total) return null;
+    const ids = new Map<number, number>();
+    for (const d of [1, -1] as const) {
+      for (let s = this.geo.step(this.cursor, d); s && 'row' in s; s = this.geo.step(s, d)) {
+        const i: number = s.row;
+        let id = this.row(i)?.id ?? ids.get(i);
+        if (id === undefined) { const from = d > 0 ? i : Math.max(0, i - 499); (await call('messages.ids', this.q, from, 500)).forEach((x, k) => ids.set(from + k, x)); id = ids.get(i); }
+        if (id !== undefined && !out.has(id)) return { row: i, id };
+      }
+    }
+    return null;
+  }
+
+  /** Show a change at once, ahead of the engine confirming it. */
+  patch(ids: number[], change: Partial<MessageRow>) {
+    for (const id of ids) {
+      const r = this.rows.get(id); if (!r) continue;
+      const next = { ...r, ...change }; this.rows.set(id, next);
+      for (const p of this.pages.values()) { const i = p.indexOf(r); if (i >= 0) { p[i] = next; break; } }
+    }
+    // Reading a message in an unread-only list mustn't pull it out from under the reader.
+    if (change.isRead && (this.q.filter === 'unread' || /is:unread/i.test(this.q.search ?? '')) && ids.includes(get().focused ?? -1)) this.held = get().focused;
+    this.emit();
+  }
+  /** Open the folder a message is in and select it there. */
+  async showMessage(id: number) {
+    const m = await call('messages.get', id).catch(() => null);
+    if (!m) { toast('That message is no longer in your mailbox.'); return; }
+    this.wanted = id;
+    const inbox = get().query.folder === 'inboxes' && get().folders.find(f => f.id === m.folderId)?.role === 'inbox';
+    set({ module: 'mail', query: { folder: inbox ? 'inboxes' : m.folderId, filter: 'all', sort: 'date', desc: true } });
+  }
+}
+
+export const list = new MailList();
+/** Redraw when the list changes. */
+export function useMailList() { useSyncExternalStore(list.subscribe, list.snapshot); return list; }
+
+on('messages', e => list.changed(e.folderIds));
+on('new-mail', () => list.release());
+on('engine', e => { if (e.state === 'ready') list.changed(); });
+on('show-message', e => { void list.showMessage(e.id); });
+export const setQuery = (patch: Partial<MessageQuery>) => set(s => ({ query: { ...s.query, ...patch } }));
+export const openFolder = (folder: MessageQuery['folder']) => set(s => ({ module: 'mail', query: { ...s.query, folder, filter: 'all', search: undefined, scope: undefined } }));

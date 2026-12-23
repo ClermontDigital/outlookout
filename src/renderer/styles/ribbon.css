@@ -1,0 +1,44 @@
+.ribbon { min-width: 0; color: var(--text); background: var(--app-bg); }
+.ribbon-tabs { display: flex; align-items: center; justify-content: space-between; height: 32px; padding: 0 12px; }
+.ribbon-tabs > [role=tablist] { display: flex; height: 100%; min-width: 0; }
+.ribbon-tab { position: relative; height: 100%; padding: 0 12px; border: 0; background: none; white-space: nowrap; border-radius: var(--radius); }
+.ribbon-tab:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+.ribbon-tab[aria-selected=true] { font-weight: 600; }
+.ribbon-tab[aria-selected=true]::after { content: ''; position: absolute; left: 12px; right: 12px; bottom: 2px; height: 2px; border-radius: 1px; background: var(--accent); }
+/* Bold text is wider: reserve its width so the tabs never move. */
+.ribbon-tab > span { display: inline-grid; } .ribbon-tab > span::after { content: attr(data-text); height: 0; visibility: hidden; font-weight: 600; }
+
+.ribbon-body { position: relative; display: flex; align-items: stretch; margin: 0 var(--gap); padding-right: 34px; height: 94px; background: var(--ribbon-bg); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: 0 1px 3px rgb(0 0 0 / .08); overflow: hidden; }
+.ribbon[data-style=simplified] .ribbon-body { height: 42px; }
+.ribbon-toggle { position: absolute; right: 4px; bottom: 4px; min-width: 24px; height: 24px; padding: 0; color: var(--text3); }
+.rb-measure { position: absolute !important; visibility: hidden; height: 0 !important; width: max-content !important; pointer-events: none; }
+
+.rb { display: inline-flex; align-items: center; gap: 6px; border: 1px solid transparent; background: none; border-radius: var(--radius); white-space: nowrap; color: var(--text); }
+.rb > svg, .rb-label { flex: none; } .rb > svg:not(.rb-arrow) { color: var(--tone, var(--text2)); }
+.rb:hover:not(:disabled) { background: var(--hover); } .rb:active:not(:disabled) { background: var(--selected-inactive); }
+.rb.on { background: var(--selected); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.rb:disabled { opacity: .42; } .rb-arrow { color: var(--text3); }
+/* Icon tints lean towards the text colour, so they stay visible on every theme. */
+.tone-blue { --tone: color-mix(in srgb, #1a7fd6 78%, var(--text)); } .tone-green { --tone: color-mix(in srgb, #13a10e 72%, var(--text)); } .tone-purple { --tone: color-mix(in srgb, #9a55d4 78%, var(--text)); }
+.tone-red { --tone: color-mix(in srgb, #dc3a46 80%, var(--text)); } .tone-orange { --tone: color-mix(in srgb, #dd7a12 78%, var(--text)); }
+
+.rb-classic { display: flex; flex: 1; min-width: 0; overflow: hidden; padding: 4px 2px 2px; }
+.rb-group { display: flex; flex: none; flex-direction: column; padding: 0 6px; border-right: 1px solid var(--border); } .rb-group:last-child { border-right: 0; } .rb-measure .rb-group { border-right: 1px solid transparent; }
+.rb-items { display: flex; flex: 1; align-items: flex-start; gap: 2px; } .rb-col { display: flex; flex-direction: column; }
+.rb-group-label { height: 16px; line-height: 14px; text-align: center; font-size: 11px; color: var(--text3); }
+.rb-large { flex-direction: column; justify-content: flex-start; gap: 2px; min-width: 48px; max-width: 76px; height: 68px; padding: 5px 5px 2px; }
+.rb-large .rb-label { white-space: normal; text-align: center; line-height: 1.2; font-size: 12px; max-width: 64px; } .rb-large .rb-arrow { vertical-align: -1px; }
+.rb-small { height: 23px; padding: 0 6px 0 4px; font-size: 12px; } .rb-small > svg:not(.rb-arrow) { width: 17px; height: 17px; }
+.rb-split { display: inline-flex; border-radius: var(--radius); } .rb-split:hover { background: color-mix(in srgb, var(--hover) 60%, transparent); }
+.rb-more { padding: 0 3px; min-width: 18px; justify-content: center; } .rb-split-row .rb:first-child { padding-right: 4px; }
+.rb-split-large { flex-direction: column; height: 68px; } .rb-split-large .rb-large { height: 38px; min-width: 52px; align-self: stretch; max-width: none; align-items: center; }
+.rb-split-large .rb-more { flex-direction: column; gap: 0; flex: 1; font-size: 12px; line-height: 1.2; } .rb-split-large .rb-label { white-space: normal; text-align: center; max-width: 64px; }
+
+.rb-simple { display: flex; flex: 1; min-width: 0; align-items: center; overflow: hidden; padding: 0 6px; }
+.rb-cell { display: inline-flex; flex: none; padding-right: 2px; } .rb-cell.first { padding-left: 8px; background: linear-gradient(var(--border), var(--border)) 3px 50% / 1px 22px no-repeat; }
+.rb-row { height: 32px; padding: 0 7px; min-width: 32px; justify-content: center; } .rb-split-row .rb-more { height: 32px; min-width: 18px; padding: 0 3px; }
+
+:root[data-skin=classic] .ribbon-tabs { background: var(--title-bg); color: var(--title-fg); height: 30px; padding: 0 4px; }
+:root[data-skin=classic] .ribbon-tab { padding: 0 14px; } :root[data-skin=classic] .ribbon-tab[aria-selected=true] { background: var(--ribbon-bg); color: var(--text); font-weight: 400; } :root[data-skin=classic] .ribbon-tab[aria-selected=true]::after { display: none; }
+:root[data-skin=classic] .ribbon-body { border-width: 0 0 1px; box-shadow: none; }
+:root[data-skin=soft] .ribbon-body { border-color: transparent; box-shadow: var(--shadow); }
