@@ -99,8 +99,9 @@ test('a repeating appointment: made in the window, then one date, those that fol
 test('after a delete the keyboard goes to the next event, or to the grid', async () => {
   const at = monday(12) + DAY; for (const [i, s] of ['First of two', 'Second of two'].entries()) await call('events.save', event(s, at + i * 60 * MIN));
   await page.locator('.cal-title button').click(); const popup = page.locator('.date-popup'); await popup.waitFor(); await page.keyboard.press('Escape');
-  await page.keyboard.press(`${key}+e`); await page.keyboard.type('of two'); await chip('First of two').waitFor(); await page.keyboard.press('Enter');
-  assert.equal(await focused(), 'event First of two');
+  await page.keyboard.press(`${key}+e`); await page.keyboard.type('of two'); await page.keyboard.press('Enter');
+  // Straight after typing, so what is on screen is still from before.
+  await until('the results', async () => await focused() !== 'Search the calendar'); assert.equal(await focused(), 'event First of two');
   await page.keyboard.press('Delete'); await until('the delete', async () => !(await all('First of two', 120)).length); await until('the focus', async () => await focused() === 'event Second of two');
   await page.locator('.search-day').first().click(); await chip('Second of two').focus(); await page.keyboard.press('Delete');
   await until('the grid', async () => await focused() === 'grid');

@@ -19,18 +19,20 @@ export interface Rows<T> { items: T[]; loaded: boolean; loading: boolean; error:
 export function createRows<T extends { id: number }>(fetch: () => Promise<T[]>) {
   const store = createStore<Rows<T>>({ items: [], loaded: false, loading: false, error: '' });
   const pending = new Map<number, { row: T | null }>();
-  let base: T[] = [], ticket = 0, temporary = Number.MIN_SAFE_INTEGER;
+  let base: T[] = [], ticket = 0, newest: Promise<void> = Promise.resolve(), temporary = Number.MIN_SAFE_INTEGER;
   const publish = (patch: Partial<Rows<T>> = {}) => {
     const items = base.flatMap(r => { const p = pending.get(r.id); return p ? p.row ?? [] : r; });
     for (const [id, p] of pending) if (p.row && !base.some(r => r.id === id)) items.push(p.row);
     store.set({ ...patch, items });
   };
-  async function reload() {
+  /** Ask again. Resolves once the newest answer is in, also when that turns out to be a later one. */
+  const reload = () => newest = load();
+  async function load() {
     const mine = ++ticket;
     store.set({ loading: true });
-    try { const rows = await fetch(); if (mine === ticket) { base = rows; publish({ loaded: true, loading: false, error: '' }); } }
+    try { const rows = await fetch(); if (mine === ticket) { base = rows; publish({ loaded: true, loading: false, error: '' }); } else await newest; }
     catch (e) {
-      if (mine !== ticket) return;
+      if (mine !== ticket) return newest;
       const error = (e as Error).message;
       store.set({ loading: false, error });
       if (store.get().loaded) toast(error, { error: true });

@@ -76,6 +76,13 @@ test('Junk Email and Deleted Items stay out of a search of everything until aske
   await option(); await results(new RegExp(`^Results: ${without.total}$`));
 });
 
+test('Enter straight after typing goes to the first result, not to what was there before', async () => {
+  await rows().nth(4).click(); const { selected } = await place(); await search('bridge'); await page.keyboard.press('Enter'); await results();
+  await until('the first result', async () => { const p = await place(); return p.selected.length === 1 && p.selected[0] === p.row!.id && p.selected[0] !== selected[0]; });
+  const id = Number((await place()).selected[0]!.slice(2)), first = await call<MessageRow[]>('messages.page', { folder: 'inboxes', filter: 'all', sort: 'date', desc: true, scope: 'all', search: 'bridge' }, 0, 1); assert.equal(id, first[0]!.id);
+  await page.getByRole('button', { name: 'Clear search' }).click(); await until('the list', async () => /^Items/.test((await status())!));
+});
+
 test('leaving a search leads back to the same message at the same spot, from the results as well', async () => {
   await rows().first().click(); for (let i = 0; i < 37; i++) await page.keyboard.press('ArrowDown');
   await page.locator('.mw-list-scroll').evaluate(e => { e.scrollTop -= 133; }); await page.waitForTimeout(200);
