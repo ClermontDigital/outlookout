@@ -36,8 +36,13 @@ export const events = createRows<CalendarEvent>(() => call('events.range', ...ra
 /** Load from one time to another. Does nothing when that is already loaded. */
 export function show(from: number, to: number) { if (from === range[0] && to === range[1] && events.get().loaded) return; range = [from, to]; void events.reload(); }
 
-export function setView(view: L.CalendarView) { remember('view', view); cal.set({ view, peek: null }); }
-export const goTo = (date: number) => cal.set({ date, slot: null, peek: null });
+/** Change view, staying with whatever is picked: from a week, Day opens on the chosen event's day. */
+export function setView(view: L.CalendarView) {
+  const s = cal.get(), picked = (events.get().items.find(e => e.id === s.selected) ?? s.slot)?.start;
+  const date = picked === undefined ? s.date : Math.max(picked, L.viewDays(s.view, s.date, app().settings.weekStart)[0]!);
+  remember('view', view); cal.set({ view, date, peek: null });
+}
+export const goTo = (date: number) => cal.set({ date, slot: null, selected: null, peek: null });
 export function toggleCalendar(id: string) {
   const { hidden } = cal.get(), next = hidden.includes(id) ? hidden.filter(h => h !== id) : [...hidden, id];
   remember('hidden', next); cal.set({ hidden: next, peek: null });
