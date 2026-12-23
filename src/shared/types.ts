@@ -39,7 +39,12 @@ export interface MessageRow {
   received: number; size: number; preview: string;
   isRead: boolean; flag: FlagState; isAnswered: boolean; isForwarded: boolean; isDraft: boolean;
   importance: Importance; hasAttachments: boolean; categories: string[];
+  /** In the Outbox: the moment somebody chose for it to go. */
+  sendAt?: number;
+  /** Follow-up: the days it starts and is due (their first moment), and when to remind. */
+  flagStart: number | null; flagDue: number | null; remindAt: number | null;
 }
+export type FollowUp = Pick<MessageRow, 'flagStart' | 'flagDue' | 'remindAt'>;
 
 export interface AttachmentInfo { index: number; name: string; mime: string; size: number; inline: boolean; blocked: boolean }
 
@@ -50,9 +55,9 @@ export interface MessageDetail extends MessageRow {
   body: 'ready' | 'pending' | 'unavailable';
   bodyError?: string;
   hasRemoteImages: boolean;
-  invite: InviteInfo | null;
+  invite: (InviteInfo & InviteState) | null;
   /** Set for messages waiting in the Outbox. */
-  outbox?: { state: 'queued' | 'sending' | 'failed' | 'uncertain'; error?: string; sendAfter: number };
+  outbox?: { state: 'queued' | 'sending' | 'failed' | 'uncertain'; error?: string; sendAfter: number; /** The moment somebody chose for it, rather than the short wait that lets you undo. */ sendAt?: number };
 }
 
 /** Mail that hasn't left yet. */
@@ -89,6 +94,8 @@ export interface Contact {
   emails: string[]; phones: { label: string; number: string }[]; address: string; notes: string;
 }
 export type ContactInput = Omit<Contact, 'id'> & { id?: number };
+/** People who are written to together. Kept on this computer, for all accounts. */
+export interface ContactGroup { id: number; name: string; members: Address[] }
 
 export interface Attendee { name: string; address: string; response: 'none' | 'accepted' | 'tentative' | 'declined' | 'organizer' }
 
@@ -98,12 +105,63 @@ export interface CalendarEvent {
   showAs: 'free' | 'tentative' | 'busy' | 'oof' | 'elsewhere';
   category: string; reminderMinutes: number | null; attendees: Attendee[]; organizer: string;
   recurring: boolean; isMeeting: boolean;
+  /** For a series, or one date of it: what the whole series goes by. null when that isn't known here. */
+  seriesId: number | null;
+  /** null when it doesn't repeat. */
+  repeat: Repeat | null;
+  /** To a meeting someone else called: what was answered. null for anything of your own. */
+  response: 'none' | Answer | null;
+  /** The organizer has called it off. */
+  cancelled: boolean;
 }
-export type EventInput = Omit<CalendarEvent, 'id' | 'recurring' | 'isMeeting' | 'organizer'> & { id?: number };
+export type EventInput = Omit<CalendarEvent, 'id' | 'recurring' | 'isMeeting' | 'organizer' | 'seriesId' | 'repeat' | 'response' | 'cancelled'> & { id?: number; repeat?: Repeat | null };
+export type Answer = 'accepted' | 'tentative' | 'declined';
+/** Which dates of a series are meant. The whole series has an id of its own. */
+export type SeriesPart = 'one' | 'following';
+
+/** How an event repeats. Days and dates are those on the clock where the series was made. */
+export interface Repeat {
+  /** other: in a way that is shown correctly but can't be described here. Saving it back leaves it as it is. */
+  every: 'day' | 'week' | 'month' | 'year' | 'other'; interval: number;
+  /** Weeks: the days it falls on, 0 for Sunday. With nth: the day that is counted, or several to choose from, such as Monday to Friday. */
+  days: number[];
+  /** Months and years: the nth of those days, -1 for the last. null goes by the date instead. */
+  nth: number | null;
+  /** Day of the month. In a month that is too short, its last day. */
+  date: number;
+  /** Years: 1 to 12. */
+  month: number;
+  /** The last day it may fall on, as 2027-03-31, or how many times. Neither: no end. */
+  until: string | null; count: number | null;
+}
+/** A series as a whole. Its times are those of its first date. */
+export interface EventSeries extends CalendarEvent {
+  /** How many of its dates were changed or deleted by themselves. They go back to the pattern when that changes. */
+  changed: number;
+  /** Whose clock it goes by, when that isn't this computer's. */
+  zone: string | null;
+}
 
 export interface InviteInfo {
   uid: string; method: 'REQUEST' | 'CANCEL' | 'REPLY' | 'PUBLISH'; subject: string; location: string;
   start: number; end: number; allDay: boolean; organizer: string; recurring: boolean;
+}
+/** Where an invitation stands now, which can be further on than the message about it. */
+export interface InviteState {
+  answer: Answer | null;
+  /** What it is in the calendar, if it's there. */
+  eventId: number | null;
+  /** A later message about the same meeting has come: changed it, or called it off. */
+  since: 'changed' | 'cancelled' | null;
+}
+
+/** Something to be reminded of: an event now, and anything else with a time to be reminded at. */
+export interface Reminder {
+  /** Names the reminder, not just the thing: another date of a series, or a new time, is another reminder. */
+  key: string;
+  kind: 'event' | 'task' | 'message'; id: number; subject: string; location: string;
+  /** When it starts or is due. */
+  start: number; end: number; allDay: boolean;
 }
 
 export interface Task {
@@ -135,13 +193,17 @@ export interface Settings {
   animations: boolean;
   ribbon: 'classic' | 'simplified';
   readingPane: 'right' | 'bottom' | 'off';
-  folderPaneWidth: number; listWidth: number; listHeight: number; zoom: number;
+  folderPaneWidth: number; listWidth: number; listHeight: number;
+  /** Percent. zoom is for the text of messages only; textSize for everything in every window. */
+  zoom: number; textSize: number;
   folderPaneOpen: boolean;
   remoteImages: 'ask' | 'always';
   markReadSeconds: number;
   undoSendSeconds: number;
   notifications: boolean;
-  signatures: Signature[]; signatureNew: string | null; signatureReply: string | null;
+  signatures: Signature[];
+  /** By account id: which signature new messages start with, and which one replies and forwards do. */
+  signatureFor: Record<string, { new: string | null; reply: string | null }>;
   replyFont: string; replySize: number;
   weekStart: 0 | 1; workStart: number; workEnd: number;
   microsoftClientId: string; googleClientId: string; googleClientSecret: string;
@@ -182,6 +244,7 @@ export interface JobProgress {
 export interface Detected {
   kind: 'microsoft' | 'google' | 'imap' | 'unknown'; provider: string;
   config: AccountConfig; note?: string;
+  /** Microsoft only lets registered apps sign in, and this copy of Lookout doesn't have its registration's ID. */ needsId?: boolean;
 }
 
 export type LookoutEvent =
@@ -194,10 +257,11 @@ export type LookoutEvent =
   | { type: 'calendar' } | { type: 'contacts' } | { type: 'tasks' }
   | { type: 'job'; job: JobProgress }
   | { type: 'health' }
-  | { type: 'reminder'; event: CalendarEvent }
+  /** What is due now, soonest first. fresh: the keys of those that have only just come up. */
+  | { type: 'reminders'; due: Reminder[]; fresh: string[] }
   | { type: 'engine'; state: 'ready' | 'restarting' | 'repairing'; message?: string }
   | { type: 'link-hover'; url: string }
   | { type: 'command'; command: string }
   /** A shortcut pressed while focus was inside a message body. mod is Ctrl, or Cmd on a Mac. */
   | { type: 'key'; key: string; mod: boolean; shift: boolean; alt: boolean; ctrl: boolean }
-  | { type: 'show-message'; id: number };
+  | { type: 'show'; what: 'message' | 'event' | 'task'; id: number };

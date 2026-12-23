@@ -73,16 +73,31 @@ test('the range includes anything touching it, and moments with no length', () =
   assert.deepEqual(pim.events(at(3), at(4)).map(e => e.subject), ['all', 'into', 'moment']);
 });
 
-test('reminders come up once, again after a change of time, and never for what is over', () => {
-  const { pim, account } = fresh();
+test('reminders stay until they are dealt with, come up again after a change of time, and can wait', () => {
+  const { pim, account } = fresh(), due = (now: number) => pim.dueReminders(now).map(x => x.id);
   const e = pim.saveEvent(input(account)); pim.saveEvent(input(account, { subject: 'No reminder', reminderMinutes: null }));
-  assert.equal(pim.dueReminders(at(3, 8, 44)).length, 0);
-  assert.deepEqual(pim.dueReminders(at(3, 8, 45)).map(x => x.id), [e.id]);
-  assert.equal(pim.dueReminders(at(3, 8, 46)).length, 0);
-  pim.saveEvent({ ...e, start: at(3, 11), end: at(3, 12) });
-  assert.equal(pim.dueReminders(at(3, 10, 45)).length, 1);
-  pim.saveEvent({ ...e, start: at(4, 9), end: at(4, 9, 30) });
-  assert.equal(pim.dueReminders(at(4, 9, 30) + MIN).length, 0);
+  assert.deepEqual([due(at(3, 8, 44)), due(at(3, 8, 45)), due(at(3, 8, 46))], [[], [e.id], [e.id]]);
+  pim.remind(e.id, at(3, 8, 55)); assert.deepEqual([due(at(3, 8, 54)), due(at(3, 8, 55))], [[], [e.id]]);
+  pim.saveEvent({ ...e, location: 'Room 9' }); assert.deepEqual(due(at(3, 8, 54)), [], 'a new room is no reason to ask again');
+  pim.remind(e.id, null); assert.deepEqual(due(at(3, 9)), []);
+  pim.saveEvent({ ...e, start: at(3, 11), end: at(3, 12) }); assert.deepEqual([due(at(3, 10, 44)), due(at(3, 10, 45))], [[], [e.id]]);
+  assert.deepEqual([due(at(20)), due(at(3) + 40 * 86_400_000)], [[e.id], []], 'missed ones are still there after a holiday, but not for ever');
+});
+
+test('no reminders for what was already over when it came', () => {
+  const { pim, account } = fresh(), ago = (h: number) => Date.now() - h * 3_600_000;
+  pim.putEvents(account, [remote({ start: ago(30), end: ago(29) }), remote({ remoteId: 'e2', subject: 'Now', start: ago(0.1), end: ago(-1) })]); pim.saveEvent(input(account, { start: ago(5), end: ago(4) }));
+  assert.deepEqual(pim.dueReminders(Date.now()).map(e => e.subject), ['Now']);
+});
+
+test('groups: everyone once, a name of its own, and undoing a delete never replaces a newer group', () => {
+  const { pim, store } = fresh('imap'), p = (address: string, name = '') => ({ name, address }), names = () => pim.groups().map(g => g.name).sort();
+  const crew = pim.saveGroup({ name: '  Field   crew ', members: [p('ana@example.com', 'Ana'), p(' ANA@example.com '), p('ben@example.com')] });
+  assert.equal(crew.name, 'Field crew'); assert.deepEqual(crew.members.map(m => m.address), ['ANA@example.com', 'ben@example.com']);
+  assert.throws(() => pim.saveGroup({ name: 'field CREW', members: [p('x@example.com')] }), /already a group called/); assert.throws(() => pim.saveGroup({ name: ' ', members: [p('x@example.com')] }), /a name/); assert.throws(() => pim.saveGroup({ name: 'Nobody', members: [p(' ')] }), /at least one person/);
+  assert.equal(pim.saveGroup({ ...crew, name: 'Field Crew' }).id, crew.id); assert.deepEqual(names(), ['Field Crew']);
+  pim.deleteGroup(crew.id); const next = pim.saveGroup({ name: 'Family', members: [p('x@example.com')] }); assert.notEqual(next.id, crew.id);
+  pim.saveGroup(crew); assert.deepEqual(names(), ['Family', 'Field crew']); assert.ok(!store.nextOp(store.accounts().find(a => a.kind === 'imap')!.id), 'nothing for the server');
 });
 
 test('suggestions put the people written to most first and merge contacts', () => {
@@ -103,6 +118,7 @@ test('flagged mail appears among tasks and can be finished from there', () => {
   const m = store.insert(account, inbox, { subject: 'Sign this', from: { name: 'Jo', address: 'jo@x.co' }, to: [], received: 1, size: 1, isRead: true, flag: 1, hasAttachments: false });
   const t = pim.saveTask({ accountId: account, subject: 'Call', notes: '', due: at(5), done: false, importance: 2 });
   assert.deepEqual(pim.tasks().map(x => [x.subject, x.messageId]), [['Call', null], ['Sign this', m]]);
+  store.setFlag([m], 1, { flagStart: at(4), flagDue: at(6) }); assert.equal(pim.tasks()[1]!.due, new Date(at(6)).setHours(0, 0, 0, 0));
   const done = pim.saveTask({ ...pim.tasks()[1]!, done: true });
   assert.deepEqual([done.done, store.message(m)!.flag], [true, 2]);
   pim.saveTask({ ...done, done: false }); pim.deleteTask(done.id);

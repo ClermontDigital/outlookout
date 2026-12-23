@@ -10,6 +10,7 @@ import { summarize } from '../../src/engine/mime.ts';
 import { MailError, type Provider } from '../../src/engine/provider.ts';
 import { Refusals } from '../../src/engine/refusals.ts';
 import { imapKey, MailStore, type RemoteMessage } from '../../src/engine/store/mailstore.ts';
+import { older } from '../support/older.ts';
 
 const until = async (f: () => unknown, ms = 8000) => { const end = Date.now() + ms; while (!f()) { if (Date.now() > end) throw new Error('timed out waiting for ' + f); await new Promise(r => setTimeout(r, 20)); } };
 const rest = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -94,7 +95,7 @@ test('opening a message that can\'t be downloaded says why, and trying again tri
 
 test('mail an earlier version gave up on is fetched after all', t => {
   const x = open(t), [a] = x.s.upsert(x.box('inbox'), [mail(x.box('inbox'), 1)]) as [number];
-  x.s.db.exec('ALTER TABLE messages DROP COLUMN was_there'); x.s.db.exec('PRAGMA user_version=2'); x.s.db.run("UPDATE messages SET body_state=2, body_error='No.' WHERE id=?", a); x.s.close();
+  x.s.close(); const db = older(path.join(x.dir, 'mail.db'), 2); db.run("UPDATE messages SET body_state=2, body_error='No.' WHERE id=?", a); db.raw.close();
   assert.deepEqual(open(t, x.dir).s.wanted(x.id).map(m => m.id), [a]);
 });
 

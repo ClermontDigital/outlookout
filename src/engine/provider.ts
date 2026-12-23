@@ -23,7 +23,10 @@ export interface Context {
   breathe(): Promise<void>;
   signal: AbortSignal;
 }
-export interface Envelope { from: string; to: string[] }
+export interface Envelope {
+  from: string; to: string[];
+  /** The moment the person chose for it to go. Without this it is due at once, apart from the wait that lets them undo. */ sendAt?: number;
+}
 
 /** The manager calls execute, sync and wait strictly one at a time. fetchBody and send may overlap with them. */
 export interface Provider {

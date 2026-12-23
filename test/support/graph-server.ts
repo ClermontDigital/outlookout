@@ -27,6 +27,7 @@ export interface File { name: string; mime: string; data: Buffer; cid?: string; 
 export interface Folder extends Feed { id: string; name: string; parent: string | null; known?: string; hidden?: boolean; search?: boolean }
 export interface Msg { key: string; folder: string; moves: number; props: Json; ext: Map<string, string>; raw: Buffer | null; files: File[]; event?: string }
 export interface Ev { key: string; props: Json; every?: number; count?: number; cancelled: Set<number>; changed: Map<number, Json> }
+const dateNo = (d: number) => Number(new Date(d).toISOString().slice(0, 10).replace(/-/g, ''));
 interface Item extends Json { id: string }
 interface Fault { match: RegExp; times: number; act: Reply | 'drop' | 'lose' | ((r: Reply) => Reply) }
 
@@ -36,11 +37,24 @@ const lost = () => no(404, 'ErrorItemNotFound', 'The specified object was not fo
 const LISTED = ['id', 'subject', 'from', 'sender', 'toRecipients', 'ccRecipients', 'bccRecipients', 'replyTo', 'receivedDateTime', 'sentDateTime', 'bodyPreview', 'body', 'isRead', 'isDraft', 'flag', 'importance', 'hasAttachments', 'categories', 'internetMessageId', 'conversationId', 'parentFolderId'];
 const KNOWN: [string, string][] = [['inbox', 'Inbox'], ['drafts', 'Drafts'], ['sentitems', 'Sent Items'], ['deleteditems', 'Deleted Items'], ['junkemail', 'Junk Email'], ['outbox', 'Outbox'], ['syncissues', 'Sync Issues'], ['archive', 'Archive'], ['searchfolders', 'Search Folders']];
 const ZONES: Record<string, number> = { UTC: 0, 'AUS Eastern Standard Time': 10, 'Pacific Standard Time': -8 };
-const DAY = 86_400_000;
+const DAY = 86_400_000, WEEK = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+/** Where clocks change, for series: a moment from a clock reading there. */
+const PLACES: Record<string, string> = { UTC: 'UTC', 'AUS Eastern Standard Time': 'Australia/Sydney', 'Pacific Standard Time': 'America/Los_Angeles', 'Eastern Standard Time': 'America/New_York' };
+const clocks = new Map<string, Intl.DateTimeFormat>();
+const clock = (zone: string, t: number) => { let f = clocks.get(zone); if (!f) clocks.set(zone, f = new Intl.DateTimeFormat('en-US', { timeZone: PLACES[zone] ?? no(400, 'TimeZoneNotSupportedException', zone), year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric', hourCycle: 'h23' })); const p = Object.fromEntries(f.formatToParts(t).map(x => [x.type, Number(x.value)])); return Date.UTC(p.year!, p.month! - 1, p.day, p.hour, p.minute, p.second); };
+const when = (d: any) => { const wall = Date.parse(`${String(d.dateTime).slice(0, 19)}Z`); for (const h of [-14, -12, -11, -10, -9, -8, -7, -5, -4, 0, 4, 5, 7, 8, 9, 10, 11, 12]) if (clock(d.timeZone, wall + h * 3_600_000) === wall) return wall + h * 3_600_000; return no(400, 'ErrorInvalidRequest'); };
 /** The server writes property tags its own way: lower case, without leading zeros. */
 const tag = (id: string) => { const m = /^(\w+) 0x0*([0-9a-f]+)$/i.exec(id); return m ? `${m[1]} 0x${m[2]!.toLowerCase()}` : id; };
 const dt = (t: number) => ({ dateTime: new Date(t).toISOString().slice(0, 19) + '.0000000', timeZone: 'UTC' });
 const at = (d: any) => { if (!(d?.timeZone in ZONES)) no(400, 'TimeZoneNotSupportedException', `A valid TimeZone value must be specified: ${d?.timeZone}`); return Date.parse(`${String(d.dateTime).slice(0, 19)}Z`) - ZONES[d.timeZone]! * 3_600_000; };
+/** "To set the due date, you must also specify the startDateTime; otherwise, you get a 400 Bad Request." What isn't mentioned stays; null takes a day off. */
+const flag = (old: any, f: any) => {
+  if (f.dueDateTime && !f.startDateTime) no(400, 'ErrorInvalidArgument', 'The start date is missing.');
+  if (f.flagStatus !== 'flagged' && (f.dueDateTime || f.startDateTime)) no(400, 'ErrorInvalidArgument', 'Only a flagged message has dates.');
+  const next = { ...(f.flagStatus === 'flagged' ? old : {}), ...f };
+  for (const k of ['startDateTime', 'dueDateTime']) if (next[k] === null) delete next[k]; else if (f[k]) next[k] = dt(at(f[k]));
+  return next;
+};
 const recipients = (a: AddressObject | AddressObject[] | undefined) => (a ? [a].flat() : []).flatMap(x => x.value).filter(x => x.address).map(x => ({ emailAddress: { name: x.name || x.address, address: x.address } }));
 
 export class GraphServer {
@@ -99,11 +113,11 @@ export class GraphServer {
   fail(match: RegExp, act: Fault['act'], times = 1) { this.faults.push({ match, act, times }); }
   throttle(match: RegExp, seconds: number, times = 1) { this.fail(match, { status: 429, headers: { 'Retry-After': String(seconds) }, body: { error: { code: 'ApplicationThrottled', message: 'Application is over its MailboxConcurrency limit.' } } }, times); }
   seen(match: RegExp) { return this.requests.filter(r => match.test(`${r.method} ${r.path}`)); }
-  addEvent(p: Json, o: { every?: number; count?: number } = {}): string { const key = `e${++this.n}`; this.events.set(key, { key, cancelled: new Set(), changed: new Map(), ...o, props: { subject: '', body: { contentType: 'text', content: '' }, bodyPreview: '', location: { displayName: '' }, isAllDay: false, showAs: 'busy', isReminderOn: true, reminderMinutesBeforeStart: 15, categories: [], attendees: [], organizer: { emailAddress: { name: 'Me', address: this.me } }, isOrganizer: true, isOnlineMeeting: false, iCalUId: `uid-${key}`, ...p } }); this.note(this.calendar, key, null); return key; }
+  addEvent(p: Json, o: { every?: number; count?: number } = {}): string { const key = `e${++this.n}`; this.events.set(key, { key, cancelled: new Set(), changed: new Map(), ...o, props: { subject: '', body: { contentType: 'text', content: '' }, bodyPreview: '', location: { displayName: '' }, isAllDay: false, showAs: 'busy', isReminderOn: true, reminderMinutesBeforeStart: 15, categories: [], attendees: [], organizer: { emailAddress: { name: 'Me', address: this.me } }, isOrganizer: true, isOnlineMeeting: false, iCalUId: `uid-${key}`, ...p } }); this.note(this.calendar, key, null); const e = this.events.get(key)!; if (this.repeats(e)) for (const i of this.dates(e)) this.note(this.calendar, i, null); return key; }
   changeEvent(key: string, p: Json) { Object.assign(this.events.get(key)!.props, p); this.note(this.calendar, key, null); }
   changeOccurrence(key: string, i: number, p: Json) { this.events.get(key)!.changed.set(i, p); this.note(this.calendar, `${key}.${i}`, null); }
   cancelOccurrence(key: string, i: number) { this.events.get(key)!.cancelled.add(i); this.note(this.calendar, `${key}.${i}`, null); }
-  dropEvent(key: string) { const e = this.events.get(key)!; this.events.delete(key); for (let i = 0; i < (e.count ?? 0); i++) this.note(this.calendar, `${key}.${i}`, null); this.note(this.calendar, key, null); }
+  dropEvent(key: string) { const e = this.events.get(key)!; this.events.delete(key); if (this.repeats(e)) for (const i of this.dates(e)) this.note(this.calendar, i, null); this.note(this.calendar, key, null); }
   private bag(kind: 'contacts' | 'lists', id: string) { return (this[kind] as Map<string, Feed & { items: Map<string, Item> }>).get(id) ?? no(404, 'ErrorItemNotFound'); }
   putItem(kind: 'contacts' | 'lists', bag: string, p: Json, id = `AAk-${kind[0]}${++this.n}=`): string { const b = this.bag(kind, bag), old = b.items.get(id); b.items.set(id, { ...old, ...p, id }); this.note(b, id, old ? Object.keys(p) : null); return id; }
   dropItem(kind: 'contacts' | 'lists', id: string) { for (const b of this[kind].values()) if (b.items.delete(id)) { this.note(b, id, null); return true; } return false; }
@@ -250,6 +264,7 @@ export class GraphServer {
       for (const p of body.singleValueExtendedProperties ?? []) { if (this.noAnswered) no(400, 'ErrorInvalidRequest', 'The property can only be set on a draft.'); m.ext.set(tag(p.id), String(p.value)); }
       const p = Object.fromEntries(Object.entries(body as Json).filter(([k]) => k !== 'singleValueExtendedProperties'));
       for (const k of Object.keys(p)) if (!['isRead', 'flag', 'importance', 'categories'].includes(k) && !(m.props.isDraft && ['subject', 'body', 'toRecipients', 'ccRecipients', 'bccRecipients'].includes(k))) no(400, 'ErrorInvalidPropertySet', k);
+      if (p.flag) p.flag = flag(m.props.flag, p.flag);
       if (Object.keys(p).length) this.change(m.key, p); else this.note(home, m.key, null);
       return /return=minimal/.test(headers.prefer ?? '') ? { status: 204 } : { status: 200, body: this.view(m, q, headers) };
     }
@@ -293,6 +308,7 @@ export class GraphServer {
       p = { subject: m.subject ?? '', from: recipients(m.from)[0] ?? null, toRecipients: recipients(m.to), ccRecipients: recipients(m.cc), bccRecipients: recipients(m.bcc), replyTo: recipients(m.replyTo), bodyPreview: (m.text ?? '').slice(0, 255), internetMessageId: m.messageId ?? `<${randomUUID()}@contoso.com>`, conversationId: `conv-${refs[0] ?? m.messageId}`, hasAttachments: m.attachments.some(a => !a.related), receivedDateTime: now };
     } else {
       const { singleValueExtendedProperties: props = [], attachments = [], ...rest } = body;
+      if (rest.flag) rest.flag = flag({}, rest.flag);
       for (const x of props) ext.set(tag(x.id), String(x.value));
       for (const k of Object.keys(rest)) if (!LISTED.includes(k)) no(400, 'BadRequest', `The property '${k}' does not exist on type 'microsoft.graph.message'.`);
       files = attachments.map((a: any) => ({ name: a.name, mime: a.contentType, data: Buffer.from(a.contentBytes, 'base64'), cid: a.contentId, inline: a.isInline }));
@@ -350,30 +366,59 @@ export class GraphServer {
   }
 
   // ---- calendar --------------------------------------------------------------------------------------------
-  private span(e: Ev, i = 0) { const p = { ...e.props, ...e.changed.get(i) }, shift = (e.every ?? 0) * i * DAY, own = e.changed.get(i)?.start; return { start: at(p.start) + (own ? 0 : shift), end: at(p.end) + (own ? 0 : shift) }; }
-  private eventJson(id: string, headers: Record<string, string>): Json | null {
-    const [key, n] = id.split('.'), e = this.events.get(key!), i = Number(n ?? 0);
-    if (!e || (n !== undefined && (e.cancelled.has(i) || i >= (e.count ?? 0)))) return null;
-    if (!/outlook\.timezone="UTC"/.test(headers.prefer ?? '')) no(400, 'TestExpectsUtc', 'Lookout should always ask for UTC.');
-    const { start, end } = this.span(e, i), when = { start: dt(start), end: dt(end) }, name = `AAk-${id}=`, master = `AAk-${key}=`;
-    const body = /outlook\.body-content-type="text"/.test(headers.prefer ?? '') && /html/i.test(e.props.body.contentType) ? { contentType: 'text', content: String(e.props.body.content).replace(/<[^>]+>/g, '') } : e.props.body;
-    if (n === undefined) return { ...e.props, body, ...when, id: name, type: e.every ? 'seriesMaster' : 'singleInstance', seriesMasterId: null, ...(e.every ? { recurrence: { pattern: { type: 'daily', interval: e.every }, range: { type: 'numbered', numberOfOccurrences: e.count } } } : {}) };
-    // Unchanged occurrences come bare; their details are the series'.
-    return e.changed.has(i) ? { ...e.props, body, ...e.changed.get(i), ...when, id: name, type: 'exception', seriesMasterId: master } : { id: name, type: 'occurrence', seriesMasterId: master, ...when };
+  private worked = new WeakMap<Ev, { key: string; turns: Map<number, { start: number; end: number }> }>();
+  /** Every time an event happens, by number, or by date for those that repeat by a pattern. */
+  private turns(e: Ev): Map<number, { start: number; end: number }> {
+    const r = e.props.recurrence, { start, end } = e.props, key = JSON.stringify([r, start, end]), have = this.worked.get(e);
+    if (r && have?.key === key) return have.turns;
+    if (!r) return new Map(Array.from({ length: e.every ? e.count! : 1 }, (_, i) => [i, { start: at(start) + (e.every ?? 0) * i * DAY, end: at(end) + (e.every ?? 0) * i * DAY }]));
+    const { type, interval, daysOfWeek = [], dayOfMonth, index, month, firstDayOfWeek = 'sunday' } = r.pattern, first = Date.parse(r.range.startDate), time = Date.parse(`${start.dateTime.slice(0, 19)}Z`) % DAY, long = Date.parse(`${end.dateTime.slice(0, 19)}Z`) - Date.parse(`${start.dateTime.slice(0, 19)}Z`), out = new Map<number, { start: number; end: number }>();
+    const back = (d: number) => (new Date(d).getUTCDay() - WEEK.indexOf(firstDayOfWeek) + 7) % 7, week0 = first - back(first) * DAY, f = new Date(first);
+    for (let d = first; d < first + 1500 * DAY && out.size < (r.range.type === 'numbered' ? r.range.numberOfOccurrences : 5000) && (r.range.type !== 'endDate' || d <= Date.parse(r.range.endDate)); d += DAY) {
+      const x = new Date(d), n = x.getUTCDate(), last = new Date(Date.UTC(x.getUTCFullYear(), x.getUTCMonth() + 1, 0)).getUTCDate(), months = (x.getUTCFullYear() - f.getUTCFullYear()) * 12 + x.getUTCMonth() - f.getUTCMonth(), day = (k: number) => WEEK[new Date(Date.UTC(x.getUTCFullYear(), x.getUTCMonth(), k)).getUTCDay()]!;
+      const all = Array.from({ length: last }, (_, k) => k + 1).filter(k => daysOfWeek.includes(day(k))), nth = n === (index === 'last' ? all.at(-1) : all[['first', 'second', 'third', 'fourth'].indexOf(index ?? 'first')]);
+      const fits = type === 'daily' ? (d - first) / DAY % interval === 0 : type === 'weekly' ? (d - back(d) * DAY - week0) / DAY / 7 % interval === 0 && daysOfWeek.includes(day(n)) : /Yearly$/.test(type) ? x.getUTCMonth() + 1 === month && (x.getUTCFullYear() - f.getUTCFullYear()) % interval === 0 && (type === 'relativeYearly' ? nth : n === Math.min(dayOfMonth, last)) : months % interval === 0 && (type === 'relativeMonthly' ? nth : n === Math.min(dayOfMonth, last));
+      if (fits) out.set(dateNo(d), { start: when({ dateTime: new Date(d + time).toISOString(), timeZone: start.timeZone }), end: when({ dateTime: new Date(d + time + long).toISOString(), timeZone: end.timeZone }) });
+    }
+    this.worked.set(e, { key, turns: out });
+    return out;
   }
-  private inWindow(id: string, from: number, to: number) { const [key, n] = id.split('.'), e = this.events.get(key!); if (!e) return false; const hits = (i: number) => { const s = this.span(e, i); return s.start < to && s.end > from; }; return n !== undefined || !e.every ? hits(Number(n ?? 0)) : Array.from({ length: e.count! }, (_, i) => i).some(hits); }
+  private repeats = (e: Ev) => Boolean(e.every || e.props.recurrence);
+  private span(e: Ev, i?: number) { const own = e.changed.get(i!), t = this.turns(e), turn = i === undefined ? [...t.values()][0]! : t.get(i)!; return own?.start ? { start: at(own.start), end: at(own.end) } : turn; }
+  private eventJson(id: string, headers: Record<string, string>, whole = false): Json | null {
+    const [key, n] = id.split('.'), e = this.events.get(key!), i = Number(n ?? 0);
+    if (!e || (n !== undefined && (e.cancelled.has(i) || !this.turns(e).has(i)))) return null;
+    if (!/outlook\.timezone="UTC"/.test(headers.prefer ?? '')) no(400, 'TestExpectsUtc', 'Lookout should always ask for UTC.');
+    const { start, end } = this.span(e, n === undefined ? undefined : i), when = { start: dt(start), end: dt(end) }, name = `AAk-${id}=`, master = `AAk-${key}=`;
+    const body = /outlook\.body-content-type="text"/.test(headers.prefer ?? '') && /html/i.test(e.props.body.contentType) ? { contentType: 'text', content: String(e.props.body.content).replace(/<[^>]+>/g, '') } : e.props.body;
+    const zone = e.props.recurrence ? { originalStartTimeZone: e.props.start.timeZone, originalEndTimeZone: e.props.end.timeZone } : {};
+    if (n === undefined) return { ...e.props, body, ...zone, ...when, id: name, type: this.repeats(e) ? 'seriesMaster' : 'singleInstance', seriesMasterId: null, recurrence: e.every ? { pattern: { type: 'daily', interval: e.every }, range: { type: 'numbered', startDate: dt(start).dateTime.slice(0, 10), numberOfOccurrences: e.count } } : e.props.recurrence ?? null };
+    // Unchanged occurrences come bare from the change feed; their details are the series'.
+    const { recurrence: _, ...rest } = e.props, own = e.changed.get(i);
+    return own || whole ? { ...rest, body, ...zone, ...own, ...when, originalStart: new Date(this.turns(e).get(i)!.start).toISOString().replace('.000Z', 'Z'), id: name, type: own ? 'exception' : 'occurrence', seriesMasterId: master } : { id: name, type: 'occurrence', seriesMasterId: master, ...when };
+  }
+  private inWindow(id: string, from: number, to: number) { const [key, n] = id.split('.'), e = this.events.get(key!); if (!e) return false; const hits = (i?: number) => { if (i !== undefined && !this.turns(e).has(i)) return false; const s = this.span(e, i); return s.start < to && s.end > from; }; return n !== undefined ? hits(Number(n)) : this.repeats(e) ? [...this.turns(e).keys()].some(hits) : hits(); }
   private eventId(id: string) { const m = /^AAk-(e\d+(?:\.\d+)?)=$/.exec(id); return m && this.eventJson(m[1]!, { prefer: 'outlook.timezone="UTC"' }) ? m[1]! : lost(); }
+  /** What the documentation says a pattern and its range must have. */
+  private pattern(r: Json, start: Json, fresh: boolean) {
+    const p = r.pattern ?? {}, needs: Record<string, string[]> = { daily: [], weekly: ['daysOfWeek'], absoluteMonthly: ['dayOfMonth'], relativeMonthly: ['daysOfWeek', 'index'], absoluteYearly: ['dayOfMonth', 'month'], relativeYearly: ['daysOfWeek', 'index', 'month'] };
+    if (!(p.type in needs) || !(p.interval >= 1) || needs[p.type]!.some(k => p[k] === undefined || p[k].length === 0) || (p.daysOfWeek ?? []).some((d: string) => !WEEK.includes(d))) no(400, 'ErrorInvalidRecurrencePattern', JSON.stringify(p));
+    const g = r.range ?? {}, date = /^\d{4}-\d\d-\d\d$/; if (!['endDate', 'noEnd', 'numbered'].includes(g.type) || !date.test(g.startDate ?? '') || (g.type === 'endDate' && !(date.test(g.endDate ?? '') && g.endDate >= g.startDate)) || (g.type === 'numbered' && !(g.numberOfOccurrences > 0))) no(400, 'ErrorInvalidRecurrenceRange', JSON.stringify(g));
+    if (fresh && g.startDate !== start.dateTime.slice(0, 10)) no(400, 'ErrorInvalidRecurrenceRange', 'startDate must be the same as the start of the event.');
+  }
+  private dates(e: Ev) { return [...this.turns(e).keys()].filter(i => !e.cancelled.has(i)).map(i => `${e.key}.${i}`); }
   private diary(method: string, path: string, s: string[], q: URLSearchParams, headers: Record<string, string>, body: any): Reply {
     if (s[0] === 'calendarView') {
       const range = (p: URLSearchParams) => [Date.parse(p.get('startDateTime') ?? ''), Date.parse(p.get('endDateTime') ?? '')] as [number, number];
-      const all = (p: URLSearchParams, masters: boolean) => { const [a, b] = range(p); if (!(a < b)) no(400, 'ErrorInvalidParameter', 'startDateTime and endDateTime are required.'); return [...this.events.values()].flatMap(e => e.every ? [...(masters ? [e.key] : []), ...Array.from({ length: e.count! }, (_, i) => `${e.key}.${i}`).filter(i => !e.cancelled.has(Number(i.split('.')[1])))] : [e.key]).filter(id => this.inWindow(id, a, b)); };
+      const all = (p: URLSearchParams, masters: boolean) => { const [a, b] = range(p); if (!(a < b)) no(400, 'ErrorInvalidParameter', 'startDateTime and endDateTime are required.'); return [...this.events.values()].flatMap(e => this.repeats(e) ? [...(masters ? [e.key] : []), ...this.dates(e)] : [e.key]).filter(id => this.inWindow(id, a, b)); };
       if (s[1] !== 'delta') return this.page(q, all(q, false).map(id => ({ ...this.eventJson(id.split('.')[0]!, headers), ...this.eventJson(id, headers) })), path);
       return this.delta(path, q, headers, this.calendar, { allowed: ['startDateTime', 'endDateTime'], list: () => all(q, true), show: (id, _p, p) => this.inWindow(id, ...range(p)) ? this.eventJson(id, headers) : null, name: id => `AAk-${id}=` });
     }
     const check = (b: Json) => {
-      for (const k of Object.keys(b)) if (!['subject', 'body', 'start', 'end', 'isAllDay', 'location', 'showAs', 'categories', 'isReminderOn', 'reminderMinutesBeforeStart', 'attendees', 'transactionId'].includes(k)) no(400, 'BadRequest', k);
+      if (b.recurrence) { this.pattern(b.recurrence, b.start ?? this.events.get(this.eventId(s[1]!))!.props.start, 'start' in b); b = { ...b, recurrence: structuredClone(b.recurrence) }; }
+      for (const k of Object.keys(b)) if (!['recurrence', 'subject', 'body', 'start', 'end', 'isAllDay', 'location', 'showAs', 'categories', 'isReminderOn', 'reminderMinutesBeforeStart', 'attendees', 'transactionId'].includes(k)) no(400, 'BadRequest', k);
       if (b.showAs && !['free', 'tentative', 'busy', 'oof', 'workingElsewhere'].includes(b.showAs)) no(400, 'BadRequest');
-      if (b.start || b.end) { const [x, y] = [at(b.start), at(b.end)]; if (y < x) no(400, 'ErrorCalendarEndDateIsEarlierThanStartDate'); if (b.isAllDay && (!/T00:00:00/.test(b.start.dateTime) || !/T00:00:00/.test(b.end.dateTime) || y - x < DAY)) no(400, 'ErrorInvalidRequest', 'The start and end of an all-day event need to be set to midnight.'); }
+      if (b.start || b.end) { const from = b.isAllDay ? at : when, [x, y] = [from(b.start), from(b.end)]; if (y < x) no(400, 'ErrorCalendarEndDateIsEarlierThanStartDate'); if (b.isAllDay && (!/T00:00:00/.test(b.start.dateTime) || !/T00:00:00/.test(b.end.dateTime) || y - x < DAY)) no(400, 'ErrorInvalidRequest', 'The start and end of an all-day event need to be set to midnight.'); }
       // The server keeps whole days as days, whatever the time zone they were given in.
       return b.isAllDay && b.start ? { ...b, start: { ...b.start, timeZone: 'UTC' }, end: { ...b.end, timeZone: 'UTC' } } : b;
     };
@@ -385,6 +430,10 @@ export class GraphServer {
       return { status: 201, body: this.eventJson(twin ? twin.key : this.addEvent(check(body)), headers)! };
     }
     const id = this.eventId(s[1]), key = id.split('.')[0]!, e = this.events.get(key)!;
+    if (s[2] === 'instances') {
+      const a = Date.parse(q.get('startDateTime') ?? ''), b = Date.parse(q.get('endDateTime') ?? ''); if (!(a < b) || !this.repeats(e) || id.includes('.')) no(400, 'ErrorInvalidParameter');
+      return this.page(q, this.dates(e).filter(i => this.inWindow(i, a, b)).map(i => this.eventJson(i, headers, true)!), path);
+    }
     if (s[2]) {
       if (method !== 'POST' || !['accept', 'tentativelyAccept', 'decline'].includes(s[2])) no(400, 'BadRequest');
       if (e.props.isOrganizer) no(400, 'ErrorInvalidRequest', "Your request can't be completed. You need to be an attendee.");
@@ -395,7 +444,17 @@ export class GraphServer {
     if (method === 'GET') return { status: 200, body: this.eventJson(id, { prefer: headers.prefer?.includes('timezone') ? headers.prefer : 'outlook.timezone="UTC"' })! };
     if (method === 'DELETE') { if (id.includes('.')) this.cancelOccurrence(key, Number(id.split('.')[1])); else this.dropEvent(key); return { status: 204 }; }
     if ('transactionId' in body) no(400, 'ErrorInvalidRequest', 'transactionId cannot be changed.');
-    if (id.includes('.')) this.changeOccurrence(key, Number(id.split('.')[1]), { ...e.changed.get(Number(id.split('.')[1])), ...check(body) }); else this.changeEvent(key, check(body));
+    if (id.includes('.')) {
+      const i = Number(id.split('.')[1]), all = [...this.turns(e).keys()].filter(k => !e.cancelled.has(k)), n = all.indexOf(i), p = check(body), on = (k: number | undefined) => k === undefined ? null : Math.floor(this.span(e, k).start / DAY);
+      if (p.start && ((on(all[n - 1]) ?? -1e9) >= Math.floor(at(p.start) / DAY) || (on(all[n + 1]) ?? 1e9) <= Math.floor(at(p.start) / DAY))) no(400, 'ErrorOccurrenceCrossingBoundary', 'Modified occurrence is crossing or overlapping adjacent occurrence.');
+      this.changeOccurrence(key, i, { ...e.changed.get(i), ...p });
+    } else {
+      const p = check(body), was = this.repeats(e) ? this.dates(e) : [], times = 'start' in p || JSON.stringify(p.recurrence?.pattern) !== JSON.stringify(e.props.recurrence?.pattern);
+      if (e.every && 'recurrence' in p) { delete e.every; delete e.count; }
+      if ('recurrence' in p && times) { e.changed.clear(); e.cancelled.clear(); }
+      this.changeEvent(key, p); if (p.recurrence === null) delete e.props.recurrence;
+      if ('recurrence' in p) for (const i of new Set([...was, ...e.props.recurrence ? this.dates(e) : []])) this.note(this.calendar, i, null);
+    }
     return { status: 200, body: this.eventJson(id, headers)! };
   }
 

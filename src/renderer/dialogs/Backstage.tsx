@@ -6,6 +6,7 @@ import { Icon } from '../lib/icons.tsx';
 import { useLeave } from '../lib/motion.ts';
 import { attempt, get, openDialog } from '../lib/store.ts';
 import { Button } from '../lib/ui.tsx';
+import { print, selected } from '../mail/actions.ts';
 import { bytes, count, fullTime, senderOf, subjectOf } from '../mail/format.ts';
 import { AccountList } from './Accounts.tsx';
 import { HealthBanner, useHealth } from './Health.tsx';
@@ -33,6 +34,8 @@ function OpenExport() {
 function Print() {
   const id = get().focused ?? get().selection[0] ?? null, [m, setM] = useState<MessageDetail | null>(null);
   useEffect(() => { if (id !== null) void call('messages.get', id).then(setM).catch(() => {}); }, [id]);
+  const several = get().selection.length;
+  if (several > 1) return <><h1>Print</h1><p>{count(several)} messages are selected. Each one starts on a new sheet of paper.</p><Button primary icon="print" onClick={() => void print(selected())}>Print…</Button></>;
   return <><h1>Print</h1>{m ? <><div className="print-what"><b>{subjectOf(m)}</b><span>{senderOf(m)}</span><span className="muted">{fullTime(m.received)}</span></div><Button primary icon="print" onClick={() => void attempt(call('host.print', m.id))}>Print…</Button></> : <p>Select a message first, then come back here to print it.</p>}</>;
 }
 

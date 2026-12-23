@@ -3,19 +3,21 @@ import { call, isMac, isWindows, shortcut } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { get, openDialog, saveSettings, set, useStore, type Module } from '../lib/store.ts';
 import * as act from './actions.ts';
+import { isMailbox } from './folders.ts';
 import { count } from './format.ts';
 import { useMailList } from './list.ts';
+import { CalendarSearch } from '../calendar/SearchBox.tsx';
 import { SearchBox } from './SearchBox.tsx';
 
 /** Drag area with room for the system's own window buttons: left on a Mac, right on Windows. */
 export const TitleBar = ({ children, className = '' }: { children: ReactNode; className?: string }) => <header className={`mw-title-bar ${isMac ? 'mw-mac' : isWindows ? 'mw-win' : ''} ${className}`}>{children}</header>;
 
 export function MainTitle() {
-  const busy = useStore(s => s.accounts.some(a => a.status.state === 'syncing')), last = useStore(s => s.module === 'mail' ? s.undo : null);
+  const busy = useStore(s => s.accounts.some(a => a.status.state === 'syncing')), last = useStore(s => s.module === 'mail' ? s.undo : null), module = useStore(s => s.module);
   return <TitleBar>
     <div className="mw-title-left"><button type="button" className={`icon-btn${busy ? ' mw-busy' : ''}`} aria-label="Send/Receive All Folders" title="Send/Receive All Folders (F9)" onClick={act.sync}><Icon name="arrow_sync" size={18} /></button>
       <button type="button" className="icon-btn" aria-label={act.undoName(last)} title={`${act.undoName(last)} (${shortcut('Ctrl+Z')})`} disabled={!last} onClick={() => void act.undo()}><Icon name="arrow_undo" size={18} /></button></div>
-    <SearchBox />
+    {module === 'calendar' ? <CalendarSearch /> : <SearchBox />}
     <div className="mw-title-right"><button type="button" className="icon-btn" aria-label="Settings" title={`Settings (${shortcut('Ctrl+,')})`} onClick={() => openDialog('options')}><Icon name="settings" size={18} /></button></div>
   </TitleBar>;
 }
@@ -32,9 +34,9 @@ export function StatusBar() {
   const mine = q.folder === 'inboxes' ? folders.filter(f => f.role === 'inbox') : folders.filter(f => f.id === q.folder), unread = mine.reduce((n, f) => n + f.unread, 0);
   const bad = accounts.find(a => a.status.state === 'auth') ?? accounts.find(a => a.status.state === 'error') ?? accounts.find(a => a.status.state === 'offline'), busy = accounts.find(a => a.status.state === 'syncing');
   const shown = bad?.status.state === 'auth' || !busy ? bad : busy, p = shown?.status.progress;
-  const text = !accounts.length ? '' : !shown ? 'All folders are up to date.' : shown.status.message ?? { auth: `${shown.email} needs you to sign in.`, offline: 'Working offline', error: `${shown.email} couldn't be updated.`, syncing: 'Updating folders…', idle: '' }[shown.status.state];
+  const text = !accounts.some(isMailbox) ? '' : !shown ? 'All folders are up to date.' : shown.status.message ?? { auth: `${shown.email} needs you to sign in.`, offline: 'Working offline', error: `${shown.email} couldn't be updated.`, syncing: 'Updating folders…', idle: '' }[shown.status.state];
   const zoomTo = (n: number) => { const z = Math.max(50, Math.min(200, n)); setZoom(z); void saveSettings({ zoom: z }); };
-  return <footer className="mw-status-bar">
+  return <footer className="mw-status-bar" data-pane="status">
     {module === 'mail' && <span className="mw-num">{l.q.search ? `Results: ${count(l.total)}` : <>Items: {count(l.total)}<i />Unread: {count(unread)}</>}</span>}
     <span className="mw-status-link">{link}</span>
     {shown?.status.state === 'auth' ? <button type="button" className="mw-status-alert" onClick={() => openDialog('reauth', { accountId: shown.id })}><Icon name="warning" size={14} />{text}</button>

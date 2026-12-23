@@ -3,7 +3,8 @@ import type { Address } from '../../shared/types.ts';
 import { call } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { Avatar, openMenu } from '../lib/ui.tsx';
-import { display, isValid, misleads, parseList, plain, readable, same, token, type Token } from './addresses.ts';
+import { plural } from '../mail/format.ts';
+import { display, groupNamed, groupsLike, isValid, misleads, parseList, plain, readable, same, token, type Token } from './addresses.ts';
 
 export type FieldName = 'to' | 'cc' | 'bcc';
 export const FIELD_LABELS: Record<FieldName, string> = { to: 'To', cc: 'Cc', bcc: 'Bcc' };
@@ -14,11 +15,13 @@ interface Props {
   onMove: (key: number, to: FieldName, before?: number) => void;
   onPick: () => void; onNext: () => void;
 }
+/** A person, or a group: everyone in it is added. */
+type Found = Address & { members?: Address[] };
 let dragged: number | null = null;
 
 export const RecipientField = forwardRef<FieldHandle, Props>(function RecipientField({ name, tokens, onChange, onMove, onPick, onNext }, ref) {
   const [text, setText] = useState('');
-  const [found, setFound] = useState<Address[]>([]);
+  const [found, setFound] = useState<Found[]>([]);
   const [active, setActive] = useState(0);
   const [over, setOver] = useState(false);
   const input = useRef<HTMLInputElement>(null), box = useRef<HTMLDivElement>(null);
@@ -30,11 +33,14 @@ export const RecipientField = forwardRef<FieldHandle, Props>(function RecipientF
   const add = (list: Address[]) => {
     const fresh = list.filter((a, i) => a.address && !latest.current.some(t => same(t, a)) && list.findIndex(b => same(a, b)) === i).map(token);
     if (fresh.length) change([...latest.current, ...fresh]);
-    // A name typed without an address is looked up in the address book, as Outlook does.
-    return Promise.all(fresh.filter(t => !t.address.includes('@')).map(t => call('contacts.suggest', t.address).then(r => { if (r.length === 1) change(latest.current.map(x => x.key === t.key ? { ...r[0]!, key: t.key } : x)); }).catch(() => {})));
+    // A name typed without an address is looked up in the address book, as Outlook does: first as a group, then as a person.
+    return Promise.all(fresh.filter(t => !t.address.includes('@')).map(async t => {
+      const group = groupNamed(await call('groups.list'), t.address), r = group?.members ?? await call('contacts.suggest', t.address);
+      if (group || r.length === 1) change(latest.current.flatMap(x => x.key !== t.key ? x : group ? r.filter(a => !latest.current.some(y => same(y, a))).map(token) : { ...r[0]!, key: t.key }));
+    }).map(p => p.catch(() => {})));
   };
   const commit = (value = input.current?.value ?? '') => { setText(''); setFound([]); return value.trim() ? add(parseList(value)) : Promise.resolve([]); };
-  const accept = (a: Address) => { add([a]); setText(''); setFound([]); input.current?.focus(); };
+  const accept = (a: Found) => { add(a.members ?? [a]); setText(''); setFound([]); input.current?.focus(); };
   const remove = (t: Token) => { change(latest.current.filter(x => x.key !== t.key)); input.current?.focus(); };
   const edit = (t: Token) => { commit(); change(latest.current.filter(x => x.key !== t.key)); setText(display(t)); input.current?.focus(); };
   useImperativeHandle(ref, () => ({ focus: () => input.current?.focus(), commit: () => commit(), pending: () => !!input.current?.value.trim() }));
@@ -43,7 +49,11 @@ export const RecipientField = forwardRef<FieldHandle, Props>(function RecipientF
     const q = text.trim();
     if (!q || q.includes('<')) { setFound([]); return; }
     let live = true;
-    const timer = setTimeout(() => void call('contacts.suggest', q).then(r => { if (live) { setFound(r.filter(a => !latest.current.some(t => same(t, a))).slice(0, 8)); setActive(0); chosen.current = false; } }).catch(() => {}), 60);
+    const timer = setTimeout(() => void Promise.all([call('contacts.suggest', q), call('groups.list')]).then(([r, all]) => {
+      if (!live) return;
+      const people = r.filter(a => !latest.current.some(t => same(t, a))), whole = groupNamed(all, q), groups = groupsLike(all, q).slice(0, 4), row = (g: typeof all[number]) => ({ name: g.name, address: '', members: g.members });
+      setFound([...(whole ? [row(whole)] : []), ...people.slice(0, 8 - groups.length), ...groups.filter(g => g !== whole).map(row)]); setActive(0); chosen.current = false;
+    }).catch(() => {}), 60);
     return () => { live = false; clearTimeout(timer); };
   }, [text]);
 
@@ -70,7 +80,7 @@ export const RecipientField = forwardRef<FieldHandle, Props>(function RecipientF
     else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) input.current?.focus();
   };
   const menu = (t: Token, at: { x: number; y: number }) => openMenu(at, [
-    { label: 'Edit', icon: 'edit', run: () => edit(t) }, { label: 'Copy address', icon: 'copy', run: () => void navigator.clipboard.writeText(t.address).catch(() => {}) },
+    { label: 'Edit', icon: 'edit', run: () => edit(t) }, { label: 'Copy address', icon: 'copy', run: () => void call('host.copyText', t.address).catch(() => {}) },
     ...(['to', 'cc', 'bcc'] as const).filter(f => f !== name).map(f => ({ label: `Move to ${FIELD_LABELS[f]}`, run: () => onMove(t.key, f) })),
     'separator', { label: 'Remove', icon: 'dismiss', run: () => remove(t) },
   ]);
@@ -102,8 +112,8 @@ export const RecipientField = forwardRef<FieldHandle, Props>(function RecipientF
         onPaste={e => { const s = e.clipboardData.getData('text/plain'); if (/[,;\n\t<]|@.*\s.*@/.test(s.trim())) { e.preventDefault(); commit(text + s); } }} />
       {/* Only a mouse that really moves chooses: the list may open under one that is resting. */}
       {open && <ul id={`${id}list`} className="cw-suggest" role="listbox" aria-label="Suggestions">
-        {found.map((a, i) => <li key={a.address} id={`${id}${i}`} role="option" aria-selected={i === active} onPointerMove={e => { if (e.movementX || e.movementY) setActive(i); }} onPointerDown={e => { e.preventDefault(); accept(a); }}>
-          <Avatar name={a.name} address={a.address} size={28} /><span><b>{readable(a.name) || a.address}</b>{a.name && <small>{a.address}</small>}</span></li>)}
+        {found.map((a, i) => <li key={a.address || `group ${a.name}`} id={`${id}${i}`} role="option" aria-selected={i === active} onPointerMove={e => { if (e.movementX || e.movementY) setActive(i); }} onPointerDown={e => { e.preventDefault(); accept(a); }}>
+          <Avatar name={a.name} address={a.address} icon={a.members && 'people'} size={28} /><span><b>{readable(a.name) || a.address}</b>{a.name && <small>{a.members ? `${plural(a.members.length, 'person', 'people')}: ${a.members.map(m => readable(m.name) || m.address).join(', ')}` : a.address}</small>}</span></li>)}
       </ul>}
     </div>
   </div>;

@@ -19,7 +19,7 @@ export interface RibbonActions {
   text: () => RichText; clip: (a: 'cut' | 'copy' | 'paste' | 'pasteAndMatchStyle') => void;
   attach: () => void; picture: () => void; link: () => void; table: (el: HTMLElement) => void; emoji: (el: HTMLElement) => void;
   signature: (html: string | null) => void; editSignatures: () => void; ink: (c: string) => void; marker: (c: string | null) => void; moreInk: () => void;
-  importance: (i: Importance) => void; receipt: () => void; flag: () => void; bcc: () => void; from: () => void; paper: () => void; save: () => void; discard: () => void;
+  importance: (i: Importance) => void; receipt: () => void; flag: () => void; bcc: () => void; from: () => void; paper: () => void; later: () => void; save: () => void; discard: () => void;
 }
 
 export function composeTabs(s: RibbonState, a: RibbonActions): RibbonTab[] {
@@ -68,6 +68,7 @@ export function composeTabs(s: RibbonState, a: RibbonActions): RibbonTab[] {
       { label: 'Show Fields', items: [{ id: 'bcc', label: 'Bcc', icon: 'people', size: 'large', tone: 'blue', active: s.bcc, run: a.bcc }, { id: 'from', label: 'From', icon: 'person_mail', size: 'large', tone: 'blue', active: s.from, run: a.from }] },
       { label: 'Tracking', items: [{ id: 'receipt', label: 'Read Receipt', icon: 'receipt', size: 'large', tone: 'green', active: s.readReceipt, run: a.receipt, tip: 'Ask people to confirm that they have read this message' }] },
       ...(s.darkPaper === null ? [] : [{ label: 'View', items: [{ id: 'paper', label: s.darkPaper ? 'Light Background' : 'Dark Background', icon: 'dark_theme', size: 'large' as const, run: a.paper, tip: 'Only changes how the message looks to you' }] }]),
+      { label: 'More Options', items: [{ id: 'later', label: 'Delay Delivery', icon: 'mail_clock', size: 'large', tone: 'blue', run: a.later, tip: 'Send this message later, at a time you choose' }] },
       { label: 'Draft', items: [{ id: 'save', label: 'Save', icon: 'save', size: 'large', tone: 'purple', run: a.save, tip: keys('Save', 'Ctrl+S') }, { id: 'discard', label: 'Discard', icon: 'delete', size: 'large', run: a.discard }] },
     ] },
     { id: 'format', label: 'Format Text', groups: [clipboard, basic, { label: 'Insert', items: [{ id: 'flink', label: 'Link', icon: 'link', size: 'large', tone: 'blue', active: f.link, run: a.link }, { id: 'ftable', label: 'Table', icon: 'table', size: 'large', tone: 'blue', run: a.table }] }] },

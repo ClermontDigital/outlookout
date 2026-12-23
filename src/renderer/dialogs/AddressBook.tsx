@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Address, Contact } from '../../shared/types.ts';
+import type { Address, Contact, ContactGroup } from '../../shared/types.ts';
 import { display, parseList, readable, same } from '../compose/addresses.ts';
 import { FIELD_LABELS, type FieldName } from '../compose/RecipientField.tsx';
 import { call, mod } from '../lib/api.ts';
+import { plural } from '../mail/format.ts';
 import { Avatar, Button } from '../lib/ui.tsx';
 import { Dialog } from './Frame.tsx';
 
 type Lists = Record<FieldName, Address[]>;
-type Row = Address & { company: string };
+type Row = Address & { company: string; /** Everyone in it, for a group. */ members?: Address[] };
 const FIELDS: FieldName[] = ['to', 'cc', 'bcc'];
 const LIMIT = 300;
 
@@ -19,16 +20,17 @@ export function AddressBook({ field = 'to', to = [], cc = [], bcc = [], onDone, 
   const list = useRef<HTMLUListElement>(null), anchor = useRef(0);
   useEffect(() => {
     let live = true;
-    const t = setTimeout(() => void call('contacts.list', q.trim() || undefined).then((cs: Contact[]) => {
+    const t = setTimeout(() => void Promise.all([call('contacts.list', q.trim() || undefined), call('groups.list')]).then(([cs, gs]: [Contact[], ContactGroup[]]) => {
       if (!live) return;
-      const all = cs.flatMap(c => c.emails.filter(Boolean).map(address => ({ name: readable(c.name), address, company: c.company })));
+      const words = q.toLowerCase().split(/\s+/).filter(Boolean), groups = gs.filter(g => words.every(w => g.name.toLowerCase().includes(w))).sort((a, b) => a.name.localeCompare(b.name));
+      const all: Row[] = [...groups.map(g => ({ name: g.name, address: `group ${g.id}`, company: '', members: g.members })), ...cs.flatMap(c => c.emails.filter(Boolean).map(address => ({ name: readable(c.name), address, company: c.company })))];
       setTotal(all.length); setRows(all.slice(0, LIMIT)); setCursor(0); anchor.current = 0;
     }, e => { if (live) { setRows([]); setError((e as Error).message); } }), q ? 80 : 0);
     return () => { live = false; clearTimeout(t); };
   }, [q]);
   const add = (f: FieldName, some?: Row[]) => {
-    const chosen = some ?? rows!.filter(r => picked.has(r.address));
-    const now = parseList(lists[f]).filter(a => a.address), fresh = chosen.filter(c => !now.some(a => same(a, c)));
+    const chosen = (some ?? rows!.filter(r => picked.has(r.address))).flatMap((r): Address[] => r.members ?? [r]);
+    const now = parseList(lists[f]).filter(a => a.address), fresh = chosen.filter((c, i) => !now.some(a => same(a, c)) && chosen.findIndex(a => same(a, c)) === i);
     setLists(l => ({ ...l, [f]: [...now, ...fresh].map(display).join('; ') })); setPicked(new Set());
   };
   const pick = (i: number, how: 'one' | 'toggle' | 'range') => {
@@ -49,7 +51,7 @@ export function AddressBook({ field = 'to', to = [], cc = [], bcc = [], onDone, 
       <input type="search" className="wide" autoFocus placeholder="Search your address book" aria-label="Search your address book" role="combobox" aria-expanded="true" aria-controls="names" aria-activedescendant={picked.size ? `name-${cursor}` : undefined} value={q} onChange={e => { setQ(e.target.value); setPicked(new Set()); }} />
       <ul ref={list} id="names" className="pick-list names" role="listbox" aria-multiselectable="true" aria-label="People">
         {rows?.map((r, i) => <li key={r.address + i} id={`name-${i}`} role="option" aria-selected={picked.has(r.address)} onClick={e => pick(i, e.shiftKey ? 'range' : mod(e) ? 'toggle' : 'one')} onDoubleClick={() => add(field, [r])}>
-          <Avatar name={r.name} address={r.address} size={26} /><span>{r.name || r.address}</span><small>{r.address}</small><small>{r.company}</small></li>)}
+          <Avatar name={r.name} address={r.members ? '' : r.address} icon={r.members && 'people'} size={26} /><span>{r.name || r.address}</span><small>{r.members ? `Group, ${plural(r.members.length, 'person', 'people')}` : r.address}</small><small>{r.company}</small></li>)}
         {rows && !rows.length && <li className="pick-none">{error || (q ? `Nobody matches “${q}”.` : 'Your address book is empty. You can still type addresses below.')}</li>}
       </ul>
       {total > LIMIT && <p className="muted">Showing the first {LIMIT} of {total.toLocaleString()}. Search to find someone else.</p>}

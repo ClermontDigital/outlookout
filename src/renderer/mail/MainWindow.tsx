@@ -1,11 +1,13 @@
 import { lazy, Suspense, useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react';
-import { boot, get, openDialog, saveSettings, set, useStore } from '../lib/store.ts';
+import { boot, get, openDialog, saveSettings, set, useStore, type Module } from '../lib/store.ts';
+import { on } from '../lib/api.ts';
 import { Toasts } from '../dialogs/Toasts.tsx';
 import { FolderPane } from './FolderPane.tsx';
 import { AppBar, Banner, MainTitle, Splitter, StatusBar, useBadge } from './Frame.tsx';
 import { Icon } from '../lib/icons.tsx';
 import { isMailbox } from './folders.ts';
-import { useMainKeys } from './keys.ts';
+import { list } from './list.ts';
+import { focusList, useMainKeys } from './keys.ts';
 import { MailDialogs } from './MailDialogs.tsx';
 import { MessageList } from './MessageList.tsx';
 import { ReadingPane } from './ReadingPane.tsx';
@@ -29,12 +31,26 @@ const DialogHost = lazy(() => import('../dialogs/DialogHost.tsx').then(m => ({ d
 const backstagePage = later(() => import('../dialogs/Backstage.tsx').then(m => m.Backstage));
 // Each module brings its own ribbon, so the two always arrive together.
 const modules: Record<string, ReturnType<typeof later<object>>> = {
-  calendar: later(() => import('../calendar/CalendarModule.tsx').then(m => () => <Shell ribbon={<Ribbon tabs={m.useCalendarRibbon()} onFile={openFile} />}><m.default /></Shell>)),
-  people: later(() => import('../people/PeopleModule.tsx').then(m => () => <Shell ribbon={<Ribbon tabs={m.usePeopleRibbon()} onFile={openFile} />}><m.default /></Shell>)),
-  tasks: later(() => import('../tasks/TasksModule.tsx').then(m => () => <Shell ribbon={<Ribbon tabs={m.useTasksRibbon()} onFile={openFile} />}><m.default /></Shell>)),
+  calendar: later(() => import('../calendar/CalendarModule.tsx').then(m => () => <Shell land ribbon={<Ribbon tabs={m.useCalendarRibbon()} onFile={openFile} />}><m.default /></Shell>)),
+  people: later(() => import('../people/PeopleModule.tsx').then(m => () => <Shell land ribbon={<Ribbon tabs={m.usePeopleRibbon()} onFile={openFile} />}><m.default /></Shell>)),
+  tasks: later(() => import('../tasks/TasksModule.tsx').then(m => () => <Shell land ribbon={<Ribbon tabs={m.useTasksRibbon()} onFile={openFile} />}><m.default /></Shell>)),
 };
 
-const Shell = ({ ribbon, children }: { ribbon: ReactNode; children: ReactNode }) => <><div className="mw-ribbon-slot">{ribbon}</div><main className="mw-module">{children}</main></>;
+/** The keyboard goes along into a module that opens, unless it stays where it was, on the bar with the modules. */
+function Landing() {
+  useEffect(() => {
+    let tries = 20, timer = 0;
+    const land = () => {
+      const at = document.activeElement; if (document.querySelector('dialog[open]') || (at && at !== document.body && at.checkVisibility())) return;
+      const el = document.querySelector<HTMLElement>('.mw-module .cal-view [data-cell][tabindex="0"], .mw-module .contacts, .mw-module .task[tabindex="0"]');
+      if (el) el.focus({ preventScroll: true }); else if (tries--) timer = window.setTimeout(land, 50); // its contents are still on their way
+    };
+    land();
+    return () => clearTimeout(timer);
+  }, []);
+  return null;
+}
+const Shell = ({ ribbon, land, children }: { ribbon: ReactNode; land?: boolean; children: ReactNode }) => <><div className="mw-ribbon-slot">{ribbon}</div><main className="mw-module">{children}</main>{land && <Landing />}</>;
 
 function MailRibbon() {
   const tab = useUi(u => u.tab);
@@ -52,6 +68,13 @@ function Mail() {
   </div>;
 }
 
+/** Something that was asked for elsewhere: in a notification or the reminders window. */
+function show(what: string, id: number) {
+  if (what === 'message') void list.showMessage(id);
+  else if (what === 'event') void import('../calendar/store.ts').then(m => m.openEvent(id));
+  else set({ module: `${what}s` as Module });
+}
+
 export default function MainWindow() {
   const ready = useStore(s => s.ready), module = useStore(s => s.module), skin = useStore(s => s.settings?.skin), backstage = useUi(u => u.backstage);
   const [error, setError] = useState('');
@@ -60,7 +83,9 @@ export default function MainWindow() {
     // One account opens straight to its own inbox, as Outlook does.
     if (real.length === 1) { const i = get().folders.find(f => f.role === 'inbox' && f.accountId === real[0]!.id); if (i) set(s => ({ query: { ...s.query, folder: i.id } })); }
     if (!real.length) openDialog('add-account', { firstRun: true });
+    const asked = /^(\w+):(-?\d+)$/.exec(new URLSearchParams(location.search).get('show') ?? ''); if (asked) show(asked[1]!, Number(asked[2]));
   }, e => setError((e as Error).message)); }, []);
+  useEffect(() => on('show', e => show(e.what, e.id)), []);
   useMainKeys();
   if (!ready) return error ? <div className="mw-reading mw-none"><Icon name="warning" size={48} /><p>{error}</p></div> : null;
   return <Ready module={module} skin={skin} backstage={backstage} />;
@@ -68,6 +93,8 @@ export default function MainWindow() {
 
 function Ready({ module, skin, backstage }: { module: string; skin: string; backstage: boolean }) {
   useBadge();
+  // The arrow keys work from the start, and again on coming back from another module.
+  useEffect(() => { if (module === 'mail') focusList(); }, [module]);
   // Chosen once per visit, so a page that finishes loading while it is open isn't started afresh.
   const Other = useMemo(() => modules[module]?.get(), [module]), Backstage = useMemo(() => backstagePage.get(), [backstage]);
   useEffect(() => { const t = setTimeout(() => { for (const p of [...Object.values(modules), backstagePage]) p.warm().catch(() => {}); }, 400); return () => clearTimeout(t); }, []);

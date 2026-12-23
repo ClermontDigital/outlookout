@@ -1,14 +1,16 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import { direction } from '../../shared/direction.ts';
 import type { Category, MessageRow, MessageSort } from '../../shared/types.ts';
 import { mod } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { useArrive, useGlide } from '../lib/motion.ts';
-import { get, useStore } from '../lib/store.ts';
+import { get, openDialog, useStore } from '../lib/store.ts';
 import { Avatar, openMenu, type MenuItem } from '../lib/ui.tsx';
 import * as act from './actions.ts';
-import { badge } from './folders.ts';
-import { bytes, count, fullTime, listTime, senderOf, subjectOf, wideTime } from './format.ts';
+import { badge, isMailbox } from './folders.ts';
+import { dueText, isOverdue } from './followup.ts';
+import { bytes, count, fullTime, listTime, senderOf, subjectOf, whenText, wideTime } from './format.ts';
 import { ScrollMap } from './geometry.ts';
 import { listKey } from './keys.ts';
 import { list, setQuery, useMailList } from './list.ts';
@@ -31,26 +33,28 @@ const quick = (label: string, icon: string, run: () => void, filled = false, cls
   <button type="button" tabIndex={-1} className={`icon-btn ${cls}`} aria-label={label} title={label} onMouseDown={e => { e.preventDefault(); e.stopPropagation(); }} onClick={e => { e.stopPropagation(); run(); }} onDoubleClick={e => e.stopPropagation()}><Icon name={icon} filled={filled} size={16} /></button>;
 
 const Row = memo(function Row({ m, index, total, y, h, wide, selected, cursor, avatar, toMe, cats }: { m: MessageRow; index: number; total: number; y: number; h: number; wide: boolean; selected: boolean; cursor: boolean; avatar: boolean; toMe: boolean; cats: Category[] }) {
-  const t = act.only(m), who = toMe ? m.to || '(No recipient)' : senderOf(m);
+  const t = act.only(m), who = toMe ? m.to || '(No recipient)' : senderOf(m), goes = m.sendAt && m.sendAt > Date.now() ? `Goes ${whenText(m.sendAt)}` : '';
+  const line = goes ? <span className="mw-goes"><Icon name="mail_clock" size={14} /><span>{goes}</span></span> : m.preview;
   const marks = <>
     {m.importance === 2 && <Icon name="important" filled size={14} className="mw-is-high" />}{m.importance === 0 && <Icon name="arrow_down" size={14} className="mw-is-low" />}
     {(m.isAnswered || m.isForwarded) && <Icon name={m.isForwarded && !m.isAnswered ? 'arrow_forward' : 'arrow_reply'} size={14} className="mw-is-replied" />}
     {m.hasAttachments && <Icon name="attach" size={14} />}
   </>;
+  const now = Date.now(), late = isOverdue(m, now), due = m.flag === 1 && m.flagDue !== null ? dueText(m.flagDue, now) : '';
   const flag = m.flag === 1 ? <Icon name="flag" filled size={14} className="mw-is-flag" /> : m.flag === 2 ? <Icon name="checkmark" size={14} className="mw-is-done" /> : null;
   const chips = m.categories.slice(0, wide ? 2 : 3).map(n => wide ? <Chip key={n} name={n} c={cats.find(c => c.name === n)} /> : <i key={n} className="mw-dot" title={n} style={{ background: cats.find(c => c.name === n)?.color ?? 'var(--text3)' }} />);
-  const label = [m.isRead ? '' : 'Unread', m.flag === 1 ? 'Flagged' : m.flag === 2 ? 'Follow-up complete' : '', m.importance === 2 ? 'High importance' : '', who, subjectOf(m), m.hasAttachments ? 'Has attachments' : '', m.isAnswered ? 'Replied' : m.isForwarded ? 'Forwarded' : '', fullTime(m.received), ...m.categories].filter(Boolean).join(', ');
+  const label = [m.isRead ? '' : 'Unread', m.flag === 1 ? due ? `Flagged, ${late ? 'overdue' : 'due'}: ${due}` : 'Flagged' : m.flag === 2 ? 'Follow-up complete' : '', m.importance === 2 ? 'High importance' : '', who, subjectOf(m), goes, m.hasAttachments ? 'Has attachments' : '', m.isAnswered ? 'Replied' : m.isForwarded ? 'Forwarded' : '', fullTime(m.received), ...m.categories].filter(Boolean).join(', ');
   return <div id={`m-${m.id}`} data-index={index} role="option" aria-selected={selected} aria-posinset={index + 1} aria-setsize={total} aria-label={label}
     className={`mw-row${wide ? ' mw-wide' : ''}${m.isRead ? '' : ' mw-unread'}${selected ? ' mw-sel' : ''}${cursor ? ' mw-cursor' : ''}`} style={{ top: y, height: h }} draggable>
     {wide ? <>
-      <span className="mw-c-marks">{marks}</span><span className="mw-c-from">{who}</span><span className="mw-c-subject"><span><b>{subjectOf(m)}</b> <span className="mw-preview">{m.preview}</span></span><span className="mw-c-cats">{chips}</span></span>
+      <span className="mw-c-marks">{marks}</span><span className="mw-c-from" dir={direction(who)}>{who}</span><span className="mw-c-subject"><span dir={direction(m.subject)}><b>{subjectOf(m)}</b> <bdi className="mw-preview">{line}</bdi></span><span className="mw-c-cats">{due && <span className={late ? 'mw-due mw-late' : 'mw-due'}>{late ? `Overdue: ${due}` : `Due: ${due}`}</span>}{chips}</span></span>
       <span className="mw-c-date mw-num">{wideTime(m.received)}</span><span className="mw-c-size mw-num">{bytes(m.size)}</span><span className="mw-c-flag">{flag}</span>
     </> : <>
       {avatar && <Avatar name={who} address={toMe ? m.to : m.fromAddr} size={34} />}
       <span className="mw-lines">
-        <span className="mw-l1"><span className="mw-from">{who}</span><span className="mw-marks">{marks}{flag}</span></span>
-        <span className="mw-l2"><span className="mw-subject">{m.isDraft && <em>[Draft] </em>}{subjectOf(m)}</span>{chips.length > 0 && <span className="mw-dots">{chips}</span>}<time className="mw-num" title={fullTime(m.received)}>{listTime(m.received)}</time></span>
-        <span className="mw-l3 mw-preview">{m.preview || <>&nbsp;</>}</span>
+        <span className="mw-l1"><span className="mw-from" dir={direction(who)}>{who}</span><span className="mw-marks">{marks}{due && <span className={late ? 'mw-due mw-late' : 'mw-due'} title={late ? `Overdue since ${due}` : `Due: ${due}`}>{due}</span>}{flag}</span></span>
+        <span className="mw-l2"><span className="mw-subject" dir={direction(m.subject)}>{m.isDraft && <em>[Draft] </em>}{subjectOf(m)}</span>{chips.length > 0 && <span className="mw-dots">{chips}</span>}<time className="mw-num" title={fullTime(m.received)}>{listTime(m.received)}</time></span>
+        <span className="mw-l3 mw-preview" dir={direction(goes ? '' : m.preview)}>{line || <>&nbsp;</>}</span>
       </span></>}
     <span className="mw-quick">{quick(m.isRead ? 'Mark as unread' : 'Mark as read', m.isRead ? 'mail_unread' : 'mail_read', () => act.setRead(t, !m.isRead))}
       {quick(m.flag === 1 ? 'Mark complete' : 'Flag this message', 'flag', () => act.cycleFlag(t), m.flag === 1, m.flag === 1 ? 'mw-is-flag' : '')}{quick('Delete', 'delete', () => void act.remove(t))}</span>
@@ -171,7 +175,8 @@ export function MessageList() {
 }
 
 function Empty({ error, syncing, role }: { error: string; syncing: boolean; role: string | null }) {
-  const q = useStore(s => s.query);
+  const q = useStore(s => s.query), nobody = useStore(s => !s.accounts.some(isMailbox));
+  if (nobody && !error && !q.search) return <div className="mw-empty"><Icon name="mail_add" size={48} /><strong>No email account yet</strong><p>Add your email address, and your mail shows up here.</p><button type="button" className="btn primary" onClick={() => openDialog('add-account')}>Add account</button></div>;
   const [icon, title, text] = error ? ['warning', "The list couldn't be loaded", error]
     : q.search ? ['search', 'No results', q.scope === 'all' ? 'Try fewer words, or check the spelling.' : 'Try fewer words, or search all mailboxes.']
     : syncing ? ['arrow_sync', 'Getting your mail…', 'Messages will appear here as they arrive.']

@@ -11,7 +11,11 @@ It exists because people with busy mailboxes keep losing days to damaged `.ost` 
   <img src="docs/images/mail.webp" alt="Lookout's mail window: the ribbon along the top, then folders, the message list and an open message side by side">
 </picture>
 
-> **Status: early (0.1).** Try it with sample mail first, and keep your existing mail program until you're comfortable. See [what isn't done yet](#not-done-yet). Until the first release, the code is on the [`v0.1` branch](https://github.com/ClermontDigital/lookout/tree/v0.1).
+[<img src="docs/images/download-windows.svg" height="60" alt="Download for Windows">](https://github.com/ClermontDigital/lookout/releases/latest/download/Lookout-Windows-x64.exe) [<img src="docs/images/download-mac.svg" height="60" alt="Download for Mac with an Apple chip">](https://github.com/ClermontDigital/lookout/releases/latest/download/Lookout-Mac-arm64.dmg)
+
+Other computers: [Mac with an Intel chip](https://github.com/ClermontDigital/lookout/releases/latest/download/Lookout-Mac-x64.dmg) · [Windows on ARM](https://github.com/ClermontDigital/lookout/releases/latest/download/Lookout-Windows-arm64.exe) · [all releases](https://github.com/ClermontDigital/lookout/releases). Your computer will [warn you the first time](#opening-it-the-first-time).
+
+> **Status: early (0.1).** Try it with sample mail first, and keep your existing mail program until you're comfortable. See [what isn't done yet](#not-done-yet).
 
 ## Why the mail store is different
 
@@ -27,11 +31,11 @@ The tests damage these files on purpose, and kill the app over and over in the m
 
 ## What it does
 
-- **Mail**: Microsoft 365 and Outlook.com, Gmail, and any IMAP provider, side by side. Ribbon, folder pane, reading pane, flags, categories, rules, signatures, and Outlook's search words (`from:`, `hasattachment:yes`, `received:last week`) and keyboard shortcuts.
+- **Mail**: Microsoft 365 and Outlook.com, Gmail, and any IMAP provider, side by side. Ribbon, folder pane, reading pane, flags, categories, rules, a signature for each account, contact groups, and Outlook's search words (`from:`, `hasattachment:yes`, `received:last week`) and keyboard shortcuts.
 - **Works offline.** Everything you do happens at once and is sent when there's a connection.
-- **Moves your old mail in.** Import `.pst` files (including damaged ones, as far as they can be read), `.mbox` and `.eml`. Export to `.mbox` or `.eml` whenever you like.
+- **Moves your old mail in.** Import `.pst` files (including damaged ones, as far as they can be read), `.mbox` and `.eml`, or a whole folder from Thunderbird or Apple Mail. Export to `.mbox` or `.eml` whenever you like.
 - **Calendar, People and Tasks**, kept in step with Microsoft 365.
-- **Undo** for deletes, moves and sent mail.
+- **Send later**, at a time you choose, and **undo** for deletes, moves and sent mail.
 - **Themes and skins**: nine themes, three skins, or make your own from one colour and share it as a file.
 - **Private.** No tracking, no ads, no Lookout server. Remote pictures are blocked until you ask for them.
 
@@ -53,21 +57,30 @@ These pictures are of the sample mailbox (`npm run demo`).
 |---|---|
 | <img src="docs/images/mail-clermont.webp" alt="The mail window in the Clermont Digital theme: navy, cream and red"> | <img src="docs/images/mail-classic.webp" alt="The mail window in the Forest theme with the Classic skin: green, with square edges and the app switcher at the bottom"> |
 
-## Try it
+## Opening it the first time
+
+The installers aren't signed with a paid certificate yet, so your computer warns you once.
+
+- **Windows:** choose **More info**, then **Run anyway**.
+- **Mac:** open Lookout once and close the warning. Then go to **System Settings → Privacy & Security**, scroll down, and choose **Open Anyway**.
+
+Every installer is built on GitHub from the code you see here. `SHA256SUMS.txt` in each [release](https://github.com/ClermontDigital/lookout/releases) lists the checksums, and `gh attestation verify <file> --repo ClermontDigital/lookout` proves where a file came from.
+
+**Microsoft 365** needs a one-time app registration by whoever builds Lookout, and usually an approval from each organisation's administrator. [Setting up Microsoft 365](docs/MICROSOFT-365.md).
+
+## Run it from the code
 
 You need [Node.js](https://nodejs.org) 24 or later.
 
 ```sh
-git clone --branch v0.1 https://github.com/ClermontDigital/lookout.git
+git clone https://github.com/ClermontDigital/lookout.git
 cd lookout
 npm install
 npm run demo    # sample mailbox, nothing to sign in to
 npm start       # your own mail
 ```
 
-Installers: `npm run dist:mac` makes a `.dmg` and `npm run dist:win` makes a Windows setup `.exe`; both land in `release/`. They aren't code-signed yet, so Windows and macOS will warn before opening them.
-
-**Microsoft 365** needs a one-time app registration by whoever builds Lookout, and usually an approval from each organisation's administrator. [Setting up Microsoft 365](docs/MICROSOFT-365.md).
+`npm run dist:mac` and `npm run dist:win` make the installers, in `release/`. [Making a release](docs/RELEASING.md).
 
 ## Not done yet
 

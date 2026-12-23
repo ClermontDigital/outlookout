@@ -8,7 +8,6 @@ asar: true
 npmRebuild: false
 electronLanguages: [en, en-US, en-GB]
 protocols: [{ name: Email address, schemes: [mailto] }]
-artifactName: "${productName}-${version}-${os}-${arch}.${ext}"
 electronFuses:
   runAsNode: false
   enableCookieEncryption: true
@@ -21,7 +20,9 @@ electronFuses:
 mac:
   category: public.app-category.productivity
   icon: build/icon.png
-  target: [{ target: dmg, arch: [arm64, x64] }, { target: zip, arch: [arm64, x64] }]
+  target: [{ target: dmg, arch: [arm64, x64] }]
+  # No version in the names: the README links to these files in the latest release.
+  artifactName: "Lookout-Mac-${arch}.${ext}"
   # Signed for this machine only until there's an Apple Developer certificate; without any signature Apple Silicon won't run it.
   # With a certificate, remove this line and set CSC_LINK, CSC_KEY_PASSWORD and the notarization variables.
   identity: "-"
@@ -32,9 +33,11 @@ mac:
 win:
   icon: build/icon.png
   target: [{ target: nsis, arch: [x64, arm64] }]
+  artifactName: "Lookout-Windows-${arch}.${ext}"
 nsis:
   oneClick: false
   perMachine: false
+  buildUniversalInstaller: false # one for each kind of processor, at half the size
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   license: LICENSE
