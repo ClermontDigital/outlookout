@@ -24,6 +24,9 @@ const EMPTY: Record<TaskView, [string, string]> = {
   done: ['Nothing completed yet', 'Tasks you tick off are kept here.'],
 };
 
+/** To the box for a new task, in a list that has one. */
+const newTask = () => focusAfter(() => { if (todo.get().view === 'done' || todo.get().view === 'flagged') setView('all'); }, () => document.querySelector<HTMLElement>('.quick-task input'));
+
 export default function TasksModule() {
   const view = todo.use(s => s.view), selected = todo.use(s => s.selected), leaving = todo.use(s => s.leaving), picking = todo.use(s => s.picking);
   const { items, loaded, loading, error } = tasks.use(s => s);
@@ -37,7 +40,7 @@ export default function TasksModule() {
     // Flags change along with messages, which can arrive in bursts while mail is syncing.
     let timer = 0;
     const soon = () => { clearTimeout(timer); timer = window.setTimeout(() => void tasks.reload(), 250); };
-    const off = [on('tasks', () => void tasks.reload()), on('messages', soon), on('command', e => { if (e.command === 'new-item') quick.current?.focus(); })];
+    const off = [on('tasks', () => void tasks.reload()), on('messages', soon), on('command', e => { if (e.command === 'new-item') newTask(); })];
     return () => { clearTimeout(timer); for (const f of off) f(); };
   }, []);
 
@@ -124,7 +127,7 @@ export function useTasksRibbon(): RibbonTab[] {
   const own = task && task.messageId === null ? task : undefined;
   const views = VIEWS.map(v => ({ id: `view-${v.id}`, label: v.label, icon: v.icon, active: v.id === view, run: () => setView(v.id) }));
   return [{ id: 'home', label: 'Home', groups: [
-    { label: 'New', items: [{ id: 'new-task', label: 'New Task', icon: 'task_list_add', size: 'large', tone: 'blue', tip: `New task (${shortcut('Ctrl+N')})`, run: () => focusAfter(() => { if (todo.get().view === 'done' || todo.get().view === 'flagged') setView('all'); }, () => document.querySelector<HTMLElement>('.quick-task input')) }] },
+    { label: 'New', items: [{ id: 'new-task', label: 'New Task', icon: 'task_list_add', size: 'large', tone: 'blue', tip: `New task (${shortcut('Ctrl+N')})`, run: newTask }] },
     { label: 'Manage Task', items: [
       { id: 'complete', label: task?.done ? 'Not Complete' : 'Mark Complete', icon: 'checkmark_circle', size: 'large', tone: 'green', disabled: !task, run: () => { if (task) void complete(task); } },
       { id: 'delete', label: task && !own ? 'Remove Flag' : 'Delete', icon: task && !own ? 'flag_off' : 'delete', size: 'large', disabled: !task, run: () => { if (task) void remove(task); } },

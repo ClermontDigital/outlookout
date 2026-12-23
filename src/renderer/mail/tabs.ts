@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import type { MessageFilter, Settings } from '../../shared/types.ts';
 import { SKINS, TEXT_SIZES, THEMES } from '../../shared/themes.ts';
 import { call, command, shortcut } from '../lib/api.ts';
-import { attempt, get, openDialog, saveSettings, set, toast, useStore } from '../lib/store.ts';
+import { attempt, get, openDialog, saveSettings, set, toast, useStore, type Module } from '../lib/store.ts';
 import type { MenuItem } from '../lib/ui.tsx';
 import * as act from './actions.ts';
 import { folderById, isMailbox } from './folders.ts';
@@ -53,9 +53,9 @@ export function useMailTabs(): RibbonTab[] {
     const g = messageGroups(t), f = folderById(query.folder), size = 'large' as const;
     const newItems = (): MenuItem[] => [
       { label: 'Email message', icon: 'mail', shortcut: shortcut('Ctrl+N'), run: () => act.compose('new') }, 'separator',
-      { label: 'Appointment', icon: 'calendar_add', run: () => { set({ module: 'calendar' }); later(); } },
-      { label: 'Contact', icon: 'person_add', run: () => { set({ module: 'people' }); later(); } },
-      { label: 'Task', icon: 'task_list_ltr', run: () => { set({ module: 'tasks' }); later(); } }];
+      { label: 'Appointment', icon: 'calendar_add', shortcut: shortcut('Ctrl+Shift+A'), run: () => createIn('calendar') },
+      { label: 'Contact', icon: 'person_add', shortcut: shortcut('Ctrl+Shift+C'), run: () => createIn('people') },
+      { label: 'Task', icon: 'task_list_ltr', shortcut: shortcut('Ctrl+Shift+K'), run: () => createIn('tasks') }];
     const pane: RibbonItem = { id: 'pane', label: 'Reading Pane', icon: settings.readingPane === 'bottom' ? 'panel_bottom' : 'panel_right', size, tone: 'blue', menu: () => choice('readingPane', [['right', 'Right'], ['bottom', 'Bottom'], ['off', 'Off']]) };
     return [
       { id: 'home', label: 'Home', groups: [
@@ -85,8 +85,14 @@ export function useMailTabs(): RibbonTab[] {
     ];
   }, [selection, state, folders, categories, settings, query, accounts]);
 }
-/** The other module loads on demand; give it a moment to start listening. */
-const later = () => setTimeout(() => command('new-item'), 400);
+/** Open a module with something new in it. It loads on demand, so this waits until it is there. */
+export function createIn(module: Module, tries = 200) {
+  if (get().module !== module) set({ module });
+  const look = () => { if (get().module !== module) return; if (document.querySelector(`.mod.${module}`)) setTimeout(() => command('new-item'), 30); else if (tries-- > 0) setTimeout(look, 30); };
+  setTimeout(look, 0);
+}
+/** Ctrl+Shift with these makes something new from anywhere, also from a message's own window. */
+export const CREATE: Record<string, Module> = { a: 'calendar', c: 'people', k: 'tasks' };
 
 // ---- folder commands, shared by the ribbon and the folder pane's right-click menu --------------
 export function newFolder(accountId: string | undefined, parentId: number | null) {

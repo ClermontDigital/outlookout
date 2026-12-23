@@ -119,4 +119,23 @@ test('Arabic and Hebrew read from the right: in the list, the message and while 
   await w.close({ runBeforeUnload: false }); await call('compose.discard', id);
 });
 
+test('Outlook\'s shortcuts for something new work from anywhere, and Ctrl+Y goes to a folder', async () => {
+  const mail = async () => { await page.keyboard.press(`${MOD}+1`); await page.locator('.mw-list-scroll').waitFor(); };
+  await mail(); await page.keyboard.press(`${MOD}+Shift+K`);
+  await until('the box for a new task', () => page.evaluate(() => !!document.activeElement?.closest('.quick-task')));
+  // From that text field straight on to the next one.
+  await page.keyboard.press(`${MOD}+Shift+C`); const contact = page.getByRole('form', { name: 'New contact' }); await contact.waitFor();
+  await contact.getByRole('button', { name: 'Cancel' }).click();
+  await page.keyboard.press(`${MOD}+Shift+A`); const event = page.locator('dialog.event-dialog'); await event.waitFor(); assert.equal(await page.locator('dialog.event-dialog').count(), 1);
+  await page.keyboard.press('Escape'); await event.waitFor({ state: 'detached' });
+  // Still in the calendar: a folder can be opened from here.
+  await page.keyboard.press(`${MOD}+y`); await page.getByRole('dialog', { name: 'Go to folder' }).waitFor();
+  await page.keyboard.type('Sent'); await page.keyboard.press('Enter');
+  await page.locator('.mw-line[aria-selected="true"], .mw-line.mw-on', { hasText: 'Sent' }).first().waitFor(); await until('the list to have the keyboard', async () => (await at()).area === 'list');
+  // A message in its own window asks the main one.
+  const [w] = await Promise.all([app.waitForEvent('window'), page.locator('.mw-row').first().dblclick()]); await w.locator('h1').waitFor();
+  await w.keyboard.press(`${MOD}+Shift+K`); await until('the box for a new task', () => page.evaluate(() => !!document.activeElement?.closest('.quick-task')));
+  await w.close(); await mail();
+});
+
 test('nothing went wrong behind the scenes', () => assert.deepEqual(problems, []));

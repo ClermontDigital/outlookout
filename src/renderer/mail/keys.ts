@@ -5,7 +5,7 @@ import * as act from './actions.ts';
 import { folderById } from './folders.ts';
 import { list, openFolder } from './list.ts';
 import { personCommand } from './person.tsx';
-import { newFolder } from './tabs.ts';
+import { CREATE, createIn, newFolder } from './tabs.ts';
 import { setUi } from './ui-state.ts';
 
 /** A key press, from our own page or passed on by the main process from inside a message body. */
@@ -43,6 +43,8 @@ export function messageKey({ key: k, mod, shift, alt, ctrl }: Press, t: act.Targ
 /** As in Outlook: a new message in Mail, a new appointment in Calendar, a new contact in People, a new task in Tasks. */
 function createHere() { if (get().module === 'mail') act.compose('new'); else command('new-item'); }
 
+const goToFolder = () => setUi({ picker: { title: 'Go to folder', ok: 'Open', pick: id => { set({ module: 'mail' }); openFolder(id); focusList(); } } });
+
 function mainKey(p: Press): boolean {
   const { key: k, shift } = p, mail = get().module === 'mail';
   if (k === 'F9') { act.sync(); return true; }
@@ -53,6 +55,8 @@ function mainKey(p: Press): boolean {
     if (k === 'e' && !shift) { set({ module: 'mail' }); command('search'); return true; }
     if (k === 'n' && !shift) { createHere(); return true; }
     if (k === 'm' && shift) { act.compose('new'); return true; }
+    if (shift && CREATE[k]) { createIn(CREATE[k]); return true; }
+    if (k === 'y' && !shift) { goToFolder(); return true; }
     if (k === ',') { openDialog('options'); return true; }
     if (!mail) return false;
     const f = folderById(get().query.folder);
@@ -104,7 +108,7 @@ export function useKeys(handle: (p: Press) => boolean) {
   useEffect(() => {
     const busy = () => !!document.querySelector('dialog[open]');
     const down = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || busy() || (isTyping(e.target) && !/^F\d+$/.test(e.key) && !(mod(e) && !e.altKey && /^[1-4]$/.test(e.key)))) return;
+      if (e.defaultPrevented || busy() || (isTyping(e.target) && !/^F\d+$/.test(e.key) && !(mod(e) && !e.altKey && (e.shiftKey ? /^[ack]$/i : /^[1-4]$/).test(e.key)))) return;
       // On a button or a folder the space bar means that button or folder.
       if (e.key === ' ' && e.target !== document.body && !(e.target as Element).matches('.mw-reading')) return;
       if (handle(press(e))) e.preventDefault();
@@ -120,7 +124,8 @@ export function useMainKeys() {
   useKeys(mainKey);
   useEffect(() => on('command', ({ command: c }) => {
     if (personCommand(c)) return;
-    if (c.startsWith('go-')) set({ module: c.slice(3) as Module });
+    if (c.startsWith('create-')) createIn(c.slice(7) as Module);
+    else if (c.startsWith('go-')) set({ module: c.slice(3) as Module });
     else if (c === 'new-mail') createHere();
     else if (c === 'sync') act.sync();
     else if (c === 'print') { if (get().module === 'mail') act.print(act.selected()); }
