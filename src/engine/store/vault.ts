@@ -185,6 +185,14 @@ export class Vault {
     } finally { try { tidy(); } catch { /* next time */ } }
   }
 
+  /** After an account is removed: the newest backup no longer has it, so nothing older may stay around. */
+  forgetOlder() {
+    for (const b of this.backups().slice(1)) rmSync(b.file, { force: true });
+    if (existsSync(this.quarantineDir)) for (const f of readdirSync(this.quarantineDir)) if (/^mail-/.test(f)) rmSync(path.join(this.quarantineDir, f), { force: true });
+  }
+  /** Take an address out of the log. */
+  forget(email: string) { this.events = this.events.filter(e => !e.text.includes(email)); this.saveLog(); }
+
   /** The app is closing: give up on a backup that is being made. */
   async halt() { this.halting = true; if (this.running) await Promise.race([this.running.catch(() => {}), new Promise(r => setTimeout(r, 1000))]); }
 

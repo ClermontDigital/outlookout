@@ -3,6 +3,7 @@ import { rmSync } from 'node:fs';
 import type { Db, Param } from './db.ts';
 import { isDamage, trouble } from './db.ts';
 
+const tick = () => new Promise<void>(r => setImmediate(r));
 export interface SearchDoc { id: number; subject: string; sender: string; recipients: string; body: string; files: string }
 
 /** Full-text search in its own file. It holds nothing that can't be regenerated, so any doubt means starting it again. */
@@ -55,6 +56,17 @@ export class SearchIndex {
     const gone = this.db.all<{ id: number }>('SELECT id FROM search_gc LIMIT ?', limit);
     if (gone.length) this.guard(() => this.db.tx(() => { for (const g of gone) { this.db.run('DELETE FROM search.fts WHERE rowid=?', g.id); this.db.run('DELETE FROM search_gc WHERE id=?', g.id); } }));
     return gone.length;
+  }
+  /** Deleted messages leave their words behind until the index is tidied. In small steps, however big it is. */
+  async compact(signal: AbortSignal) {
+    if (this.off) return;
+    while (!signal.aborted && this.sweep()) await tick();
+    for (let n = -500; !signal.aborted; n = 500) {
+      const before = Number(this.db.get('SELECT total_changes() n')!.n);
+      this.guard(() => this.db.run("INSERT INTO search.fts(fts, rank) VALUES('merge', ?)", n));
+      if (Number(this.db.get('SELECT total_changes() n')!.n) - before < 2) break;
+      await tick();
+    }
   }
   /** Do something with the search file. If that turns out to be damaged, start a new one and do it once more. */
   guard<T>(fn: () => T): T {

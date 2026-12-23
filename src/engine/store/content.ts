@@ -7,7 +7,7 @@ import { renamePatiently } from './files.ts';
 
 /** Where a message came from. Stored beside its content, so the index can be rebuilt from these files alone. */
 export interface Origin {
-  account: string; folder: string; /** Folder names from the top down, for folders that exist only on this computer. */ path?: string[]; role: string | null;
+  account: string; folder: string; /** The folder's number here. It survives a rebuild, and the folder being renamed. */ folderId?: number; /** Folder names from the top down, for folders that exist only on this computer. */ path?: string[]; role: string | null;
   remoteId: string | null; uid?: number | null; received: number; isRead: boolean; flag: number; kind?: 'message' | 'file';
   /** The server no longer has it here. Kept for a week in case it only moved, but not to be brought back by a rebuild. */ gone?: boolean;
 }

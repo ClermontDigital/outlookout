@@ -103,16 +103,21 @@ export function createEngine(o: EngineOptions) {
   async function backup() {
     const r = await store.backup(runVerify);
     if (r === 'damaged') damaged(Object.assign(new Error('damaged'), { errcode: 11 }));
-    if (r === 'ok') store.vault.checked();
+    if (r === 'ok') {
+      store.vault.checked();
+      if (store.kv('forget')) { store.vault.forgetOlder(); store.setKv('forget', null); }
+    }
     o.emit({ type: 'health' });
     return r;
   }
+  /** What a removed account leaves in the search index, the backups and the index's free space. If it can't be done now, the next backup does it. */
+  async function forget() { await store.search.compact(halt.signal); if (!stopping) await backup(); }
   function begin() {
     every(1500, async () => { while (!stopping && await indexSome()) await tick(5); }, 500);
     every(HOUR, async () => { if (Date.now() - (store.vault.backups()[0]?.at ?? 0) > 6 * HOUR && store.stats().messages) await backup(); }, 3 * 60_000);
     every(24 * HOUR, () => store.tidy(), 20 * 60_000);
     every(30_000, () => { for (const event of pim.dueReminders(Date.now())) o.emit({ type: 'reminder', event }); }, 5000);
-    store.finishRemovals();
+    void store.finishRemovals().then(async () => { if (store.kv('forget')) await forget(); }).catch(fatal);
     void (async () => { for (const id of leftovers) if (!stopping && composer.unfinished().includes(id)) await composer.close(id).catch(fatal); })();
     if (!o.demo) manager.start();
     // Sample mailboxes have no server, so sending just files the message.
@@ -204,7 +209,7 @@ export function createEngine(o: EngineOptions) {
       manager.signedIn(id);
     },
     'accounts.update': (id, p) => store.updateAccount(id, { name: p.name?.trim() || undefined, position: p.position }),
-    'accounts.remove': async id => { if (store.account(id).kind === 'local') throw new Error('Mail stored on this computer can\'t be removed as an account.'); await manager.remove(id); await store.removeAccount(id); },
+    'accounts.remove': async id => { if (store.account(id).kind === 'local') throw new Error('Mail stored on this computer can\'t be removed as an account.'); await manager.remove(id); await store.removeAccount(id); void forget().catch(fatal); },
 
     'folders.list': () => store.folders().map(({ id, accountId, parentId, name, role, total, unread, favorite, position }) => ({ id, accountId, parentId, name, role, total, unread, favorite, position })),
     'folders.create': (a, p, n) => store.createFolder(a, p, n), 'folders.rename': (id, n) => store.renameFolder(id, n), 'folders.delete': id => store.deleteFolder(id),
@@ -295,7 +300,7 @@ export function createEngine(o: EngineOptions) {
     store, manager, api,
     /** Ready to answer when this returns. Anything a restored index is missing is put back while people carry on, and the servers come after that. */
     async start() {
-      if (o.demo && !store.kv('demo')) { const { seedDemo } = await import('./demo.ts'); await seedDemo(store); store.setKv('demo', '1'); }
+      if (o.demo && !store.kv('demo')) { if (!store.vault.restored) await (await import('./demo.ts')).seedDemo(store); store.setKv('demo', '1'); }
       if (store.vault.restored) mending = mend(); else begin();
     },
     async call(method: string, args: unknown[]): Promise<unknown> {

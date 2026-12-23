@@ -44,22 +44,25 @@ export class Db {
       // Every commit is on disk before it is acknowledged. On macOS an ordinary fsync leaves data in the
       // drive's own cache, so ask for the real thing.
       this.raw.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA fullfsync=ON; PRAGMA checkpoint_fullfsync=ON;
-        PRAGMA foreign_keys=ON; PRAGMA cell_size_check=ON; PRAGMA trusted_schema=OFF; PRAGMA mmap_size=0;
+        PRAGMA foreign_keys=ON; PRAGMA cell_size_check=ON; PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF; PRAGMA mmap_size=0;
         PRAGMA temp_store=MEMORY; PRAGMA cache_size=-${opts.cache ?? 32000}; PRAGMA journal_size_limit=67108864;`);
     } catch (e) { this.raw.close(); throw e; }
   }
 
-  private prepare(sql: string): StatementSync {
-    let s = this.statements.get(sql);
+  private prepare(sql: string, write = false): StatementSync {
+    const key = write ? `${sql};` : sql;
+    let s = this.statements.get(key);
     if (!s) {
       s = this.raw.prepare(sql);
+      // The search tables use row numbers beyond what a JavaScript number holds, and Node refuses to report those as one.
+      if (write) s.setReadBigInts(true);
       if (this.statements.size > 300) this.statements.clear();
-      this.statements.set(sql, s);
+      this.statements.set(key, s);
     }
     return s;
   }
   exec(sql: string) { this.raw.exec(sql); }
-  run(sql: string, ...p: Param[]) { return this.prepare(sql).run(...p); }
+  run(sql: string, ...p: Param[]) { const r = this.prepare(sql, true).run(...p); return { changes: Number(r.changes), lastInsertRowid: Number(r.lastInsertRowid) }; }
   get<T = Row>(sql: string, ...p: Param[]): T | undefined { return this.prepare(sql).get(...p) as T | undefined; }
   all<T = Row>(sql: string, ...p: Param[]): T[] { return this.prepare(sql).all(...p) as T[]; }
 

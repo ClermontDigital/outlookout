@@ -110,7 +110,7 @@ export class MailStore {
   saveProfile() {
     const all = (t: string) => this.db.all(`SELECT * FROM ${t}`);
     // The index already has it, so not being able to write this copy just now must not make the action itself fail.
-    try { writeAtomic(this.profileFile, JSON.stringify({ version: 1, accounts: all('accounts'), rules: all('rules'), kv: this.db.all("SELECT * FROM kv WHERE key IN ('settings','categories','removed-accounts')") }, null, 1)); this.profileWaiting = false; }
+    try { writeAtomic(this.profileFile, JSON.stringify({ version: 1, accounts: all('accounts'), folders: this.db.all('SELECT id, account_id, parent_id, name, role, remote_id, position, favorite, complete FROM folders'), rules: all('rules'), kv: this.db.all("SELECT * FROM kv WHERE key IN ('settings','categories','removed-accounts')") }, null, 1)); this.profileWaiting = false; }
     catch (e) { this.profileWaiting = true; console.error('could not save the account list copy', (e as Error).message); }
   }
   private profileWaiting = false;
@@ -118,14 +118,18 @@ export class MailStore {
   private restoreProfile() {
     if (!existsSync(this.profileFile)) return;
     try {
-      const p = JSON.parse(readFileSync(this.profileFile, 'utf8')) as { accounts: Row[]; rules: Row[]; kv: Row[] };
+      const p = JSON.parse(readFileSync(this.profileFile, 'utf8')) as { accounts: Row[]; folders?: Row[]; rules: Row[]; kv: Row[] };
+      // Mail kept only here is complete by definition; a server's folders are gone through again.
+      const locals = new Set(p.accounts.filter(x => x.kind === 'local').map(x => x.id)), a = (f: Row) => Number(locals.has(f.account_id)), target = (r: Row): number | null => (JSON.parse(r.actions) as { moveTo?: number }).moveTo ?? null;
       this.db.tx(() => {
         for (const a of p.accounts) this.db.run('INSERT INTO accounts(id,kind,email,name,config,secret,position,removed) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET secret=excluded.secret, name=excluded.name, config=excluded.config', a.id, a.kind, a.email, a.name, a.config, a.secret, a.position, a.removed);
         for (const k of p.kv) this.setKv(k.key, k.value);
         // An account removed after the backup was made stays removed.
         for (const id of this.removedAccounts()) this.db.run("UPDATE accounts SET removed=1, secret=NULL WHERE id=? AND kind<>'local'", id);
-        // Folder ids don't survive a rebuild from nothing, so rules that move mail come back switched off.
-        if (!this.db.get('SELECT 1 FROM rules')) for (const r of p.rules) this.db.run('INSERT INTO rules(id,name,enabled,position,stop,conditions,actions) VALUES(?,?,?,?,?,?,?)', r.id, r.name, /moveTo/.test(r.actions) ? 0 : r.enabled, r.position, r.stop, r.conditions, r.actions);
+        // Folders keep their numbers, which rules and the labels on stored mail refer to. Parents once they are all there.
+        for (const f of p.folders ?? []) this.db.run('INSERT OR IGNORE INTO folders(id,account_id,name,role,remote_id,position,favorite,complete) SELECT ?,id,?,?,?,?,?,? FROM accounts WHERE id=?', f.id, f.name, f.role, f.remote_id, f.position, f.favorite, a(f), f.account_id);
+        for (const f of p.folders ?? []) this.db.run('UPDATE folders SET name=?, favorite=?, parent_id=(SELECT id FROM folders WHERE id=?) WHERE id=? AND account_id=?', f.name, f.favorite, f.parent_id, f.id, f.account_id);
+        if (!this.db.get('SELECT 1 FROM rules')) for (const r of p.rules) this.db.run('INSERT INTO rules(id,name,enabled,position,stop,conditions,actions) VALUES(?,?,?,?,?,?,?)', r.id, r.name, this.db.get('SELECT 1 WHERE ? IS NULL OR ? IN (SELECT id FROM folders)', target(r), target(r)) ? r.enabled : 0, r.position, r.stop, r.conditions, r.actions);
       });
     } catch (e) { this.vault.note('problem', `Account settings could not be read back (${(e as Error).message}).`); }
   }
@@ -160,6 +164,7 @@ export class MailStore {
     this.db.tx(() => { this.db.run('UPDATE accounts SET removed=1, secret=NULL WHERE id=?', id); this.setKv('removed-accounts', JSON.stringify([...new Set([...this.removedAccounts(), id])].slice(-50))); });
     this.saveProfile();
     this.onChange({ accounts: true, folders: true });
+    const email = this.db.get<{ email: string }>('SELECT email FROM accounts WHERE id=?', id)?.email ?? '';
     for (;;) {
       const rows = this.db.all<Row>('SELECT id, content_hash h, content_shard s FROM messages WHERE account_id=? LIMIT 1000', id);
       if (!rows.length) break;
@@ -167,11 +172,13 @@ export class MailStore {
       this.dropContent(rows.filter(r => r.h).map(r => ({ hash: r.h, shard: r.s })));
       await tick();
     }
-    this.db.tx(() => { this.db.run('DELETE FROM accounts WHERE id=?', id); this.db.run('DELETE FROM departed WHERE account_id=?', id); this.db.run('DELETE FROM kv WHERE key LIKE ?', `graph:${id}:%`); });
+    this.db.tx(() => { this.db.run('DELETE FROM accounts WHERE id=?', id); this.db.run('DELETE FROM departed WHERE account_id=?', id); this.db.run('DELETE FROM kv WHERE key LIKE ?', `graph:${id}:%`); this.setKv('forget', '1'); });
+    if (email) this.vault.forget(email);
     this.saveProfile();
     this.onChange({ calendar: true, contacts: true, tasks: true });
   }
-  finishRemovals() { for (const a of this.db.all<{ id: string }>('SELECT id FROM accounts WHERE removed=1')) void this.removeAccount(a.id); }
+  /** Removals that were cut short. Returns whether there were any. */
+  async finishRemovals() { const left = this.db.all<{ id: string }>('SELECT id FROM accounts WHERE removed=1'); for (const a of left) await this.removeAccount(a.id); return left.length > 0; }
   localId(): string { return this.db.get<{ id: string }>("SELECT id FROM accounts WHERE kind='local' AND removed=0")!.id; }
   private ensureLocal() { if (!this.db.get("SELECT 1 FROM accounts WHERE kind='local' AND removed=0")) this.addAccount({ kind: 'local', email: '', name: 'On this computer', config: {} }); }
 
@@ -216,7 +223,7 @@ export class MailStore {
         this.db.run('DELETE FROM folders WHERE id=?', f.id); changed = true;
       }
     });
-    if (changed) this.onChange({ folders: true });
+    if (changed) { this.saveProfile(); this.onChange({ folders: true }); }
   }
   createFolder(accountId: string, parentId: number | null, name: string): FolderRec {
     name = name.trim();
@@ -229,6 +236,7 @@ export class MailStore {
       if (!local) this.queue(accountId, 'folder-create', null, null, { folderId: id });
       return id;
     });
+    this.saveProfile();
     this.onChange({ folders: true });
     return this.folder(id);
   }
@@ -237,6 +245,7 @@ export class MailStore {
     if (f.role) throw new Error('This folder is built in and can\'t be renamed.');
     if (!name) throw new Error('Give the folder a name.');
     this.db.tx(() => { this.db.run('UPDATE folders SET name=? WHERE id=?', name, id); this.queueRemote(f.accountId, 'folder-rename', null, f.remoteId, { folderId: id, name }); });
+    this.saveProfile();
     this.onChange({ folders: true });
   }
   /** The folder's mail goes to Deleted Items, so this can be recovered from. */
@@ -249,9 +258,10 @@ export class MailStore {
     this.db.tx(() => {
       for (const fid of tree.reverse()) { const x = this.folder(fid); this.db.run('DELETE FROM folders WHERE id=?', fid); this.queueRemote(x.accountId, 'folder-delete', null, x.remoteId, { remoteId: x.remoteId, name: x.name }); }
     });
+    this.saveProfile();
     this.onChange({ folders: true });
   }
-  setFavorite(id: number, on: boolean) { this.db.run('UPDATE folders SET favorite=? WHERE id=?', Number(on), id); this.onChange({ folders: true }); }
+  setFavorite(id: number, on: boolean) { this.db.run('UPDATE folders SET favorite=? WHERE id=?', Number(on), id); this.saveProfile(); this.onChange({ folders: true }); }
 
   // ---- reading lists -----------------------------------------------------------------------------
   private where(q: T.MessageQuery): { sql: string; params: Param[] } {
@@ -333,8 +343,8 @@ export class MailStore {
         // Moved or deleted here moments ago and the server hasn't caught up: don't bring it back.
         if (this.db.get("SELECT 1 FROM ops WHERE account_id=? AND remote_key=? AND kind IN ('move','delete','draft-delete')", f.accountId, m.remoteId)) continue;
         let id = this.db.get<{ id: number }>('SELECT id FROM messages WHERE account_id=? AND remote_id=?', f.accountId, m.remoteId)?.id;
-        // Something this computer filed here before the server gave it an id.
-        id ??= m.messageId ? this.db.get<{ id: number }>('SELECT id FROM messages WHERE folder_id=? AND remote_id IS NULL AND message_id=? AND id NOT IN (SELECT message_id FROM outbox)', folderId, m.messageId)?.id : undefined;
+        // Something this computer filed here before the server gave it an id. Senders choose the Message-ID, so that alone proves nothing.
+        id ??= m.messageId ? this.db.get<{ id: number }>('SELECT id FROM messages WHERE folder_id=? AND remote_id IS NULL AND message_id=? AND lower(from_addr)=lower(?) AND subject=? AND id NOT IN (SELECT message_id FROM outbox)', folderId, m.messageId, m.from.address, m.subject)?.id : undefined;
         const rec: Recipients = { to: m.to, cc: m.cc ?? [], bcc: m.bcc ?? [], replyTo: m.replyTo ?? [] };
         if (id !== undefined) {
           if (this.db.get('SELECT 1 FROM messages WHERE id=? AND folder_id<>?', id, folderId)) elsewhere.push(id);
@@ -429,7 +439,7 @@ export class MailStore {
       ?? Number(this.db.run('INSERT INTO folders(account_id,parent_id,name,position,complete) VALUES(?,?,?,100,1)', accountId, parent, name).lastInsertRowid);
     return parent!;
   }
-  private origin(m: Row): Origin { const f = this.db.get<Row>('SELECT name, role, remote_id FROM folders WHERE id=?', m.folder_id)!; return { account: m.account_id, folder: f.remote_id ?? f.name, path: f.remote_id ? undefined : this.folderPath(m.folder_id), role: f.role, remoteId: m.remote_id, uid: m.uid, received: m.received, isRead: !!m.is_read, flag: m.flag }; }
+  private origin(m: Row): Origin { const f = this.db.get<Row>('SELECT name, role, remote_id FROM folders WHERE id=?', m.folder_id)!; return { account: m.account_id, folderId: m.folder_id, folder: f.remote_id ?? f.name, path: f.remote_id ? undefined : this.folderPath(m.folder_id), role: f.role, remoteId: m.remote_id, uid: m.uid, received: m.received, isRead: !!m.is_read, flag: m.flag }; }
   /** Content first, then the reference to it. A crash between the two leaves an unused copy, never a broken message. */
   saveBodies(items: { id: number; raw: Uint8Array }[]) {
     const rows = items.map(i => ({ ...i, m: this.db.get<Row>('SELECT * FROM messages WHERE id=?', i.id) })).filter(i => i.m) as { id: number; raw: Uint8Array; m: Row }[];
@@ -583,9 +593,10 @@ export class MailStore {
     if (have) { this.db.run('UPDATE messages SET content_hash=?, content_shard=?, body_state=1 WHERE id=? AND content_hash IS NULL', ref.hash, ref.shard, have.id); return false; }
     // Not known to have gone out: back among the drafts, where the person can see to it.
     const role = (o.role === 'outbox' && !local ? 'drafts' : o.role) as T.FolderRole | null, unsent = !local && !o.remoteId && (role === 'drafts' || role === 'sent');
-    const folder = !kind ? this.folderAt(account, ['Recovered']) : role ? this.role(account, role).id : o.path?.length ? this.folderAt(account, o.path)
+    const same = kind && role === o.role && o.folderId ? this.db.get<{ id: number }>('SELECT id FROM folders WHERE id=? AND account_id=?', o.folderId, account)?.id : undefined;
+    const folder = !kind ? this.folderAt(account, ['Recovered']) : same ?? (role ? this.role(account, role).id : o.path?.length ? this.folderAt(account, o.path)
       : this.db.get<{ id: number }>('SELECT id FROM folders WHERE account_id=? AND remote_id=?', account, o.folder)?.id
-        ?? Number(this.db.run('INSERT INTO folders(account_id,name,remote_id,position,complete) VALUES(?,?,?,100,?)', account, o.folder.split(/[/.]/).at(-1) || 'Recovered', local ? null : o.folder, Number(local)).lastInsertRowid);
+        ?? Number(this.db.run('INSERT INTO folders(account_id,name,remote_id,position,complete) VALUES(?,?,?,100,?)', account, o.folder.split(/[/.]/).at(-1) || 'Recovered', local ? null : o.folder, Number(local)).lastInsertRowid));
     // IMAP numbers include the folder's old local id, so only trust ones from providers with lasting ids.
     const id = this.insert(account, folder, { ...meta, isDraft: role === 'drafts', remoteId: local || /^\d+:\d+$/.test(o.remoteId ?? '') ? null : o.remoteId, received: o.received || Date.now(), isRead: o.isRead, flag: o.flag as T.FlagState, content: ref });
     // Written here, and the server may never have had it. Both of these look for it there before adding it.
@@ -685,7 +696,7 @@ export class MailStore {
     this.db.tx(() => { for (const m of ms) {
       // A queued move still knows where the server's copy is, so its follow-up delete can find it.
       const moving = this.db.get<Row>("SELECT 1 FROM ops WHERE message_id=? AND kind IN ('move','append','draft')", m.id);
-      if (m.remoteId || moving) this.queueRemote(m.accountId, 'delete', m.id, m.remoteId, { from: m.folderId, fromRemote: this.folder(m.folderId).remoteId, uid: m.uid, messageIdHeader: m.messageId });
+      if (m.remoteId || moving) this.queueRemote(m.accountId, 'delete', m.id, m.remoteId, { from: m.folderId, fromRemote: this.folder(m.folderId).remoteId, uid: m.uid, messageIdHeader: m.messageId, about: { size: m.size, received: m.received, subject: m.subject, from: m.fromAddr } });
       this.db.run('DELETE FROM messages WHERE id=?', m.id);
     } });
     this.dropContent(ms.filter(m => m.content).map(m => m.content!));

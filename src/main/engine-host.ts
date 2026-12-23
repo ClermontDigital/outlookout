@@ -9,7 +9,7 @@ type FromEngine =
   | { kind: 'ready' } | { kind: 'pong' } | { kind: 'failed'; message: string }
   | { kind: 'ask'; id: number; what: 'encrypt' | 'decrypt' | 'open-url' | 'free-space'; value: unknown };
 
-const PING = 5000, MISSED = 9;
+const PING = Number(process.env.LOOKOUT_PING_MS) || 5000, MISSED = 9; // tests don't have 45 seconds
 
 /**
  * Runs storage and sync in a separate process. If it dies for any reason the windows stay open,

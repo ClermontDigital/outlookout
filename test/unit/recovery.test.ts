@@ -137,6 +137,25 @@ test('with index and backups gone, mail comes back where it was filed; deleted m
   assert.equal(s.db.get<{ n: number }>("SELECT COUNT(*) n FROM folders WHERE uidvalidity='rebuilt'")!.n, 3, 'IMAP folders are matched with the server again'); s.close();
 });
 
+test('with index and backups gone, folders keep their place, name and favourites, and rules still know them', async t => {
+  const dir = temp(t); let s = new MailStore(dir); const jobs = s.createFolder(s.localId(), null, 'Jobs').id, one = s.createFolder(s.localId(), jobs, 'Smith').id, id = s.insert(s.localId(), one, { ...mail(1), remoteId: null }); s.saveBodies([{ id, raw: raw(1) }]);
+  s.renameFolder(jobs, 'Jobs 2027'); s.setFavorite(one, true); const { Rules } = await import('../../src/engine/rules.ts'); new Rules(s).save({ name: 'Smith', enabled: true, stop: false, conditions: { from: 'smith' }, actions: { moveTo: one } }); s.close();
+  for (const f of ['mail.db', 'search.db']) rmSync(path.join(dir, f));
+  s = new MailStore(dir); await s.reconcile(summarize);
+  assert.deepEqual(s.folders().filter(f => !f.role).map(f => [f.id, f.parentId, f.name, f.favorite, f.total]), [[jobs, null, 'Jobs 2027', false, 0], [one, jobs, 'Smith', true, 1]]);
+  assert.equal(new Rules(s).list()[0]!.enabled, true); s.close();
+});
+
+test('a removed account leaves nothing behind: not in the index, the backups, the search file or the mail files', async t => {
+  const dir = temp(t), e = createEngine({ dataDir: dir, emit: () => {}, encrypt: async x => x, decrypt: async x => x, openUrl: async () => {}, onFatal: x => { throw x; } }), s = e.store;
+  const id = s.addAccount({ kind: 'graph', email: 'gone@example.com', name: 'Me', config: {}, secret: 'TOKENTOKEN' }), inbox = s.role(id, 'inbox').id; keep(s, 5);
+  const ids = s.upsert(inbox, Array.from({ length: 200 }, (_, i) => mail(i, { subject: `Zebrafish ${i}`, preview: 'Quokka' }))); s.saveBodies(ids.map((id, i) => ({ id, raw: raw(i, 5) })));
+  s.search.add(ids.map(id => ({ id, subject: 'zebrafish', sender: '', recipients: '', body: 'quokka', files: '' }))); await e.call('health.backup', []); s.vault.note('problem', 'gone@example.com could not be reached'); await e.call('health.backup', []);
+  await e.call('accounts.remove', [id]); await until(() => !s.kv('forget')); await e.stop();
+  for (const f of readdirSync(dir, { recursive: true, encoding: 'utf8' }).map(f => path.join(dir, f)).filter(f => statSync(f).isFile())) for (const word of ['TOKENTOKEN', 'gone@example.com', 'Zebrafish', 'zebrafish', 'Quokka', 'quokka']) assert.equal(readFileSync(f).includes(word), false, `${word} in ${path.basename(f)}`);
+  assert.equal(readdirSync(path.join(dir, 'backup')).length, 1);
+});
+
 test('undoing a move to another account leaves one message, not two', t => {
   const s = new MailStore(temp(t)), a = account(s, 'graph'), mine = s.createFolder(s.localId(), null, 'Mine').id, [id] = s.upsert(a.inbox, [mail(1)]) as [number]; s.saveBodies([{ id, raw: raw(1) }]);
   s.move([id], mine); assert.equal(s.folder(mine).total, 1); s.undo();

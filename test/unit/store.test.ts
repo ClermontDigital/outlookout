@@ -80,6 +80,16 @@ test('search understands Outlook syntax and never fails on odd input', async t =
   s.close();
 });
 
+test('search keeps up with messages that change, are deleted, or are replaced', async t => {
+  const s = new MailStore(temp(t)), a = graph(s), doc = (id: number, body: string) => ({ id, subject: 'Report', sender: '', recipients: '', body, files: '' }), hits = (search: string) => s.ids(q(a.inbox, { search }), 0, 999).length;
+  const ids = s.upsert(a.inbox, Array.from({ length: 300 }, (_, i) => mail(i)));
+  s.search.add(ids.map(id => doc(id, 'apples'))); s.search.add(ids.map(id => doc(id, 'pears'))); assert.deepEqual([hits('apples'), hits('pears')], [0, 300]);
+  s.remove(ids.slice(0, 100), true); while (s.search.sweep()); assert.equal(s.db.get<{ n: number }>('SELECT COUNT(*) n FROM search_gc')!.n, 0);
+  assert.equal(s.db.get<{ n: number }>("SELECT COUNT(*) n FROM search.fts WHERE fts MATCH 'pears'")!.n, 200);
+  await s.search.compact(new AbortController().signal); s.search.add([doc(ids[150]!, 'plums')]); assert.deepEqual([hits('pears'), hits('plums')], [199, 1]);
+  s.close();
+});
+
 test('a damaged search file is thrown away and rebuilt, losing nothing', t => {
   const dir = temp(t); let s = new MailStore(dir); const a = graph(s);
   s.upsert(a.inbox, Array.from({ length: 200 }, (_, i) => mail(i)));
