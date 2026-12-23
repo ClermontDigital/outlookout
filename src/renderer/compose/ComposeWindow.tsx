@@ -190,7 +190,7 @@ function Compose({ draft }: { draft: Draft }) {
     const el = page.current!;
     el.style.fontFamily = settings.replyFont; el.style.fontSize = `${settings.replySize}pt`;
     const rt = new RichText(el, pictures, { change: () => act.current.touch(), format: setFormat, files: l => act.current.takeFiles(l, true), embed: (c, x) => act.current.embed(c, x), askLink: () => askLink() });
-    text.current = rt; rt.load(draft.html); setFiles(draft);
+    text.current = rt; rt.load(draft.html); touched.current = false; setFiles(draft);
     if (draft.to.length || draft.mode === 'reply' || draft.mode === 'replyAll') rt.focusStart(); else fields.to.current?.focus();
     void call('messages.get', id).then(m => setFlagged(m?.flag === 1)).catch(() => {});
     return () => rt.destroy();

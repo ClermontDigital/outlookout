@@ -1,0 +1,55 @@
+.cw { display: flex; flex-direction: column; height: 100%; min-width: 0; background: var(--app-bg); }
+.cw-title { display: flex; flex: none; align-items: center; justify-content: center; height: var(--title-h); padding: 0 138px 0 14px; background: var(--title-bg); color: var(--title-fg); font-family: var(--font-brand); app-region: drag; }
+.cw-title.mac { padding: 0 84px; } .cw-title > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cw .ribbon { flex: none; }
+.cw-card { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; margin: var(--gap) var(--gap) 0; background: var(--reading-bg); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
+:root[data-skin=classic] .cw-card { border-width: 0; } :root[data-skin=soft] .cw-card { border-color: transparent; box-shadow: var(--shadow); }
+.cw-card[inert] { opacity: .6; }
+.cw-status { display: flex; flex: none; justify-content: space-between; gap: 12px; height: 24px; padding: 0 14px; align-items: center; font-size: 12px; color: var(--text); } .cw-status span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cw-failed { display: grid; place-content: center; justify-items: center; gap: 12px; flex: 1; padding: 24px; text-align: center; }
+
+.cw-notice { display: flex; flex: none; align-items: center; gap: 8px; padding: 6px 12px; background: var(--info-bg); color: var(--text); border-bottom: 1px solid var(--info-border); } .cw-notice > span { flex: 1; } .cw-notice > svg { flex: none; } .cw-notice.bad > svg { color: var(--danger); }
+
+/* Send and the address lines */
+.cw-head { display: flex; flex: none; gap: 10px; max-height: 45%; padding: 10px 14px 4px 12px; overflow: auto; }
+.cw-send { display: flex; flex: none; flex-direction: column; align-items: center; justify-content: center; gap: 4px; width: 64px; height: 68px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--ribbon-bg); position: sticky; top: 0; }
+.cw-send > svg { color: var(--accent); } .cw-send:hover:not(:disabled) { background: var(--hover); border-color: var(--accent); }
+.cw-fields { flex: 1; min-width: 0; }
+.cw-row { display: flex; align-items: flex-start; gap: 8px; min-height: 34px; padding: 2px 0; }
+.cw-label { flex: none; width: 66px; height: 29px; padding: 0 6px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--ribbon-bg); text-align: center; line-height: 27px; } button.cw-label:hover { background: var(--hover); }
+.cw-label.flat { border-color: transparent; background: none; text-align: left; color: var(--text2); }
+.cw-row .bare { flex: 1; min-width: 0; min-height: 29px; padding: 3px 6px; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: transparent; } .cw-row .bare:focus { padding-bottom: 2px; border-bottom: 2px solid var(--accent); } .cw-row select.bare { background: var(--reading-bg); } .cw-row .bare.subject { font-weight: 600; }
+.tokens { position: relative; display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 3px; min-width: 0; min-height: 29px; padding: 2px 4px; border-bottom: 1px solid var(--border); cursor: text; } .tokens:focus-within { box-shadow: inset 0 -1px var(--accent); border-color: var(--accent); } .tokens.over { background: var(--selected); }
+.tokens .bare, .tokens .bare:focus { flex: 1 1 110px; min-height: 24px; padding: 1px 2px; border: 0; outline: 0; }
+.token { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; height: 24px; padding: 0 2px 0 8px; border: 1px solid var(--border); border-radius: calc(var(--radius) * 3); background: var(--pane-bg); cursor: default; } .token > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.token:hover { background: var(--hover); } .token:focus { background: var(--selected); border-color: var(--accent); outline-offset: 0; }
+.token.bad { color: var(--danger); border-color: var(--danger); } .token > button { display: grid; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: none; } .token > button:hover { background: color-mix(in srgb, currentColor 14%, transparent); }
+.suggest { position: fixed; z-index: 50; min-width: 300px; max-width: 460px; margin: 0; padding: 4px; list-style: none; background: var(--ribbon-bg); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: 0 8px 24px rgb(0 0 0 / .22); position-anchor: --who; top: anchor(bottom); left: anchor(left); position-try-fallbacks: flip-block; }
+.tokens:focus-within { anchor-name: --who; }
+.suggest li { display: flex; align-items: center; gap: 10px; padding: 5px 8px; border-radius: var(--radius); } .suggest li[aria-selected=true] { background: var(--selected); } .suggest li > span:last-child { min-width: 0; } .suggest b, .suggest small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; } .suggest small { color: var(--text2); font-size: 12px; }
+
+.cw-files { display: flex; flex: none; flex-wrap: wrap; gap: 6px; max-height: 112px; margin: 4px 0 0; padding: 4px 14px 6px 12px; overflow: auto; list-style: none; }
+.cw-files li { display: flex; align-items: center; gap: 8px; width: 216px; height: 42px; padding: 0 4px 0 8px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--pane-bg); } .cw-files li:hover { background: var(--hover); } .cw-files li > svg { flex: none; color: var(--accent); } .cw-files li > span { flex: 1; min-width: 0; } .cw-files b, .cw-files small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; line-height: 1.25; } .cw-files small { font-size: 12px; color: var(--text2); } .cw-files .busy { color: var(--text2); }
+
+/* The page being written. Containment keeps quoted mail from drawing over the rest of the window. */
+.editor { flex: 1; min-height: 90px; padding: 14px 18px 40px; overflow: auto; outline: 0; color: #000; background: #fff; color-scheme: light; contain: paint; isolation: isolate; line-height: normal; overflow-wrap: break-word; }
+.editor :where(p, h1, h2, h3, h4, h5, h6, blockquote, ul, ol, dl, pre, figure) { margin: revert; } .editor :where(*) { box-sizing: revert; } .editor a { color: #0563c1; } .editor img { max-width: 100%; height: auto; } .editor img[data-remote] { min-width: 24px; min-height: 24px; border: 1px dashed #8a8a8a; background: #f3f3f3; }
+.editor.small { min-height: 130px; max-height: 260px; padding: 10px 12px; border: 1px solid var(--border); border-top: 0; border-radius: 0 0 var(--radius) var(--radius); }
+.editor ::selection { background: #b3d7ff; color: #000; }
+/* Dark themes: turn the light page over instead of recolouring it, so what's sent stays black on white. Pictures are turned back. */
+.editor.dark { background: #fff; filter: invert(.88) hue-rotate(180deg); } .editor.dark img:not([data-remote]) { filter: invert(1) hue-rotate(180deg) brightness(1.1); }
+.cw-card:has(.editor.dark) { background: #1f1f1f; }
+
+.cw-drop { position: absolute; inset: 8px; display: grid; place-content: center; justify-items: center; gap: 4px; border: 2px dashed var(--accent); border-radius: var(--radius-lg); background: color-mix(in srgb, var(--reading-bg) 86%, transparent); color: var(--text); pointer-events: none; } .cw-drop b { font-size: 16px; }
+
+.popover { position: fixed; z-index: 900; padding: 10px; background: var(--ribbon-bg); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: 0 8px 24px rgb(0 0 0 / .22); } .popover-title { margin: 0 0 6px; } .popover input[type=search] { width: 100%; margin-bottom: 8px; }
+.table-grid { display: grid; grid-template-columns: repeat(10, 18px); gap: 3px; } .table-grid button { width: 18px; height: 18px; padding: 0; border: 1px solid var(--text3); border-radius: 0; background: var(--list-bg); } .table-grid button.on { background: var(--selected); border-color: var(--accent); }
+.emoji-grid { display: grid; grid-template-columns: repeat(10, 30px); max-height: 216px; overflow: auto; } .emoji-grid button { width: 30px; height: 30px; padding: 0; border: 0; border-radius: var(--radius); background: none; font-size: 18px; line-height: 1; } .emoji-grid button:hover, .emoji-grid button:focus { background: var(--hover); }
+
+/* Outlook packs the text tools into rows of small icons, so this one ribbon group doesn't stack labels. */
+.cw .rb-group[aria-label="Basic Text"] .rb-items { flex-wrap: wrap; align-content: flex-start; gap: 0; width: 262px; }
+.cw .rb-group[aria-label="Basic Text"] .rb-col { display: contents; }
+.cw .rb-group[aria-label="Basic Text"] .rb-small { width: 27px; padding: 0; justify-content: center; } .cw .rb-group[aria-label="Basic Text"] .rb-small .rb-label { display: none; }
+.cw .rb-group[aria-label="Basic Text"] .rb-col:first-child .rb-small[aria-haspopup] { justify-content: space-between; padding: 0 5px; border-color: var(--border); background: var(--list-bg); } .cw .rb-group[aria-label="Basic Text"] .rb-col:first-child .rb-small[aria-haspopup] > svg:not(.rb-arrow) { display: none; } .cw .rb-group[aria-label="Basic Text"] .rb-col:first-child .rb-small[aria-haspopup] .rb-label { display: block; overflow: hidden; text-overflow: ellipsis; }
+.cw .rb-group[aria-label="Basic Text"] .rb-col:first-child .rb-small:nth-child(1) { width: 127px; margin-right: 3px; } .cw .rb-group[aria-label="Basic Text"] .rb-col:first-child .rb-small:nth-child(2) { width: 48px; margin-right: 3px; }
+.cw .rb-group[aria-label="Basic Text"] .rb-split-small { width: 45px; } .cw .rb-group[aria-label="Basic Text"] .rb-more { height: 23px; min-width: 16px; padding: 0 2px; }

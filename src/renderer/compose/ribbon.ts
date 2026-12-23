@@ -2,7 +2,7 @@ import type { Importance, Signature } from '../../shared/types.ts';
 import { shortcut } from '../lib/api.ts';
 import type { MenuItem } from '../lib/ui.tsx';
 import type { RibbonGroup, RibbonItem, RibbonTab } from '../mail/ribbon-types.ts';
-import { SIZES, nextSize, type Format, type RichText } from './richtext.ts';
+import { SIZES, fontStack, nextSize, type Format, type RichText } from './richtext.ts';
 
 const FONTS = ['Aptos', 'Arial', 'Calibri', 'Cambria', 'Candara', 'Comic Sans MS', 'Consolas', 'Courier New', 'Garamond', 'Georgia', 'Helvetica', 'Palatino Linotype', 'Segoe UI', 'Tahoma', 'Times New Roman', 'Trebuchet MS', 'Verdana'];
 export const FONT_LIST = FONTS;
@@ -30,7 +30,7 @@ export function composeTabs(s: RibbonState, a: RibbonActions): RibbonTab[] {
     small('cut', 'Cut', 'cut', () => a.clip('cut'), { tip: keys('Cut', 'Ctrl+X') }), small('copy', 'Copy', 'copy', () => a.clip('copy'), { tip: keys('Copy', 'Ctrl+C') }),
   ] };
   const basic: RibbonGroup = { label: 'Basic Text', items: [
-    { id: 'font', label: f.font || 'Font', icon: 'text_font', tip: 'Font', menu: () => (FONTS.some(x => x === f.font) || !f.font ? FONTS : [f.font, ...FONTS]).map((x): MenuItem => ({ label: x, checked: x === f.font, run: () => { a.text().exec('fontName', x); } })) },
+    { id: 'font', label: f.font || 'Font', icon: 'text_font', tip: 'Font', menu: () => (FONTS.some(x => x === f.font) || !f.font ? FONTS : [f.font, ...FONTS]).map((x): MenuItem => ({ label: x, checked: x === f.font, run: () => { a.text().exec('fontName', fontStack(x)); } })) },
     { id: 'size', label: f.size ? String(f.size) : '', icon: 'text_font', tip: 'Font size', menu: () => SIZES.map((x): MenuItem => ({ label: String(x), checked: x === f.size, run: () => a.text().setSize(x) })) },
     small('grow', 'Bigger text', 'font_increase', () => a.text().setSize(nextSize(f.size, 1)), { tip: keys('Bigger text', 'Ctrl+Shift+>') }),
     small('shrink', 'Smaller text', 'font_decrease', () => a.text().setSize(nextSize(f.size, -1)), { tip: keys('Smaller text', 'Ctrl+Shift+<') }),

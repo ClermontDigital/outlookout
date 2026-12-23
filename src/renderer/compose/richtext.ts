@@ -20,6 +20,11 @@ export const newCid = () => `${crypto.randomUUID()}@lookout`;
 const EMPTY = '<div><br></div>';
 const URL_AT_END = /(?:^|[\s(])((?:https?:\/\/|www\.)[^\s<>"]+[^\s<>".,;:!?)'\]]|[^\s<>()@,;:]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+)$/i;
 
+const SERIF = /^(times|georgia|cambria|garamond|palatino)/i, MONO = /^(consolas|courier)/i;
+/** A font with sensible stand-ins, for people who don't have it. */
+export const fontStack = (name: string) => `${/\s/.test(name) ? `"${name}"` : name}, ${SERIF.test(name) ? 'Georgia, serif' : MONO.test(name) ? 'monospace' : 'Calibri, Arial, sans-serif'}`;
+export const fontName = (stack: string) => stack.split(',')[0]!.replace(/["']/g, '').trim();
+
 /** Returns a safe, complete address, or null when it isn't one we allow in mail. */
 export function tidyUrl(raw: string): string | null {
   let url = raw.trim();
@@ -40,8 +45,11 @@ export class RichText {
   private dragging = false;
   private last = '';
   private stop = new AbortController();
+  private keepData: boolean;
 
-  constructor(root: HTMLElement, pictures: Pictures, on: Events) {
+  /** keepData leaves embedded pictures as they are, for signatures, which have nowhere to attach files. */
+  constructor(root: HTMLElement, pictures: Pictures, on: Events, keepData = false) {
+    this.keepData = keepData;
     this.root = root; this.pictures = pictures; this.on = on;
     const listen = <K extends keyof HTMLElementEventMap>(type: K, fn: (e: HTMLElementEventMap[K]) => void) => root.addEventListener(type, fn, { signal: this.stop.signal });
     listen('input', () => { this.settle(); this.on.change(); });
@@ -73,6 +81,7 @@ export class RichText {
     const first = this.root.firstElementChild;
     if (!this.root.hasChildNodes() || first?.id === QUOTE || first?.id === SIGNATURE) this.root.insertAdjacentHTML('afterbegin', EMPTY);
     for (const a of this.root.querySelectorAll('a')) a.title = `${a.href}\n${isMac ? 'Cmd' : 'Ctrl'}+click to follow the link`;
+    this.storeEmbedded(this.root);
     void this.pictures.show(this.root);
   }
 
@@ -117,7 +126,7 @@ export class RichText {
     const f: Format = {
       bold: is('bold'), italic: is('italic'), underline: is('underline'), strike: is('strikeThrough'), bullets: is('insertUnorderedList'), numbers: is('insertOrderedList'),
       align: is('justifyCenter') ? 'center' : is('justifyRight') ? 'right' : is('justifyFull') ? 'justify' : 'left',
-      font: (document.queryCommandValue('fontName') || css.fontFamily).split(',')[0]!.replace(/["']/g, ''), size: pending || Math.round(parseFloat(css.fontSize) * 1.5) / 2, link: !!this.link(),
+      font: fontName(document.queryCommandValue('fontName') || css.fontFamily), size: pending || Math.round(parseFloat(css.fontSize) * 1.5) / 2, link: !!this.link(),
     };
     const key = JSON.stringify(f);
     if (key !== this.last) { this.last = key; this.on.format(f); }
@@ -147,7 +156,7 @@ export class RichText {
     const old = this.root.querySelector(`#${SIGNATURE}`);
     const el = document.createElement('div');
     el.id = SIGNATURE;
-    if (html) { el.innerHTML = clean(html); void this.pictures.show(el); }
+    if (html) { el.innerHTML = clean(html); this.storeEmbedded(el); void this.pictures.show(el); }
     if (old) { if (html) old.replaceWith(el); else old.remove(); }
     else if (html) { const quote = this.root.querySelector(`#${QUOTE}`); if (quote) quote.before(el); else { this.root.insertAdjacentHTML('beforeend', EMPTY); this.root.append(el); } }
     this.on.change();
@@ -162,22 +171,25 @@ export class RichText {
   }
   hasOwnPictures() { return [...this.root.querySelectorAll('img')].some(i => !i.closest(`#${QUOTE}, #${SIGNATURE}`)); }
 
-  /** Clean html from the clipboard or a drop, and turn embedded pictures into stored ones. */
-  private prepare(html: string): string {
-    const t = document.createElement('template');
-    t.innerHTML = cleanPaste(this.pictures.toCid(html));
-    void this.pictures.show(t.content);
-    for (const img of t.content.querySelectorAll('img')) {
-      const src = img.getAttribute('src') ?? '';
-      if (img.dataset.cid || img.dataset.remote) { if (img.dataset.cid && !src.startsWith('blob:')) img.remove(); continue; }
-      const m = /^data:(image\/[a-z]+);base64,(.+)$/is.exec(src);
-      if (!m || src === BLANK) { img.remove(); continue; }
+  /** Turn pictures written into the html itself into attachments; many mail programs won't show them otherwise. */
+  private storeEmbedded(root: ParentNode) {
+    if (!this.keepData) for (const img of root.querySelectorAll('img')) {
+      const src = img.getAttribute('src') ?? '', m = /^data:(image\/[a-z]+);base64,(.+)$/is.exec(src);
+      if (!m || src === BLANK) continue;
       try {
         const data = Uint8Array.from(atob(m[2]!.replace(/\s/g, '')), c => c.charCodeAt(0)), cid = newCid();
         img.src = this.pictures.add(cid, data, m[1]!); img.dataset.cid = cid;
         this.on.embed(cid, new File([data], `picture.${m[1]!.split('/')[1]!.replace('jpeg', 'jpg')}`, { type: m[1] }));
       } catch { img.remove(); }
     }
+  }
+  /** Clean html from the clipboard or a drop. */
+  private prepare(html: string): string {
+    const t = document.createElement('template');
+    t.innerHTML = cleanPaste(this.pictures.toCid(html));
+    void this.pictures.show(t.content);
+    for (const img of t.content.querySelectorAll('img')) if (img.getAttribute('src') === BLANK ? !img.dataset.remote : !img.getAttribute('src')) img.remove();
+    this.storeEmbedded(t.content);
     return t.innerHTML;
   }
   private insertFrom(d: DataTransfer) {
