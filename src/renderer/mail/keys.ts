@@ -45,10 +45,10 @@ function mainKey(p: Press): boolean {
   const { key: k, shift } = p, mail = get().module === 'mail';
   if (k === 'F9') { act.sync(); return true; }
   if (k === 'F6') { cyclePane(shift ? -1 : 1); return true; }
-  if (mail && k === 'F3') { command('search'); return true; }
+  if ((mail || get().module === 'calendar') && k === 'F3') { command('search'); return true; }
   if (p.mod && !p.alt) {
     if (!shift && /^[1-4]$/.test(k)) { set({ module: MODULES[Number(k) - 1]! }); return true; }
-    if (k === 'e' && !shift) { set({ module: 'mail' }); command('search'); return true; }
+    if (k === 'e' && !shift) { if (get().module !== 'calendar') set({ module: 'mail' }); command('search'); return true; }
     if (k === 'n' && !shift) { createHere(); return true; }
     if (k === 'm' && shift) { act.compose('new'); return true; }
     if (k === ',') { openDialog('options'); return true; }
