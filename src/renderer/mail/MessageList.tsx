@@ -163,7 +163,7 @@ export function MessageList() {
       </div>
       {l.layout && !l.total && <Empty error={l.error} syncing={accounts.some(a => a.status.state === 'syncing') && !!folder && !badge(folder) && !folder.total} role={role ?? (query.folder === 'inboxes' ? 'inbox' : null)} />}
     </div>
-    <span className="sr" role="status">{l.layout && query.search ? `${count(l.total)} results` : ''}</span>
+    <span className="sr" role="status">{l.layout && l.q.search ? `${count(l.total)} results` : ''}</span>
   </section>;
 }
 
