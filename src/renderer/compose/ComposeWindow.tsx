@@ -339,7 +339,7 @@ function Compose({ draft, source }: { draft: Draft; source: MessageDetail | null
           {/* A click only selects, so that it takes a real double click to start another program. Enter and screen readers come without a mouse click. */}
           <button type="button" className="cw-file" title={`${a.name} (${bytes(a.size)})\n${canOpen(a.name) ? 'Double-click to open' : 'This type of file could be unsafe, so it can’t be opened from here'}`} onClick={e => { if (!e.detail) openFile(a, e.currentTarget); }} onDoubleClick={e => openFile(a, e.currentTarget)}
             onKeyDown={e => { if ((e.key === 'Delete' || e.key === 'Backspace') && !mod(e)) { e.preventDefault(); void detach(a); } }}>
-            <Icon name={/^image\//.test(a.mime) ? 'image' : /pdf/.test(a.mime) ? 'document_pdf' : /message/.test(a.mime) ? 'mail' : 'document'} size={24} /><span><b>{a.name}</b><small>{bytes(a.size)}</small></span></button>
+            <Icon className={canOpen(a.name) ? undefined : 'unsafe'} name={!canOpen(a.name) ? 'shield' : /^image\//.test(a.mime) ? 'image' : /pdf/.test(a.mime) ? 'document_pdf' : /message/.test(a.mime) ? 'mail' : 'document'} size={24} /><span><b>{a.name}</b><small>{bytes(a.size)}</small></span></button>
           <button type="button" className="icon-btn" aria-label={`Remove ${a.name}`} onClick={() => void detach(a)}><Icon name="dismiss" size={14} /></button></li>)}
         {adding > 0 && <li className="busy" role="status"><span>Adding {adding === 1 ? 'a file' : `${adding} files`}…</span></li>}
       </ul>}

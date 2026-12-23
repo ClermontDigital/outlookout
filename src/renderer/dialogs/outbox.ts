@@ -25,7 +25,7 @@ export function useOutboxToasts() {
     channel.onmessage = (e: MessageEvent<Sent>) => {
       const { outboxId, sendAfter } = e.data, left = () => Math.ceil((sendAfter - Date.now()) / 1000);
       told.delete(outboxId);
-      if (e.data.later) { toast(`Your message will be sent ${whenText(sendAfter)}. Until then it waits in the Outbox.`, { ms: 8000, action: { label: 'Undo', run: () => void undo(outboxId) } }); return; }
+      if (e.data.later) { const id = toast(`Your message will be sent ${whenText(sendAfter)}. Until then it waits in the Outbox.`, { ms: 8000, action: { label: 'Undo', run: () => void undo(outboxId) } }); counting.set(outboxId, () => { counting.delete(outboxId); dismissToast(id); }); return; }
       if (left() < 1) { toast('Sending your message…', { ms: 3000 }); return; }
       const text = () => `Message will be sent in ${left()} s`;
       const id = toast(text(), { ms: sendAfter - Date.now(), action: { label: 'Undo', run: () => { stop(); void undo(outboxId); } } });
