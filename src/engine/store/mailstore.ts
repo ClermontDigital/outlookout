@@ -360,7 +360,7 @@ export class MailStore {
         if (id !== undefined) {
           if (this.db.get('SELECT 1 FROM messages WHERE id=? AND folder_id<>?', id, folderId)) elsewhere.push(id);
           if (this.db.get('SELECT 1 FROM ops WHERE message_id=?', id)) { this.db.run('UPDATE messages SET remote_id=COALESCE(remote_id,?), uid=COALESCE(uid,?) WHERE id=?', m.remoteId, m.uid ?? null, id); continue; }
-          this.db.run(`UPDATE messages SET folder_id=?, remote_id=?, uid=?, message_id=COALESCE(?,message_id), subject=?, from_name=?, from_addr=?, to_text=?, recipients=?, received=?, size=?,
+          this.db.run(`UPDATE messages SET folder_id=?, remote_id=?, uid=?, was_there=0, message_id=COALESCE(?,message_id), subject=?, from_name=?, from_addr=?, to_text=?, recipients=?, received=?, size=?,
             preview=CASE WHEN ?='' THEN preview ELSE ? END, is_read=?, flag=?, is_answered=MAX(is_answered,?), is_forwarded=MAX(is_forwarded,?), is_draft=?, importance=?, has_attachments=?, categories=COALESCE(?,categories) WHERE id=?`,
             folderId, m.remoteId, m.uid ?? null, m.messageId ?? null, m.subject, unturned(m.from.name), m.from.address, names(m.to), JSON.stringify(rec), m.received, m.size, m.preview ?? '', m.preview ?? '',
             Number(m.isRead), m.flag, Number(m.isAnswered ?? 0), Number(m.isForwarded ?? 0), Number(m.isDraft ?? 0), m.importance ?? 1, Number(m.hasAttachments), m.categories ? JSON.stringify(m.categories) : null, id);
@@ -427,14 +427,14 @@ export class MailStore {
   }
   maxUid(folderId: number): number { return this.db.get<{ n: number | null }>('SELECT MAX(uid) n FROM messages WHERE folder_id=? AND uid IS NOT NULL', folderId)!.n ?? 0; }
   /** The server renumbered this folder. Forget the numbers but keep the mail; it is matched up again by Message-ID. */
-  forgetRemoteIds(folderId: number) { this.db.run('UPDATE messages SET remote_id=NULL, uid=NULL WHERE folder_id=?', folderId); }
-  /** After re-matching, drop leftovers the server no longer has. Never touches drafts, unsent mail or queued changes. */
+  forgetRemoteIds(folderId: number) { this.db.run('UPDATE messages SET remote_id=NULL, uid=NULL, was_there=1 WHERE folder_id=? AND remote_id IS NOT NULL', folderId); }
+  /** After re-matching, drop leftovers the server no longer has. Never touches what it never had, such as a copy it refused, nor drafts, unsent mail or queued changes. */
   dropUnmatched(folderId: number) {
-    this.db.run('DELETE FROM messages WHERE folder_id=? AND remote_id IS NULL AND id NOT IN (SELECT message_id FROM ops WHERE message_id IS NOT NULL) AND id NOT IN (SELECT message_id FROM outbox) AND id NOT IN (SELECT message_id FROM drafts)', folderId);
+    this.db.run('DELETE FROM messages WHERE folder_id=? AND remote_id IS NULL AND was_there=1 AND id NOT IN (SELECT message_id FROM ops WHERE message_id IS NOT NULL) AND id NOT IN (SELECT message_id FROM outbox) AND id NOT IN (SELECT message_id FROM drafts)', folderId);
     this.onChange({ messages: [folderId], folders: true });
   }
   setRemoteId(messageId: number, remoteId: string | null, uid: number | null = null) {
-    this.db.run('UPDATE messages SET remote_id=?, uid=? WHERE id=?', remoteId, uid, messageId);
+    this.db.run('UPDATE messages SET remote_id=?, uid=?, was_there=0 WHERE id=?', remoteId, uid, messageId);
     // Its label still says the server has never had it.
     if (remoteId && this.db.get("SELECT 1 FROM ops WHERE message_id=? AND kind='append'", messageId)) { this.arrivedThere.add(messageId); this.relabelling ??= setTimeout(() => this.relabelArrived(), 200); }
   }
@@ -457,7 +457,7 @@ export class MailStore {
       ?? Number(this.db.run('INSERT INTO folders(account_id,parent_id,name,position,complete) VALUES(?,?,?,100,1)', accountId, parent, name).lastInsertRowid);
     return parent!;
   }
-  private origin(m: Row): Origin { const f = this.db.get<Row>('SELECT name, role, remote_id FROM folders WHERE id=?', m.folder_id)!; return { account: m.account_id, folderId: m.folder_id, folder: f.remote_id ?? f.name, path: f.remote_id ? undefined : this.folderPath(m.folder_id), role: f.role, remoteId: m.remote_id, uid: m.uid, received: m.received, isRead: !!m.is_read, flag: m.flag, row: m.id, mine: !m.remote_id && this.db.get("SELECT 1 FROM ops WHERE message_id=? AND kind='append'", m.id) ? true : undefined }; }
+  private origin(m: Row): Origin { const f = this.db.get<Row>('SELECT name, role, remote_id FROM folders WHERE id=?', m.folder_id)!; return { account: m.account_id, folderId: m.folder_id, folder: f.remote_id ?? f.name, path: f.remote_id ? undefined : this.folderPath(m.folder_id), role: f.role, remoteId: m.remote_id, uid: m.uid, received: m.received, isRead: !!m.is_read, flag: m.flag, row: m.id, mine: m.remote_id === null && !m.was_there || undefined }; }
   /** Content first, then the reference to it. A crash between the two leaves an unused copy, never a broken message. */
   saveBodies(items: { id: number; raw: Uint8Array }[]) {
     const rows = items.map(i => ({ ...i, m: this.db.get<Row>('SELECT * FROM messages WHERE id=?', i.id) })).filter(i => i.m) as { id: number; raw: Uint8Array; m: Row }[];
@@ -568,7 +568,7 @@ export class MailStore {
         const to = at.get(h);
         if (to !== undefined) { for (const t of ['messages', 'draft_files', 'departed']) this.db.run(`UPDATE ${t} SET content_shard=? WHERE content_hash=? AND content_shard=?`, to, h, shard); continue; }
         lost.push(...this.db.all<{ id: number; remote_id: string | null }>('SELECT id, remote_id FROM messages WHERE content_hash=? AND content_shard=?', h, shard));
-        this.db.run("UPDATE messages SET content_hash=NULL, content_shard=NULL, body_retry=0, body_state=CASE WHEN remote_id IS NULL THEN 2 ELSE 0 END, body_error=CASE WHEN remote_id IS NULL THEN 'This message was stored only on this computer and its file was damaged.' END WHERE content_hash=? AND content_shard=?", h, shard);
+        this.db.run("UPDATE messages SET content_hash=NULL, content_shard=NULL, body_retry=0, body_state=CASE WHEN remote_id IS NULL AND was_there=0 THEN 2 ELSE 0 END, body_error=CASE WHEN remote_id IS NULL AND was_there=0 THEN 'This message was stored only on this computer and its file was damaged.' END WHERE content_hash=? AND content_shard=?", h, shard);
         this.db.run('UPDATE departed SET content_hash=NULL, content_shard=NULL WHERE content_hash=? AND content_shard=?', h, shard);
         files += Number(this.db.run('DELETE FROM draft_files WHERE content_hash=? AND content_shard=?', h, shard).changes);
       }
@@ -722,7 +722,8 @@ export class MailStore {
         ?? Number(this.db.run('INSERT INTO folders(account_id,name,remote_id,position,complete) VALUES(?,?,?,100,?)', account, o.folder.split(/[/.]/).at(-1) || 'Recovered', local ? null : o.folder, Number(local)).lastInsertRowid));
     // IMAP numbers include the folder's old local id, so only trust ones from providers with lasting ids.
     const id = this.insert(account, folder, { ...meta, isDraft: role === 'drafts', remoteId: local || /^\d+:\d+$/.test(o.remoteId ?? '') ? null : o.remoteId, received: o.received || Date.now(), isRead: o.isRead, flag: o.flag as T.FlagState, content: ref });
-    // Written here, and the server may never have had it. Both of these look for it there before adding it.
+    // Written here, and the server may never have had it. Both of these look for it there before adding it. Anything else came from there.
+    if (!local && !unsent) this.db.run('UPDATE messages SET was_there=1 WHERE id=? AND remote_id IS NULL', id);
     if (unsent) this.queue(account, role === 'drafts' ? 'draft' : 'append', id, null, role === 'drafts' ? { from: folder, fromRemote: null, uid: null, look: true } : { to: folder, look: true });
     return true;
   }
@@ -790,16 +791,19 @@ export class MailStore {
         if (m.accountId === to.accountId) {
           // IMAP numbers belong to the folder, so a moved message has none until the server assigns one. Graph ids last.
           const imap = m.uid !== null;
-          this.db.run(`UPDATE messages SET folder_id=?${imap ? ', remote_id=NULL, uid=NULL' : ''} WHERE id=?`, folderId, m.id);
-          this.queueRemote(m.accountId, 'move', m.id, m.remoteId, { from: m.folderId, fromRemote: this.folder(m.folderId).remoteId, to: folderId, uid: m.uid });
+          // The server never got this one, perhaps because the mailbox was full. Here is another chance.
+          const fresh = !m.remoteId && !this.db.get("SELECT 1 FROM messages WHERE id=? AND was_there=1 UNION ALL SELECT 1 FROM ops WHERE message_id=? AND kind IN ('move','append','draft')", m.id, m.id);
+          this.db.run(`UPDATE messages SET folder_id=?${imap ? ', remote_id=NULL, uid=NULL, was_there=1' : ''} WHERE id=?`, folderId, m.id);
+          if (fresh) this.queueRemote(m.accountId, 'append', m.id, null, { to: folderId, look: true });
+          else this.queueRemote(m.accountId, 'move', m.id, m.remoteId, { from: m.folderId, fromRemote: this.folder(m.folderId).remoteId, to: folderId, uid: m.uid });
         } else {
           // Between accounts: copy over, and leave the original in its own Deleted Items until the person empties it.
           const src = this.db.get<Row>('SELECT * FROM messages WHERE id=?', m.id)!, trash = this.role(m.accountId, 'trash');
-          const cols = Object.keys(src).filter(k => !['id', 'account_id', 'folder_id', 'remote_id', 'uid', 'index_state'].includes(k));
+          const cols = Object.keys(src).filter(k => !['id', 'account_id', 'folder_id', 'remote_id', 'uid', 'was_there', 'index_state'].includes(k));
           const id = Number(this.db.run(`INSERT INTO messages(account_id,folder_id,${cols.join(',')}) VALUES(?,?,${marks(cols.length)})`, to.accountId, folderId, ...cols.map(c => src[c] as Param)).lastInsertRowid);
           copies.push(id);
           this.queueRemote(to.accountId, 'append', id, null, { to: folderId });
-          if (m.folderId !== trash.id) { this.db.run(`UPDATE messages SET folder_id=?${m.uid !== null ? ', remote_id=NULL, uid=NULL' : ''} WHERE id=?`, trash.id, m.id); this.queueRemote(m.accountId, 'move', m.id, m.remoteId, { from: m.folderId, fromRemote: this.folder(m.folderId).remoteId, to: trash.id, uid: m.uid }); }
+          if (m.folderId !== trash.id) { this.db.run(`UPDATE messages SET folder_id=?${m.uid !== null ? ', remote_id=NULL, uid=NULL, was_there=1' : ''} WHERE id=?`, trash.id, m.id); this.queueRemote(m.accountId, 'move', m.id, m.remoteId, { from: m.folderId, fromRemote: this.folder(m.folderId).remoteId, to: trash.id, uid: m.uid }); }
         }
       }
     });

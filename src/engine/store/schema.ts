@@ -108,6 +108,11 @@ CREATE TABLE rules(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, ena
 CREATE INDEX departed_hash ON departed(content_hash) WHERE content_hash IS NOT NULL;
 CREATE INDEX messages_shard ON messages(content_shard, content_hash) WHERE content_hash IS NOT NULL;
 CREATE INDEX draft_files_hash ON draft_files(content_hash);
+`, `
+ALTER TABLE messages ADD COLUMN was_there INTEGER NOT NULL DEFAULT 0; -- 1: remote_id is empty, but the server has had this one: it is being moved, or the folder was renumbered
+-- Given up on after one refusal, which may have passed since. body_state 2 is now only for what no server has.
+UPDATE messages SET body_state = 0 WHERE body_state = 2 AND remote_id IS NOT NULL;
+UPDATE messages SET was_there = 1 WHERE remote_id IS NULL AND id IN (SELECT message_id FROM ops WHERE kind = 'move') AND id NOT IN (SELECT message_id FROM ops WHERE kind IN ('append', 'draft') AND message_id IS NOT NULL);
 `];
 
 export function migrate(db: Db) {
