@@ -7,7 +7,8 @@ import { Careful } from './careful.ts';
 import { ContentAway, ContentDamaged, ContentMissing, ContentStore, type Origin, type Stored } from './content.ts';
 import { Db, isDamage, isStorage, keptIn, trouble, type Param, type Row } from './db.ts';
 import { writeAtomic } from './files.ts';
-import { parseSearch, SearchIndex } from './search.ts';
+import { parseSearch, type ParsedSearch } from './query.ts';
+import { SearchIndex } from './search.ts';
 import { Vault, type Verify } from './vault.ts';
 
 export interface FolderRec extends T.Folder { remoteId: string | null; uidvalidity: string | null; modseq: string | null; cursor: string | null; complete: boolean; syncedAt: number | null }
@@ -49,6 +50,10 @@ const chunk = <X>(a: X[], n = 500) => Array.from({ length: Math.ceil(a.length / 
 const tick = () => new Promise<void>(r => setImmediate(r));
 const UNREAD = '(This message could not be read completely)';
 const ROLE_NAMES: [T.FolderRole, string][] = [['inbox', 'Inbox'], ['drafts', 'Drafts'], ['sent', 'Sent Items'], ['trash', 'Deleted Items'], ['junk', 'Junk Email'], ['outbox', 'Outbox'], ['archive', 'Archive']];
+/** What else people call these folders, whatever the server calls them. */
+const CALLED: [T.FolderRole, RegExp][] = [['inbox', /^inbox$/], ['drafts', /^drafts?$/], ['sent', /^sent( (items|mail|messages))?$/], ['trash', /^(deleted( (items|messages|mail))?|trash|(recycle )?bin)$/], ['junk', /^(junk( (e-?mail|mail))?|spam)$/], ['outbox', /^outbox$/], ['archive', /^archived?$/]];
+/** A name without capitals and accents. */
+const simple = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
 const ORDER: Record<string, number> = { inbox: 0, drafts: 1, sent: 2, trash: 3, archive: 4, junk: 20000, outbox: 20001 };
 
 export const DEFAULT_SETTINGS: T.Settings = {
@@ -362,11 +367,29 @@ export class MailStore {
   setFavorite(id: number, on: boolean) { this.db.run('UPDATE folders SET favorite=? WHERE id=?', Number(on), id); this.saveProfile(); this.onChange({ folders: true }); }
 
   // ---- reading lists -----------------------------------------------------------------------------
-  private where(q: T.MessageQuery): { sql: string; params: Param[] } {
-    const parts: string[] = [], params: Param[] = [];
+  /** The folders someone may mean by a name they typed, those inside included: by name or path, by what the folder is for, or by how the name starts. */
+  private called(name: string, account: string | null): number[] {
+    const s = simple(name), all = this.db.all<{ id: number; name: string; role: string | null; parent: number | null }>(`SELECT id, name, role, parent_id parent FROM folders WHERE account_id IN (SELECT id FROM accounts WHERE removed=0)${account ? ' AND account_id=?' : ''}`, ...(account ? [account] : []));
+    const by = new Map(all.map(f => [f.id, f])), path = (f: { name: string; parent: number | null }, n = 0): string => (f.parent !== null && by.has(f.parent) && n < 50 ? path(by.get(f.parent)!, n + 1) + '/' : '') + f.name;
+    const role = CALLED.find(([, re]) => re.test(s))?.[0];
+    let hits = all.filter(f => simple(f.name) === s);
+    if (!hits.length && s.includes('/')) hits = all.filter(f => `/${simple(path(f))}`.endsWith(`/${s}`));
+    if (!hits.length && role) hits = all.filter(f => f.role === role);
+    if (!hits.length && s.length > 1) hits = all.filter(f => simple(f.name).startsWith(s));
+    return [...new Set(hits.flatMap(f => this.tree(f.id)))];
+  }
+  /** Junk Email and Deleted Items with everything in them, which a search of a whole mailbox leaves out unless asked. */
+  private aside(): number[] {
+    return this.db.all<{ id: number }>("WITH RECURSIVE t(id) AS (SELECT id FROM folders WHERE role IN ('junk','trash') UNION SELECT f.id FROM folders f JOIN t ON f.parent_id=t.id) SELECT id FROM t").map(f => f.id);
+  }
+  private where(q: T.MessageQuery): { sql: string; params: Param[]; /** Without leaving out Junk Email and Deleted Items, and the ids of those folders. */ all: string; aside: number[]; found?: ParsedSearch } {
+    const parts: string[] = [], params: Param[] = [], search = q.search?.trim();
     const inboxes = () => this.db.all<{ id: number }>("SELECT f.id FROM folders f JOIN accounts a ON a.id=f.account_id WHERE f.role='inbox' AND a.removed=0").map(f => f.id);
-    if (q.search?.trim() && q.scope && q.scope !== 'folder') {
-      if (q.scope === 'account' && q.folder !== 'inboxes') { parts.push('m.account_id=?'); params.push(this.folder(q.folder).accountId); }
+    const account = q.folder === 'inboxes' || q.scope === 'all' ? null : this.folder(q.folder).accountId;
+    const found = search ? parseSearch(search, { folders: name => this.called(name, account), categories: this.categories().map(c => c.name) }) : undefined;
+    const wide = !!found && (found.place || (!!q.scope && q.scope !== 'folder'));
+    if (wide) {
+      if (account) { parts.push('m.account_id=?'); params.push(account); }
       else parts.push('m.account_id IN (SELECT id FROM accounts WHERE removed=0)');
     } else if (q.folder === 'inboxes') { const ids = inboxes(); parts.push(`m.folder_id IN (${marks(ids.length)})`); params.push(...ids); }
     else { parts.push('m.folder_id=?'); params.push(q.folder); }
@@ -374,12 +397,9 @@ export class MailStore {
     if (q.filter === 'flagged') parts.push('m.flag=1');
     if (q.filter === 'attachments') parts.push('m.has_attachments=1');
     if (q.filter === 'important') parts.push('m.importance=2');
-    if (q.search?.trim()) {
-      const s = parseSearch(q.search);
-      if (s.fts) { parts.push('m.id IN (SELECT rowid FROM search.fts WHERE fts MATCH ?)'); params.push(s.fts); }
-      parts.push(...s.where); params.push(...s.params);
-    }
-    return { sql: parts.join(' AND '), params };
+    if (found) { parts.push(found.sql); params.push(...found.params); }
+    const aside = wide && !found!.place && !q.everywhere ? this.aside() : [], all = parts.join(' AND ');
+    return { sql: aside.length ? `${all} AND m.folder_id NOT IN (${aside.join()})` : all, params, all, aside, found };
   }
   private order(q: T.MessageQuery) {
     const d = q.desc ? 'DESC' : 'ASC';
@@ -387,19 +407,19 @@ export class MailStore {
     return q.sort === 'date' ? `m.received ${d}, m.id ${d}` : `${by[q.sort]} ${d}, m.received DESC, m.id DESC`;
   }
   layout(q: T.MessageQuery): T.ListLayout {
-    const w = this.where(q);
-    if (q.sort !== 'date') { const total = this.db.get<{ n: number }>(`SELECT COUNT(*) n FROM messages m WHERE ${w.sql}`, ...w.params)!.n; return { total, groups: total ? [{ key: 'all', label: '', count: total }] : [] }; }
-    const b = dateGroups();
-    if (q.filter === 'all' && !q.search?.trim() && q.folder !== 'inboxes') {
+    const w = this.where(q), b = dateGroups(), dated = q.sort === 'date';
+    if (dated && q.filter === 'all' && !w.found && q.folder !== 'inboxes') {
       // The whole folder's total is already kept, so only the recent groups need counting, however big the folder is.
       const { total } = this.folder(q.folder), n = (from: number, to: number) => this.db.get<{ n: number }>('SELECT COUNT(*) n FROM messages WHERE folder_id=? AND received>=? AND received<?', q.folder as number, from, to)!.n;
       const recent = b.slice(0, -1).map((x, i) => ({ key: x.key, label: x.label, count: n(x.from, i ? b[i - 1]!.from : Number.MAX_SAFE_INTEGER) }));
       const groups = [...recent, { key: 'older', label: 'Older', count: total - recent.reduce((k, g) => k + g.count, 0) }].filter(g => g.count > 0);
       return { total, groups: q.desc ? groups : groups.reverse() };
     }
-    const counts = new Map(this.db.all<{ g: number; n: number }>(`SELECT CASE ${b.slice(0, -1).map((x, i) => `WHEN m.received>=${x.from} THEN ${i}`).join(' ')} ELSE ${b.length - 1} END g, COUNT(*) n FROM messages m WHERE ${w.sql} GROUP BY g`, ...w.params).map(r => [r.g, r.n]));
-    const groups = b.map((x, i) => ({ key: x.key, label: x.label, count: counts.get(i) ?? 0 })).filter(g => g.count);
-    return { total: groups.reduce((n, g) => n + g.count, 0), groups: q.desc ? groups : groups.reverse() };
+    // What was left out is counted along the way, as group -1.
+    const when = [...(w.aside.length ? [`WHEN m.folder_id IN (${w.aside.join()}) THEN -1`] : []), ...(dated ? b.slice(0, -1).map((x, i) => `WHEN m.received>=${x.from} THEN ${i}`) : [])].join(' ');
+    const counts = new Map(this.db.all<{ g: number; n: number }>(`SELECT ${when ? `CASE ${when} ELSE ${b.length - 1} END` : b.length - 1} g, COUNT(*) n FROM messages m WHERE ${w.all} GROUP BY g`, ...w.params).map(r => [r.g, r.n]));
+    const groups = b.map((x, i) => ({ key: dated ? x.key : 'all', label: dated ? x.label : '', count: counts.get(i) ?? 0 })).filter(g => g.count);
+    return { total: groups.reduce((n, g) => n + g.count, 0), groups: q.desc || !dated ? groups : groups.reverse(), ...(w.found && { found: { words: w.found.words, notes: w.found.notes, aside: counts.get(-1) ?? 0 } }) };
   }
   page(q: T.MessageQuery, offset: number, limit: number): T.MessageRow[] {
     const w = this.where(q);
