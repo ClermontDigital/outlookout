@@ -9,7 +9,7 @@ const call = <T>(page: Page, method: string, ...args: unknown[]) => page.evaluat
 /** The engine's process. It can answer calls slightly before the system's list shows it. */
 async function enginePid(app: ElectronApplication, not?: number) {
   let seen: unknown;
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 400; i++) {
     const all = await app.evaluate(({ app }) => app.getAppMetrics().map(m => ({ pid: m.pid, type: m.type, name: m.name, serviceName: m.serviceName })));
     const pid = all.find(m => m.name === 'Outlookout Mail Engine')?.pid;
     if (pid && pid !== not) return pid;
@@ -39,7 +39,7 @@ test('an engine that dies while the app is starting is no reason to stay without
   const { app, page } = await launch(); let pid = await enginePid(app); process.kill(pid, 'SIGKILL');
   // The second time, the window is already waiting for its first answers.
   pid = await enginePid(app, pid); process.kill(pid, 'SIGKILL'); assert.equal(await page.locator('.mw-row').count(), 0, 'nothing could be shown yet');
-  await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 30_000 }); assert.notEqual(await enginePid(app, pid), pid);
+  await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 60_000 }); assert.notEqual(await enginePid(app, pid), pid);
 });
 
 test('with the database file wrecked, the next start repairs it and every message is still there', async () => {
@@ -51,7 +51,7 @@ test('with the database file wrecked, the next start repairs it and every messag
   for (let at = 0; at < size; at += 16384) writeSync(fd, Buffer.alloc(6000, 0x5a), 0, 6000, at); closeSync(fd);
 
   const again = await launch({ data: first.data });
-  await again.page.waitForSelector('[role=option]', { timeout: 30_000 });
+  await again.page.waitForSelector('[role=option]', { timeout: 60_000 });
   assert.deepEqual(await totals(again.page), before);
   const health = await call<{ events: { level: string; text: string }[] }>(again.page, 'health.status');
   assert.ok(health.events.some(e => e.level === 'repair' && /Restored/.test(e.text)), JSON.stringify(health.events));

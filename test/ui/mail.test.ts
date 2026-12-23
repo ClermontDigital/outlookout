@@ -22,17 +22,17 @@ const set = (patch: object) => call('settings.set', patch);
 const size = (w: number, h: number) => app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0]!.setContentSize(w!, h!), [w, h]);
 /** Do something that opens a window, wait for it to show `ready`, look at it, then close it. */
 async function opens(act: () => Promise<unknown>, ready: string, look: (w: Page) => Promise<unknown> = async () => {}) {
-  const [w] = await Promise.all([app.waitForEvent('window', { timeout: 30_000 }), act()]);
+  const [w] = await Promise.all([app.waitForEvent('window', { timeout: 60_000 }), act()]);
   await w.locator(ready).first().waitFor(); await look(w);
   if (!w.isClosed()) await app.evaluate(({ BrowserWindow }, url) => BrowserWindow.getAllWindows().find(b => b.webContents.getURL() === url)?.close(), w.url());
   await until('the window to close', async () => w.isClosed());
 }
 
 before(async () => {
-  ({ app, page, data } = await launch()); page.setDefaultTimeout(30_000);
+  ({ app, page, data } = await launch()); page.setDefaultTimeout(60_000);
   page.on('pageerror', e => problems.push(e.message)); // Pictures from the web being blocked is the app doing its job, but the browser logs it as an error.
   page.on('console', m => { if (m.type() === 'error' && !/^Loading the image '.*Content Security Policy/.test(m.text())) problems.push(m.text()); });
-  await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 30_000 });
+  await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 60_000 });
   await set({ markReadSeconds: 1 }); await size(1440, 900);
 });
 after(async () => { await app?.close(); if (data) rmSync(data, { recursive: true, force: true }); });

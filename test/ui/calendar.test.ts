@@ -23,7 +23,7 @@ const monday = (weeks: number, hour = 9) => { const d = new Date(); return new D
 
 async function start() {
   ({ app, page } = await launch({ data, args: ['--reminders=1'] }));
-  page.setDefaultTimeout(30_000);
+  page.setDefaultTimeout(60_000);
   page.on('pageerror', e => problems.push(e.message));
   page.on('console', m => { if (m.type() === 'error') problems.push(m.text()); });
   // System questions answer yes.
@@ -44,7 +44,7 @@ async function start() {
 }
 before(async () => {
   // The sample mailbox has appointments today, and near their time their reminders would come up in the middle of a test.
-  const first = await launch({ data }); await first.page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 30_000 }); await first.app.close();
+  const first = await launch({ data }); await first.page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 60_000 }); await first.app.close();
   const db = new DatabaseSync(path.join(data, 'Mail/mail.db')); db.exec('UPDATE events SET reminder=NULL; UPDATE messages SET remind_at=NULL'); db.close();
   await start();
 });

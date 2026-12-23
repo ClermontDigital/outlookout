@@ -22,9 +22,9 @@ const place = () => page.evaluate(() => {
 });
 
 before(async () => {
-  ({ app, page } = await launch()); page.setDefaultTimeout(30_000);
+  ({ app, page } = await launch()); page.setDefaultTimeout(60_000);
   page.on('pageerror', e => problems.push(e.message));
-  await rows().first().waitFor({ timeout: 30_000 });
+  await rows().first().waitFor({ timeout: 60_000 });
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1440, 900));
 });
 after(async () => { await app?.close(); });

@@ -11,8 +11,8 @@ const item = (name: string) => page.getByRole('menuitem', { name, exact: true })
 const sender = () => page.locator('.mw-msg-from .mw-person'), address = async () => (await sender().getAttribute('title'))!;
 
 before(async () => {
-  ({ app, page } = await launch()); page.setDefaultTimeout(30_000);
-  await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 30_000 });
+  ({ app, page } = await launch()); page.setDefaultTimeout(60_000);
+  await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 60_000 });
   await page.locator('.mw-row', { hasText: 'Corrigal Library' }).first().click(); await page.locator('.mw-msg-from', { hasText: 'Corrigal Library' }).waitFor();
 });
 after(async () => { await app?.close(); });

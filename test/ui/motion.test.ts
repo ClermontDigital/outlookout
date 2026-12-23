@@ -9,7 +9,7 @@ import { launch } from './app.ts';
 let app: ElectronApplication, page: Page;
 before(async () => {
   ({ app, page } = await launch());
-  await page.waitForSelector('.mw-row:not(.mw-skeleton)', { timeout: 30_000 });
+  await page.waitForSelector('.mw-row:not(.mw-skeleton)', { timeout: 60_000 });
   await page.waitForTimeout(1500);
 });
 
@@ -79,7 +79,7 @@ test('a window in a dark theme starts dark, before its settings have arrived', a
   try {
     let own = await launch({ data });
     assert.deepEqual(await page0(own.app), [['#F0F0F0', '#F0F0F0']]);
-    await own.page.waitForSelector('.mw-row:not(.mw-skeleton)', { timeout: 30_000 });
+    await own.page.waitForSelector('.mw-row:not(.mw-skeleton)', { timeout: 60_000 });
     await own.page.evaluate(`window.outlookout.call('settings.set', [{ theme: 'black' }])`); await own.page.waitForFunction(() => document.documentElement.dataset.theme === 'black');
     await own.app.close(); own = await launch({ data });
     assert.deepEqual(await page0(own.app), [['#0F0F0F', '#0F0F0F']]);

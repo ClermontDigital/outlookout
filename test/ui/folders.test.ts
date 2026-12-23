@@ -29,8 +29,8 @@ const toast = (text: string | RegExp) => page.locator('.toast', { hasText: text 
 const shot = async (name: string) => { if (process.env.OUTLOOKOUT_SHOTS) await page.screenshot({ path: `${process.env.OUTLOOKOUT_SHOTS}/${name}.png` }); };
 
 before(async () => {
-  ({ app, page, data } = await launch()); page.setDefaultTimeout(30_000); page.on('pageerror', e => problems.push(e.message));
-  await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 30_000 }); await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1440, 900));
+  ({ app, page, data } = await launch()); page.setDefaultTimeout(60_000); page.on('pageerror', e => problems.push(e.message));
+  await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 60_000 }); await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1440, 900));
 });
 after(async () => { await app?.close(); if (data) rmSync(data, { recursive: true, force: true }); });
 

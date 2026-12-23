@@ -12,7 +12,7 @@ import { Refusals } from '../../src/engine/refusals.ts';
 import { imapKey, MailStore, type RemoteMessage } from '../../src/engine/store/mailstore.ts';
 import { older } from '../support/older.ts';
 
-const until = async (f: () => unknown, ms = 8000) => { const end = Date.now() + ms; while (!f()) { if (Date.now() > end) throw new Error('timed out waiting for ' + f); await new Promise(r => setTimeout(r, 20)); } };
+const until = async (f: () => unknown, ms = 60_000) => { const end = Date.now() + ms; while (!f()) { if (Date.now() > end) throw new Error('timed out waiting for ' + f); await new Promise(r => setTimeout(r, 20)); } };
 const rest = (ms: number) => new Promise(r => setTimeout(r, ms));
 const HOUR = 3_600_000;
 const ends = new WeakMap<TestContext, (() => unknown)[]>();

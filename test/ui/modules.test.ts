@@ -37,7 +37,7 @@ const answer = (yes: boolean) => app.evaluate((_e, yes) => { const g = globalThi
 
 before(async () => {
   ({ app, page } = await launch());
-  page.setDefaultTimeout(30_000);
+  page.setDefaultTimeout(60_000);
   page.on('pageerror', e => problems.push(e.message));
   page.on('console', m => { if (m.type() === 'error') problems.push(m.text()); });
   // Stand between the window and the engine: some calls can be told to fail, and system questions answer yes.

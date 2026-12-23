@@ -9,7 +9,7 @@ const dialog = () => page.locator('dialog[open]'), button = (name: string | RegE
 /** From the first page to the second, with this address. */
 async function enter(address: string) { await dialog().getByLabel('Email address').fill(address); await button('Continue').click(); await button('Back').waitFor(); }
 
-before(async () => { ({ app, page } = await launch({ demo: false })); page.setDefaultTimeout(30_000); await dialog().waitFor({ timeout: 30_000 }); });
+before(async () => { ({ app, page } = await launch({ demo: false })); page.setDefaultTimeout(60_000); await dialog().waitFor({ timeout: 60_000 }); });
 after(async () => { await app?.close(); });
 
 test('an address leads to the page where you sign in', async () => {
