@@ -48,6 +48,8 @@ export const dismissToast = (id: number) => {
 export function attempt<T>(p: Promise<T>): Promise<T | undefined> { return p.catch(e => { toast((e as Error).message, { error: true }); return undefined; }); }
 
 export const openDialog = (name: string, props?: Record<string, unknown>) => set({ dialog: { name, props } });
+// The main process opens a dialog with "dialog:health", or "dialog:options {"page":"mail"}". Heard here, so that one asked for before the dialogs have loaded isn't lost.
+on('command', ({ command: c }) => { const m = /^dialog:([a-z-]+)(?: (\{.*\}))?$/.exec(c); if (m) openDialog(m[1]!, m[2] ? JSON.parse(m[2]) : undefined); });
 export const closeDialog = () => set({ dialog: null });
 export async function saveSettings(patch: Partial<Settings>) {
   const settings = { ...state.settings, ...patch };

@@ -37,8 +37,6 @@ function MainOnly() {
 
 /** Shows whichever dialog openDialog() asked for. Render once per window. */
 export function DialogHost() {
-  // Menus in the main process open a dialog with "dialog:health", or "dialog:options {"page":"mail"}".
-  useEffect(() => on('command', ({ command: c }) => { const m = /^dialog:([a-z-]+)(?: (\{.*\}))?$/.exec(c); if (m && DIALOGS[m[1]!]) openDialog(m[1]!, m[2] ? JSON.parse(m[2]) : undefined); }), []);
   const dialog = useStore(s => s.dialog), Open = dialog && DIALOGS[dialog.name];
   // Asking for a dialog again starts it afresh, even when it's already open on another page.
   const turn = useRef({ dialog, n: 0 }); if (turn.current.dialog !== dialog) turn.current = { dialog, n: turn.current.n + 1 };
