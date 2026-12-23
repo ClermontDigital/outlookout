@@ -125,7 +125,7 @@ export class PstReader {
   // ---- people ------------------------------------------------------------------------------------------
   private address(name: string, kind: string, value: string, smtp: string, from: Address[]): Address {
     name = name.replace(/^'(.*)'$/, '$1').trim();
-    const good = (s: string) => /^[^\s<>]+@[^\s<>]+$/.test(s), key = value.toLowerCase();
+    const good = (s: string) => /^[^\s<>@]+@[^\s<>@]+$/.test(s), key = value.toLowerCase();
     if (good(smtp)) { if (key.startsWith('/o=') && this.known.size < 200_000) this.known.set(key, smtp); return { name: name || smtp, address: smtp }; }
     if (good(value)) return { name: name || value, address: value };
     const match = this.known.get(key) ?? from.find(a => a.name && a.name.toLowerCase() === name.toLowerCase())?.address ?? (from.length === 1 && !name ? from[0]!.address : undefined) ?? (good(name) ? name : '');
@@ -140,7 +140,7 @@ export class PstReader {
     if (!html && p.cells.has(0x1009)) { const z = p.bytes(0x1009); if (z?.length) try { const r = readRtf(decompressRtf(z)); if ('html' in r) html = htmlToText(r.html) || /<img/i.test(r.html) ? r.html : undefined; else if (!text) return { text: r.text }; } catch { this.file.faults++; } }
     return { html: html?.replace(/(<meta[^>]*charset\s*=\s*["']?)[\w-]+/i, '$1utf-8'), text };
   }
-  private message(p: Props, depth: number): { raw: Buffer; meta: Meta } {
+  message(p: Props, depth = 0): { raw: Buffer; meta: Meta } {
     const headers = readHeaders(p.text(0x7d)), head = (n: string) => headers.find(h => h[0].toLowerCase() === n)?.[1] ?? '', kind = p.text(0x1a);
     const listed = { from: readAddresses(head('from')), to: readAddresses(head('to')), cc: readAddresses(head('cc')) };
     const sender = this.address(p.text(0x42), p.text(0x64), p.text(0x65), p.text(0x5d02), listed.from), agent = this.address(p.text(0xc1a), p.text(0xc1e), p.text(0xc1f), p.text(0x5d01), listed.from);
@@ -169,7 +169,7 @@ export class PstReader {
       ['From', from.address ? mailbox(from) : from.name ? `"${encodeWords(from.name.replace(/["\\]/g, ''))}"` : ''], ['To', mailboxes(to)], ['Cc', mailboxes(cc)], ['Bcc', mailboxes(bcc)], ['Subject', encodeWords(subject)], ['Date', date ? sent && Math.abs(sent - date) < 1000 ? head('date') : mailDate(date) : ''],
       ['Message-ID', messageId], ['In-Reply-To', inReplyTo], ['References', refs.join(' ')], ...importance === 2 ? [['Importance', 'high'], ['X-Priority', '1']] as [string, string][] : importance === 0 ? [['Importance', 'low'], ['X-Priority', '5']] as [string, string][] : []];
     const shown = text ?? (html ? htmlToText(html.slice(Math.max(0, html.search(/<body/i)), 60_000)) : unread ? 'The text of this message could not be read from the damaged Outlook file.' : undefined);
-    const raw = whole ? Buffer.concat([buildMime({ headers: all, text: '' }).subarray(0, 0), signed(all, whole)]) : buildMime({ headers: all, html, text: text ?? (html ? undefined : shown ?? ''), calendar, files });
+    const raw = whole ? signed(all, whole) : buildMime({ headers: all, html, text: text ?? (html ? undefined : shown ?? ''), calendar, files });
     const verb = p.num(0x1081), icon = p.num(0x1080), flag = p.num(0x1090);
     return { raw, meta: {
       messageId: messageId || null, inReplyTo: inReplyTo || null, references: refs, subject, from, to, cc, bcc, received, size: raw.length, preview: (shown ?? '').slice(0, 2000).replace(/\s+/g, ' ').trim().slice(0, 255),
@@ -285,7 +285,7 @@ export function decodeWords(s: string): string {
 }
 function readAddresses(v: string): Address[] {
   return (v.match(/(?:"(?:\\.|[^"\\])*"|<[^>]*>|\([^)]*\)|[^,;"<(])+/g) ?? []).slice(0, 5000).flatMap(s => {
-    const address = /<([^<>\s]+@[^<>\s]+)>/.exec(s)?.[1] ?? /[^\s<>"'(),;:]+@[^\s<>"'(),;:]+/.exec(s)?.[0]; if (!address) return [];
+    const address = /<([^<>\s@]+@[^<>\s@]+)>/.exec(s)?.[1] ?? /^\s*([^\s<>"'(),;:@]+@[^\s<>"'(),;:@]+)\s*(\(.*)?$/.exec(s)?.[1]; if (!address) return [];
     const name = decodeWords(s.replace(/<[^>]*>/, '').replace(address, '').replace(/^[\s"]+|[\s"]+$/g, '').replace(/\\(.)/g, '$1').replace(/^\((.*)\)$/, '$1')).trim();
     return [{ name: name || address, address }];
   });
