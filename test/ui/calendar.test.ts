@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { ElectronApplication, Page } from 'playwright-core';
 import type { Account, CalendarEvent, EventInput, MessageDetail, MessageRow, Reminder } from '../../src/shared/types.ts';
 import { launch } from './app.ts';
@@ -41,7 +42,12 @@ async function start() {
   await page.locator('.ribbon').first().waitFor();
   home = (await call<Account[]>('accounts.list'))[0]!.id;
 }
-before(start);
+before(async () => {
+  // The sample mailbox has appointments today, and near their time their reminders would come up in the middle of a test.
+  const first = await launch({ data }); await first.page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 30_000 }); await first.app.close();
+  const db = new DatabaseSync(path.join(data, 'Mail/mail.db')); db.exec('UPDATE events SET reminder=NULL; UPDATE messages SET remind_at=NULL'); db.close();
+  await start();
+});
 after(async () => { await app?.close().catch(() => {}); rmSync(data, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }); });
 beforeEach(async () => { await page.keyboard.press('Escape'); });
 
@@ -91,7 +97,7 @@ test('a repeating appointment: made in the window, then one date, those that fol
   await chip('Check all levels').first().focus(); await page.keyboard.press('Delete');
   await ask.getByRole('button', { name: 'This and all following' }).click(); await until('the rest', async () => (await all('Check all levels', 120)).length === 2);
   assert.notEqual(await focused(), 'nothing');
-  await page.getByRole('button', { name: 'Undo', exact: true }).last().click(); await until('the undo', async () => (await all('Check all levels', 120)).length === 8);
+  await page.locator('.toast').getByRole('button', { name: 'Undo' }).last().click(); await until('the undo', async () => (await all('Check all levels', 120)).length === 8);
   await chip('Check all levels').first().focus(); await page.keyboard.press('Delete');
   await ask.getByRole('button', { name: 'The entire series' }).click(); await until('the end of it', async () => !(await all('Check all levels', 120)).length);
 });

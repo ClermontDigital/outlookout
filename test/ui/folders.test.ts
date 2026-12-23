@@ -82,7 +82,7 @@ test('messages are copied with the Move menu, and by dragging them with Ctrl or 
 
 test('a name that is taken is refused, and one that is cut off can be read in full', async () => {
   const id = (await folder('Council')).id; await (await line('Council')).click(); await page.keyboard.press('F2'); await page.locator('.mw-naming input').fill('suppliers'); await page.keyboard.press('Enter'); await toast('already a folder called suppliers').waitFor(); assert.equal((await folder('Council')).id, id);
-  const long = 'Correspondence with the council about the bridge over the creek'; await call('folders.rename', id, long); await (await line(long)).hover(); assert.equal(await (await line(long)).getAttribute('title'), long); await (await line('Suppliers')).hover(); assert.ok(!await (await line('Suppliers')).getAttribute('title'));
+  const long = 'Correspondence with the council about the bridge over the creek'; await call('folders.rename', id, long); await (await line(long)).getByText(long).waitFor(); await (await line(long)).hover(); await until('the full name', async () => await (await line(long)).getAttribute('title') === long); await (await line('Suppliers')).hover(); assert.ok(!await (await line('Suppliers')).getAttribute('title'));
 });
 
 test('a rule whose folder has been deleted says so', async () => {
