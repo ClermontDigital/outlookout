@@ -138,7 +138,7 @@ export interface AutomaticReplies {
 /** Where a newer version of Outlookout stands. */
 export interface UpdateStatus {
   /** off: switched off, or this copy can't, and then message says why. ready: installed when Outlookout closes. installing: about to close for it.
-   *  manual: there is one, but it has to be installed by hand. */
+   *  manual: there is one, but it has to be installed by hand. Without a version, it couldn't be found out for so long that somebody should look. */
   state: 'off' | 'current' | 'checking' | 'downloading' | 'ready' | 'installing' | 'manual' | 'failed';
   /** The newer one. */
   version: string | null;

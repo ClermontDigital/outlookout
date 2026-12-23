@@ -43,6 +43,10 @@ test('a new version is offered in a bar, and it can wait', async () => {
   await u.say(status('failed', { version: '0.2.2', message: 'There isn’t enough free space on this computer for the new version.' })); await bar(page).getByText('0.2.2. There isn’t enough free space').waitFor(); assert.deepEqual(await bar(page).getByRole('button').allInnerTexts(), ['Later', 'What’s new']);
   await u.say(status('manual', { version: '0.2.2', message: 'It isn’t made for this kind of computer.' })); await button(page, 'Download page').press('Enter'); assert.deepEqual(await u.told(), [['host.openLink', 'https://github.com/ClermontDigital/outlookout/releases/latest']]);
   await u.say(status('failed', { message: 'Outlookout couldn’t reach github.com.' })); await none(page); // no reason to interrupt anybody
+  const lost = status('manual', { message: 'Outlookout hasn’t been able to look for a new version for more than a month.' }); await u.say(lost); // but this is
+  await bar(page).getByText('Updates: Outlookout hasn’t been able to look').waitFor(); assert.deepEqual(await bar(page).getByRole('button').allInnerTexts(), ['Download page', 'Later']);
+  await button(page, 'Later').press('Enter'); await none(page); await u.say({ ...lost }); await page.waitForTimeout(300); assert.equal(await bar(page).count(), 0, 'for a week');
+  await u.say(status('manual', { version: '0.2.2', message: 'It isn’t made for this kind of computer.' })); await bar(page).waitFor(); // which says nothing about one that is there
   await app.close();
 });
 
@@ -61,6 +65,7 @@ test('Options say where updates stand, and have the switch', async () => {
   await press('Restart now').click(); assert.deepEqual(await u.told(), [['host.installUpdate']]);
   await u.say(status('off')); await says('Outlookout doesn’t look for new versions by itself.'); assert.equal(await press('Check now').count(), 1);
   await u.say(status('manual', { version: '0.2.1', message: 'It isn’t made for this kind of computer.' })); await says('There’s a new version, 0.2.1. It isn’t made for this kind of computer.'); await press('Download page').click(); assert.equal((await u.told()).length, 1);
+  await u.say(status('manual', { message: 'Outlookout hasn’t been able to look for a new version for more than a month.', checked: Date.now() - 40 * 86_400_000 })); await says('for more than a month. Last checked'); assert.deepEqual(await box.getByRole('button').allInnerTexts(), ['Download page', 'Check now']);
   await u.say(status('failed', { message: 'Outlookout couldn’t reach github.com.' })); await says('couldn’t reach github.com');
 
   await page.getByRole('button', { name: 'About Outlookout' }).click(); await page.locator('.about .updates').getByText('couldn’t reach github.com').waitFor(); // the same in About
