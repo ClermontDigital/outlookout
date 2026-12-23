@@ -23,7 +23,7 @@ function Card({ event: e, anchor, focus }: { event: CalendarEvent; anchor: Eleme
   const close = () => { if (cal.get().peek?.anchor === anchor) cal.set({ peek: null }); };
   return <Popup anchor={anchor} side="right" onClose={close} focus={focus} label={e.subject || 'Event'} className="peek">
     <div className={'peek-top ' + e.showAs} style={color(e)}>
-      <h3 className="selectable">{e.subject || '(No subject)'}</h3>
+      <h2 className="selectable">{e.subject || '(No subject)'}</h2>
       <button className="icon-btn" aria-label="Close" onClick={close}><Icon name="dismiss" size={16} /></button>
     </div>
     <div className="peek-body">

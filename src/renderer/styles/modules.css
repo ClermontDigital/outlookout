@@ -14,7 +14,7 @@
 .mod-nav:hover { background: var(--hover); } .mod-nav[aria-current] { background: var(--selected); font-weight: 600; } .mod-nav[aria-current] > svg { color: var(--accent); }
 .mod-count { color: var(--text2); font-weight: 400; }
 .mod-blank { display: grid; flex: 1; place-content: center; justify-items: center; gap: 8px; padding: 24px; text-align: center; color: var(--text2); }
-.mod-blank > svg { color: var(--text3); } .mod-blank h3 { font: 600 16px/24px var(--font-brand); color: var(--text); } .mod-blank p { max-width: 44ch; margin-bottom: 8px; line-height: 20px; }
+.mod-blank > svg { color: var(--text3); } .mod-blank h2 { font: 600 16px/24px var(--font-brand); color: var(--text); } .mod-blank p { max-width: 44ch; margin-bottom: 8px; line-height: 20px; }
 .quiet { color: var(--text3); }
 .loading-line { position: absolute; z-index: 9; inset: 0 0 auto; height: 2px; overflow: hidden; } .loading-line::after { content: ''; position: absolute; inset: 0 60% 0 0; background: var(--accent); animation: slide 1.1s .25s infinite both; }
 @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(260%); } }

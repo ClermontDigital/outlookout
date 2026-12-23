@@ -6,6 +6,7 @@ import '../styles/calendar.css';
 import '../styles/people.css';
 import { on, shortcut } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
+import { useGlide } from '../lib/motion.ts';
 import { get as app, saveSettings, useStore } from '../lib/store.ts';
 import { Avatar, Button, openMenu } from '../lib/ui.tsx';
 import { EventDialog } from '../calendar/EventDialog.tsx';
@@ -48,22 +49,22 @@ export default function PeopleModule() {
       <div className="people-search"><Icon name="search" size={16} /><input type="search" aria-label="Search people" placeholder="Search people" value={search} onChange={e => people.set({ search: e.target.value })} />
         <button className="icon-btn" aria-label="New contact" title={`New contact (${shortcut('Ctrl+N')})`} onClick={() => void newContact()}><Icon name="person_add" /></button></div>
       {loading && <div className="loading-line" />}
-      {error && !loaded ? <div className="mod-blank"><Icon name="error_circle" size={40} /><h3>Your contacts couldn’t be opened</h3><p>{error}</p><Button onClick={() => void contacts.reload()}>Try again</Button></div>
+      {error && !loaded ? <div className="mod-blank"><Icon name="error_circle" size={40} /><h2>Your contacts couldn’t be opened</h2><p>{error}</p><Button onClick={() => void contacts.reload()}>Try again</Button></div>
         : !loaded ? null
-        : !shown.length ? <div className="mod-blank"><Icon name={query ? 'search' : 'people'} size={40} /><h3>{query ? 'No one found' : 'No contacts yet'}</h3><p>{query ? `Nobody matches “${query.trim()}”${account ? ` in ${name(account)}` : ''}.` : 'People you add, and contacts from your accounts, are kept here.'}</p>{query ? <Button onClick={() => people.set({ search: '', account: null })}>Clear search</Button> : <Button icon="person_add" onClick={() => void newContact()}>New contact</Button>}</div>
-        : <ContactList ref={list} contacts={shown} selected={selected} />}
+        : !shown.length ? <div className="mod-blank"><Icon name={query ? 'search' : 'people'} size={40} /><h2>{query ? 'No one found' : 'No contacts yet'}</h2><p>{query ? `Nobody matches “${query.trim()}”${account ? ` in ${name(account)}` : ''}.` : 'People you add, and contacts from your accounts, are kept here.'}</p>{query ? <Button onClick={() => people.set({ search: '', account: null })}>Clear search</Button> : <Button icon="person_add" onClick={() => void newContact()}>New contact</Button>}</div>
+        : <ContactList ref={list} contacts={shown} selected={selected} place={`${account} ${query}`} />}
     </section>
     <section className="mod-card people-card" data-pane aria-label="Contact">
       {editing ? <ContactForm key={editing.id ?? 'new'} initial={editing} />
         : current ? <ContactCard contact={current} account={accounts.length > 1 ? name(current.accountId) : ''} />
-        : <div className="mod-blank"><Icon name="contact_card" size={48} /><h3>{items.length ? 'Choose someone to see their details' : 'Contact details show here'}</h3></div>}
+        : <div className="mod-blank"><Icon name="contact_card" size={48} /><h2>{items.length ? 'Choose someone to see their details' : 'Contact details show here'}</h2></div>}
     </section>
     <EventDialog />
   </div>;
 }
 
 /** Only the rows on screen exist, so ten thousand contacts scroll as easily as ten. */
-function ContactList({ contacts: all, selected, ref }: { contacts: Contact[]; selected: number | null; ref: React.Ref<{ jump: (letter: string) => void }> }) {
+function ContactList({ contacts: all, selected, place, ref }: { contacts: Contact[]; selected: number | null; place: string; ref: React.Ref<{ jump: (letter: string) => void }> }) {
   const density = useStore(s => s.settings.density), row = ROW[density];
   const box = useRef<HTMLDivElement>(null), typed = useRef({ text: '', at: 0 });
   const [view, setView] = useState({ top: 0, height: 800 });
@@ -101,6 +102,7 @@ function ContactList({ contacts: all, selected, ref }: { contacts: Contact[]; se
   while (lo < hi) { const mid = (lo + hi) >> 1; if (lines[mid]!.top + lines[mid]!.height < view.top - 200) lo = mid + 1; else hi = mid; }
   const visible: Line[] = [];
   for (let i = lo; i < lines.length && lines[i]!.top < view.top + view.height + 200; i++) visible.push(lines[i]!);
+  useGlide(visible.flatMap(l => 'contact' in l ? { id: `contact-${l.contact.id}`, y: l.top } : []), `${place} ${view.top} ${view.height} ${row}`);
   return <div ref={box} className="contacts" role="listbox" aria-label="Contacts" tabIndex={0} aria-activedescendant={visible.some(l => 'contact' in l && l.contact.id === selected) ? `contact-${selected}` : undefined}
     onScroll={e => { const top = e.currentTarget.scrollTop; setView(v => ({ ...v, top })); }}
     onKeyDown={e => {

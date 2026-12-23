@@ -72,16 +72,30 @@ export function quickAdd(subject: string, slot: L.Span) {
 }
 export function toInput(e: CalendarEvent): EventInput { const { recurring: _r, isMeeting: _m, organizer: _o, ...input } = e; return input; }
 
-export function change(event: CalendarEvent, next: CalendarEvent) {
-  if (JSON.stringify(event) !== JSON.stringify(next)) void events.save(next, () => call('events.save', toInput(next)));
+/**
+ * Whether changing this event makes the server write to people: Microsoft 365 does so for the organizer. The organizer can be
+ * filed under another address of the same person, so a meeting counts as someone else's only when this account is on its list.
+ */
+const tellsPeople = (e: CalendarEvent) => {
+  const a = app().accounts.find(x => x.id === e.accountId), invited = e.attendees.filter(p => p.response !== 'organizer');
+  return a?.kind === 'graph' && invited.length > 0 && (isMine(e, a) || !invited.some(p => p.address.toLowerCase() === a.email.toLowerCase()));
+};
+/** Change an event in place. A new time for a meeting is sent to everyone invited, so a slip of the mouse has to be confirmed first. `shown` runs once the change is on screen. */
+export async function change(event: CalendarEvent, next: CalendarEvent, shown?: () => void) {
+  if (JSON.stringify(event) === JSON.stringify(next)) return;
+  if ((event.start !== next.start || event.end !== next.end) && tellsPeople(event) && !await attempt(call('host.confirm', {
+    message: `Change the time of ${event.subject ? `“${event.subject}”` : 'this meeting'}?`, detail: `The new time is ${whenText(next)}. Everyone invited will be sent it.`, ok: 'Change & Send',
+  }))) return;
+  void events.save(next, () => call('events.save', toInput(next)));
+  shown?.();
 }
 export async function remove(event: CalendarEvent) {
   cal.set({ peek: null });
-  const name = event.subject || 'this event', account = app().accounts.find(a => a.id === event.accountId);
+  const name = event.subject || 'this event';
   if (event.isMeeting || event.recurring) {
     const ok = await attempt(call('host.confirm', {
       message: `Delete ${event.subject ? `“${event.subject}”` : name}?`, ok: 'Delete', danger: true,
-      detail: [event.recurring ? 'This event repeats. Only this one will be deleted; the others stay in your calendar.' : 'It will be removed from your calendar.', event.isMeeting && account?.kind === 'graph' && isMine(event, account) && 'Everyone invited will be told it is cancelled.'].filter(Boolean).join(' '),
+      detail: [event.recurring ? 'This event repeats. Only this one will be deleted; the others stay in your calendar.' : 'It will be removed from your calendar.', tellsPeople(event) && 'Everyone invited will be told it is cancelled.'].filter(Boolean).join(' '),
     }));
     if (!ok) return;
   }
@@ -127,7 +141,7 @@ export const isMine = (e: CalendarEvent, account?: Account) => Boolean(account?.
 export const organizerName = (e: CalendarEvent, account?: Account) => isMine(e, account) ? 'You' : e.attendees.find(a => a.address.toLowerCase() === e.organizer.toLowerCase())?.name || e.organizer;
 
 /** An account's calendar, contacts and tasks go by its address, as in the folder pane; two accounts can share a person's name. */
-export const accountLabel = (a: Account) => a.kind === 'local' ? a.name : a.email || a.name;
+export const accountLabel = (a: Account) => a.email || a.name;
 
 export const SHOW_AS: Record<CalendarEvent['showAs'], string> = { free: 'Free', tentative: 'Tentative', busy: 'Busy', oof: 'Out of office', elsewhere: 'Working elsewhere' };
 export const REMINDERS: [number | null, string][] = [[null, 'None'], [0, 'At start time'], [5, '5 minutes before'], [10, '10 minutes before'], [15, '15 minutes before'], [30, '30 minutes before'], [60, '1 hour before'], [120, '2 hours before'], [1080, '18 hours before'], [1440, '1 day before'], [2880, '2 days before'], [10080, '1 week before']];
@@ -155,5 +169,5 @@ export function rangeTitle(view: L.CalendarView, days: number[], date: number, s
   if (view === 'day') return fmt({ weekday: month, day: 'numeric', month, year: 'numeric' }).format(date);
   return fmt({ day: 'numeric', month, year: 'numeric' }).formatRange(days[0]!, days.at(-1)!);
 }
-/** Everything about an event in one sentence, for screen readers. */
-export const describe = (e: CalendarEvent) => [e.subject || '(No subject)', whenText(e), e.location, SHOW_AS[e.showAs], e.recurring && 'repeats', e.category].filter(Boolean).join(', ');
+/** What an event's colours and icons say, for screen readers, which read its name and place first. */
+export const describe = (e: CalendarEvent) => [whenText(e), SHOW_AS[e.showAs], e.recurring && 'repeats', e.category].filter(Boolean).join(', ');

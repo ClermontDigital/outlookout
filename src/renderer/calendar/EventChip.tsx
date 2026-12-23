@@ -16,14 +16,14 @@ export function eventMenu(event: CalendarEvent): MenuItem[] {
   const { categories } = app();
   return [
     { label: 'Open', icon: 'open', run: () => edit(event) }, 'separator',
-    { label: 'Show as', icon: 'calendar_clock', items: (Object.keys(SHOW_AS) as CalendarEvent['showAs'][]).map(k => ({ label: SHOW_AS[k], checked: event.showAs === k, run: () => change(event, { ...event, showAs: k }) })) },
+    { label: 'Show as', icon: 'calendar_clock', items: (Object.keys(SHOW_AS) as CalendarEvent['showAs'][]).map(k => ({ label: SHOW_AS[k], checked: event.showAs === k, run: () => void change(event, { ...event, showAs: k }) })) },
     { label: 'Categorize', icon: 'tag', disabled: !categories.length, items: categoryMenu(event, categories) }, 'separator',
     { label: 'Delete', icon: 'delete', danger: true, run: () => void remove(event) },
   ];
 }
 export const categoryMenu = (event: CalendarEvent, categories: Category[]): MenuItem[] => [
-  ...categories.map(c => ({ label: c.name, swatch: c.color, checked: event.category === c.name, run: () => change(event, { ...event, category: event.category === c.name ? '' : c.name }) })),
-  'separator', { label: 'Clear category', disabled: !event.category, run: () => change(event, { ...event, category: '' }) },
+  ...categories.map(c => ({ label: c.name, swatch: c.color, checked: event.category === c.name, run: () => void change(event, { ...event, category: event.category === c.name ? '' : c.name }) })),
+  'separator', { label: 'Clear category', disabled: !event.category, run: () => void change(event, { ...event, category: '' }) },
 ];
 
 /** Move or resize with the keyboard: Alt and arrows move, Alt+Shift and arrows change where it ends. */
@@ -38,7 +38,7 @@ function nudge(e: CalendarEvent, key: string, resize: boolean): CalendarEvent | 
 /** Moving an event to another day draws it somewhere new; keep the focus on it, and bring it into view if it left the screen. */
 function follow(e: CalendarEvent, again = true) {
   requestAnimationFrame(() => {
-    const el = document.querySelector<HTMLElement>(`.cal-view [data-event="${e.id}"]:not(.ghost)`);
+    const el = document.querySelector<HTMLElement>(`.cal-view [data-event="${e.id}"]:not(.floating)`);
     if (el) el.focus(); else if (again) { goTo(e.start); follow(e, false); }
   });
 }
@@ -48,8 +48,8 @@ export function EventChip({ event, kind, color, style, before, after, short, sli
   const timed = !event.allDay, name = event.subject || '(No subject)';
   const icons = <span className="chip-icons">{event.recurring && <Icon name="arrow_repeat_all" size={12} />}{event.isMeeting && kind !== 'bar' && <Icon name="people" size={12} />}</span>;
   return <button type="button" data-event={event.id} tabIndex={ghost ? -1 : 0} aria-hidden={ghost || undefined}
-    className={`chip ${kind} ${event.showAs}${selected ? ' on' : ''}${before ? ' before' : ''}${after ? ' after' : ''}${short ? ' short' : ''}${slim ? ' slim' : ''}${dimmed ? ' dimmed' : ''}${ghost ? ' ghost' : ''}`}
-    style={{ ...color, ...style }} aria-label={describe(event)} aria-haspopup="dialog" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight Alt+Shift+ArrowUp Alt+Shift+ArrowDown Delete"
+    className={`chip ${kind} ${event.showAs}${selected ? ' on' : ''}${before ? ' before' : ''}${after ? ' after' : ''}${short ? ' short' : ''}${slim ? ' slim' : ''}${dimmed ? ' dimmed' : ''}${ghost ? ' floating' : ''}`}
+    style={{ ...color, ...style }} aria-haspopup="dialog" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight Alt+Shift+ArrowUp Alt+Shift+ArrowDown Delete"
     onPointerDown={e => { e.stopPropagation(); if (e.button === 0) onGrab?.(e, event, null); }}
     onClick={e => { e.stopPropagation(); cal.set({ selected: event.id, peek: { id: event.id, anchor: e.currentTarget, focus: e.detail === 0 } }); }}
     onDoubleClick={e => { e.stopPropagation(); edit(event); }}
@@ -57,7 +57,7 @@ export function EventChip({ event, kind, color, style, before, after, short, sli
     onFocus={() => { if (cal.get().selected !== event.id) cal.set({ selected: event.id }); }}
     onKeyDown={e => {
       const next = e.altKey ? nudge(event, e.key, e.shiftKey) : null;
-      if (next) { e.preventDefault(); e.stopPropagation(); change(event, next); follow(next); }
+      if (next) { e.preventDefault(); e.stopPropagation(); void change(event, next, () => follow(next)); }
       else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); e.stopPropagation(); void remove(event); }
       else if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) { e.preventDefault(); e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); openMenu({ x: r.left + 8, y: r.top + 8 }, eventMenu(event)); }
       else if (e.key.startsWith('Arrow') && !e.altKey) { e.preventDefault(); e.stopPropagation(); focusNear(e.currentTarget, e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1); }
@@ -65,8 +65,9 @@ export function EventChip({ event, kind, color, style, before, after, short, sli
       else if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
     }}>
     <span className="chip-bar" />
-    {kind === 'bar' ? <span className="chip-text">{before && '‹ '}{timed && !before && <span className="chip-time">{time(event.start)}</span>}<b>{name}</b>{event.location && <span className="chip-where">{event.location}</span>}{after && ' ›'}</span>
-      : <span className="chip-text"><b>{name}</b>{(event.location || !short) && <span className="chip-where">{event.location}</span>}{!short && <span className="chip-when">{time(event.start)} – {time(event.end)}</span>}</span>}
+    {kind === 'bar' ? <span className="chip-text">{before && <span aria-hidden="true">‹ </span>}{timed && !before && <span className="chip-time">{time(event.start)} </span>}<b>{name}</b>{event.location && <span className="chip-where"> {event.location}</span>}{after && <span aria-hidden="true"> ›</span>}</span>
+      : <span className="chip-text"><b>{name}</b>{event.location && <span className="chip-where"> {event.location}</span>}{!short && <span className="chip-when"> {time(event.start)} – {time(event.end)}</span>}</span>}
+    <span className="sr">, {describe(event)}</span>
     {icons}
     {onGrab && !ghost && kind === 'block' && <>{!before && <i className="edge top" onPointerDown={e => { e.stopPropagation(); if (e.button === 0) onGrab(e, event, 'start'); }} />}{!after && <i className="edge bottom" onPointerDown={e => { e.stopPropagation(); if (e.button === 0) onGrab(e, event, 'end'); }} />}</>}
     {onGrab && !ghost && kind === 'bar' && event.allDay && !after && <i className="edge right" onPointerDown={e => { e.stopPropagation(); if (e.button === 0) onGrab(e, event, 'end'); }} />}
@@ -75,7 +76,7 @@ export function EventChip({ event, kind, color, style, before, after, short, sli
 
 /** Arrow keys walk through the events on screen in time order. */
 function focusNear(from: HTMLElement, dir: number) {
-  const all = [...from.closest('.cal-view')!.querySelectorAll<HTMLElement>('[data-event]:not(.ghost)')];
+  const all = [...from.closest('.cal-view')!.querySelectorAll<HTMLElement>('[data-event]:not(.floating)')];
   const order = all.map(el => ({ el, r: el.getBoundingClientRect() })).sort((a, b) => a.r.left - b.r.left || a.r.top - b.r.top).map(o => o.el);
   if (from.closest('.month, .agenda-view')) order.sort((a, b) => all.indexOf(a) - all.indexOf(b));
   order[order.indexOf(from) + dir]?.focus();

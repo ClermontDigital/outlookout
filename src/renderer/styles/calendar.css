@@ -46,7 +46,7 @@
 .chip.free { background: var(--list-bg); border-color: color-mix(in srgb, var(--bar) 70%, var(--list-bg)); } .chip.free .chip-bar { background: var(--list-bg); border: 1px solid var(--bar); border-width: 0 1px 0 1px; }
 .chip.oof { background: var(--c); border-color: var(--c); color: var(--c-fg); } .chip.oof :is(.chip-where, .chip-when, .chip-time, .chip-icons) { color: inherit; } .chip.oof .chip-bar { background: color-mix(in srgb, var(--c) 60%, black); }
 .chip.elsewhere .chip-bar { background: radial-gradient(circle, var(--bar) 1.5px, transparent 2px) 0 0 / 5px 5px; }
-.chip.dimmed { opacity: .4; } .chip.ghost { z-index: 8; opacity: .92; pointer-events: none; box-shadow: 0 8px 20px rgb(0 0 0 / .28); }
+.chip.dimmed { opacity: .4; } .chip.floating { z-index: 8; opacity: .92; pointer-events: none; box-shadow: 0 8px 20px rgb(0 0 0 / .28); }
 .edge { position: absolute; z-index: 1; } .edge.top, .edge.bottom { left: 0; right: 0; height: 6px; cursor: ns-resize; } .edge.top { top: 0; } .edge.bottom { bottom: 0; } .edge.right { top: 0; bottom: 0; right: 0; width: 8px; cursor: ew-resize; }
 .dragging, .dragging * { cursor: grabbing !important; }
 .more { position: absolute; z-index: 1; left: 2px; height: 22px; padding: 0 6px; border: 0; border-radius: var(--radius); background: none; color: var(--link); font-size: 12px; } .more:hover { background: var(--hover); text-decoration: underline; }
@@ -69,7 +69,7 @@
 @container cal (max-width: 560px) { .agenda-view:not(.mod-blank) { padding: 0 12px 16px; } .ag-day { grid-template-columns: 1fr; gap: 8px; } }
 
 /* ---- peek card ---- */
-.peek { width: 336px; padding: 0; } .peek-top { display: flex; align-items: flex-start; gap: 8px; padding: 12px 8px 12px 16px; border-left: 6px solid var(--c); border-bottom: 1px solid var(--border); } .peek-top h3 { flex: 1; min-width: 0; font: 600 16px/24px var(--font-brand); overflow-wrap: anywhere; } .peek-top.tentative { border-left-style: dashed; } .peek-top.free { border-left-style: double; }
+.peek { width: 336px; padding: 0; } .peek-top { display: flex; align-items: flex-start; gap: 8px; padding: 12px 8px 12px 16px; border-left: 6px solid var(--c); border-bottom: 1px solid var(--border); } .peek-top h2 { flex: 1; min-width: 0; font: 600 16px/24px var(--font-brand); overflow-wrap: anywhere; } .peek-top.tentative { border-left-style: dashed; } .peek-top.free { border-left-style: double; }
 .peek-body { max-height: min(440px, calc(100vh - 180px)); padding: 8px 16px 4px; overflow: auto; } .peek-row { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 12px; padding: 4px 0; line-height: 20px; overflow-wrap: anywhere; } .peek-row > svg { margin-top: 2px; color: var(--text2); } .peek-row small { display: flex; align-items: center; gap: 4px; font-size: 12px; line-height: 16px; color: var(--text3); }
 .peek-notes { white-space: pre-line; display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }
 .peek-people { margin: 0; padding: 0; list-style: none; } .peek-people li { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: center; gap: 8px; min-height: 28px; } .peek-people li > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .peek-people .quiet { display: block; line-height: 24px; } .peek-people small.declined { color: var(--danger); }

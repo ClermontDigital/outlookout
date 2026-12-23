@@ -45,6 +45,11 @@
 .mw-twist > svg, .mw-group > svg:first-child { transition: rotate var(--t2) var(--out); }
 :is(.mw-line[aria-expanded=true] > .mw-twist, .mw-group[aria-expanded=true]) > svg:first-child { rotate: 90deg; }
 
+/* A ticked task pops, stays struck through for a moment, then fades just before it moves to Completed (2.5 s, see tasks/store.ts). */
+@keyframes m-tick { from { scale: .6; } 60% { scale: 1.12; } }
+.task.leaving { animation: m-gone var(--t2) var(--in) calc(2500ms - var(--t2)) forwards; }
+.task.leaving > * > .tick > svg { animation: m-tick var(--t2) var(--out); }
+
 /* Colours under the pointer ease in instead of snapping, and buttons give slightly when pressed. Message rows are left
    out on purpose: in a list that is scrolled and arrowed through all day, the highlight has to be instant. */
 .btn, .icon-btn, .rb, .cw-send, .menu-item, .ribbon-tab, .mw-line, .mod-nav, .mw-app-bar > button, .tile, .card, .cal-views button, .options nav button, .backstage > nav button, input, select, textarea {

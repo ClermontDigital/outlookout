@@ -37,6 +37,7 @@ export function MonthGrid({ days, events, now, month }: { days: number[]; events
   const rows = useMemo(() => Array.from({ length: weeks }, (_, w) => { const week = days.slice(w * 7, w * 7 + 7); return L.fit(L.bars(events, week), 7, lines); }), [events, first, weeks, lines]);
   const ghosts = ghost ? Array.from({ length: weeks }, (_, w) => L.bars([ghost], days.slice(w * 7, w * 7 + 7))[0]) : [];
 
+  const count = (d: number) => events.filter(e => L.overlaps(e, d, L.addDays(d, 1))).length;
   const inMonth = (d: number) => new Date(d).getMonth() === new Date(month).getMonth();
   const home = slot && slot.start >= first && slot.start < end ? L.startOfDay(slot.start) : days.find(d => L.sameDay(d, cal.get().date)) ?? first;
   const last = useRef(home);
@@ -63,7 +64,7 @@ export function MonthGrid({ days, events, now, month }: { days: number[]; events
     let next = event;
     track(e, null, {
       move: (x, y) => { const to = hit(x, y); next = edge ? L.resizeTo(event, edge, to, 0) : L.moveBy(event, L.daysBetween(from, to)); setGhost(next); },
-      done: moved => { setGhost(null); if (moved) change(event, next); }, cancel: () => setGhost(null),
+      done: moved => { setGhost(null); if (moved) void change(event, next); }, cancel: () => setGhost(null),
     });
   };
   const key = (e: React.KeyboardEvent) => {
@@ -85,7 +86,7 @@ export function MonthGrid({ days, events, now, month }: { days: number[]; events
         {rows.map(({ shown, more: rest }, w) => <div role="row" className="mg-week" key={w}>
           {days.slice(w * 7, w * 7 + 7).map((d, i) => {
             const today = L.sameDay(d, now), date = new Date(d), firstOne = date.getDate() === 1 || (w === 0 && i === 0);
-            return <div key={i} role="gridcell" data-cell tabIndex={d === home ? 0 : -1} aria-label={longDay(d) + (today ? ', today' : '')} aria-current={today ? 'date' : undefined} aria-selected={Boolean(slot && d >= L.startOfDay(slot.start) && d < slot.end)}
+            return <div key={i} role="gridcell" data-cell tabIndex={d === home ? 0 : -1} aria-label={longDay(d) + (today ? ', today' : '') + (count(d) ? `, ${count(d)} ${count(d) === 1 ? 'event' : 'events'}` : '')} aria-current={today ? 'date' : undefined} aria-selected={Boolean(slot && d >= L.startOfDay(slot.start) && d < slot.end)}
               className={'mg-day' + (today ? ' today' : '') + (inMonth(d) ? '' : ' out') + (L.isWeekend(d) ? ' weekend' : '')}
               onPointerDown={e => choose(e, d)} onDoubleClick={() => newEvent({}, wholeDay(d))}
               onContextMenu={e => { e.preventDefault(); cal.set({ slot: wholeDay(d) }); openMenu({ x: e.clientX, y: e.clientY }, [
@@ -94,7 +95,7 @@ export function MonthGrid({ days, events, now, month }: { days: number[]; events
               <span className="mg-date"><b>{date.getDate()}</b>{firstOne && ` ${fmt({ month: 'short' }).format(d)}`}</span>
               {shown.filter(b => b.col === i).map(b => <EventChip key={`${b.event.id}:${b.event.start}`} event={b.event} kind="bar" color={color(b.event)} before={b.before} after={b.after} dimmed={ghost?.id === b.event.id} onGrab={grab} style={{ top: TOP + b.lane * BAR, width: `calc(${b.span * 100}% - 6px)` }} />)}
               {ghosts[w]?.col === i && <EventChip event={ghosts[w]!.event} kind="bar" color={color(ghosts[w]!.event)} before={ghosts[w]!.before} after={ghosts[w]!.after} ghost style={{ top: TOP, width: `calc(${ghosts[w]!.span * 100}% - 6px)` }} />}
-              {rest[i]! > 0 && <button className="more" style={{ top: TOP + (lines - 1) * BAR }} aria-label={`${rest[i]} more on ${longDay(d)}`} onPointerDown={e => e.stopPropagation()} onClick={e => setMore({ day: d, anchor: e.currentTarget })}>+{rest[i]} more</button>}
+              {rest[i]! > 0 && <button className="more" style={{ top: TOP + (lines - 1) * BAR }} aria-label={`+${rest[i]} more on ${longDay(d)}`} onPointerDown={e => e.stopPropagation()} onClick={e => setMore({ day: d, anchor: e.currentTarget })}>+{rest[i]} more</button>}
               {typing !== null && slot && L.sameDay(slot.start, d) && <QuickAdd initial={typing} onDone={subject => { setTyping(null); if (subject) quickAdd(subject, slot.allDay ? slot : wholeDay(d)); requestAnimationFrame(() => box.current?.querySelector<HTMLElement>('[data-cell][tabindex="0"]')?.focus()); }} />}
             </div>;
           })}

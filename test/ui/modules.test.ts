@@ -12,7 +12,7 @@ const until = async (what: string, fn: () => Promise<unknown>, ms = 5000) => { f
 const module = async (name: 'Calendar' | 'People' | 'Tasks') => { await page.getByRole('navigation', { name: 'Apps' }).getByRole('button', { name }).click(); await page.locator(`.mod.${name.toLowerCase()}`).waitFor(); };
 const view = (name: string) => page.locator('.cal-views').getByRole('radio', { name, exact: true }).click();
 const size = (width: number, height: number) => app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0]!.setContentSize(w!, h!), [width, height]);
-const chip = (text: string) => page.locator('[data-event]:not(.ghost)', { hasText: text });
+const chip = (text: string) => page.locator('[data-event]:not(.floating)', { hasText: text });
 const cell = (day: number, minute: number) => page.locator('.tg-slot').nth(minute / 30).locator('[data-cell]').nth(day);
 const point = async (l: Locator, fx = .5, fy = .5) => { await l.scrollIntoViewIfNeeded(); const r = (await l.boundingBox())!; return [r.x + r.width * fx, r.y + r.height * fy] as const; };
 async function drag(from: readonly [number, number], to: readonly [number, number]) { await page.mouse.move(...from); await page.mouse.down(); await page.mouse.move(...to, { steps: 6 }); await page.mouse.up(); }
@@ -20,6 +20,8 @@ const found = async (subject: string) => (await call<CalendarEvent[]>('events.ra
 const clock = (t: number) => { const d = new Date(t); return `${d.getDay()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`; };
 /** Make one engine call fail, or stop it failing. */
 const fail = (method: string | null) => app.evaluate((_e, m) => { (globalThis as { failing?: string | null }).failing = m; }, method);
+/** Answer the system's questions with yes or no, and tell what was asked since the last time. */
+const answer = (yes: boolean) => app.evaluate((_e, yes) => { const g = globalThis as { refuse?: boolean; asked?: string[] }, asked = g.asked ?? []; g.refuse = !yes; g.asked = []; return asked; }, yes);
 
 before(async () => {
   ({ app, page } = await launch());
@@ -31,7 +33,13 @@ before(async () => {
     type Handler = (e: unknown, method: string, args: unknown[]) => unknown;
     const real = (ipcMain as unknown as { _invokeHandlers: Map<string, Handler> })._invokeHandlers.get('call')!;
     ipcMain.removeHandler('call');
-    ipcMain.handle('call', (e, method: string, args: unknown[]) => { if ((globalThis as { failing?: string }).failing === method) throw new Error('The server said no.'); return method === 'host.confirm' ? true : real(e, method, args); });
+    const g = globalThis as { failing?: string; refuse?: boolean; asked?: string[]; microsoft?: boolean };
+    ipcMain.handle('call', async (e, method: string, args: unknown[]) => {
+      if (g.failing === method) throw new Error('The server said no.');
+      if (method === 'host.confirm') { (g.asked ??= []).push((args[0] as { message: string }).message); return !g.refuse; }
+      const r = await real(e, method, args);
+      return method === 'accounts.list' && g.microsoft ? (r as object[]).map((a, i) => i ? a : { ...a, kind: 'graph' }) : r;
+    });
   });
   await size(1440, 900);
   await page.locator('.ribbon').first().waitFor();
@@ -50,7 +58,13 @@ test('calendar: add by typing, move, resize and delete, all kept by the engine',
   assert.deepEqual([clock(e.start), clock(e.end)], ['1 10:00', '1 11:30']);
 
   const [x, y] = await point(chip('Survey'), .5, .4), day = (await cell(0, 600).boundingBox())!.width;
-  await drag([x, y], [x + day * 2, y + 48]);
+  await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + day * 2, y + 48, { steps: 6 });
+  // What is under the pointer has to be there, solid and still, for as long as the button is down.
+  await page.waitForTimeout(250);
+  const [from, held] = [(await chip('Survey').boundingBox())!, (await page.locator('.chip.floating').boundingBox())!];
+  assert.ok(Math.abs(held.x - from.x - day * 2) < 3 && Math.abs(held.y - from.y - 48) < 3, `the preview is ${held.x - from.x}, ${held.y - from.y} away`);
+  assert.deepEqual(await page.locator('.chip.floating').evaluate(el => [Number(getComputedStyle(el).opacity) > .8, el.getAnimations().length]), [true, 0]);
+  await page.mouse.up();
   await until('the move', async () => clock((await found('Survey the bridge'))!.start) === '3 11:00');
   await drag(await point(chip('Survey'), .5, .98), await point(cell(2, 780), .5, .98));
   await until('the resize', async () => clock((await found('Survey the bridge'))!.end) === '3 13:30');
@@ -92,6 +106,28 @@ test('calendar: the appointment window checks its times and saves people', async
   assert.equal(clock(e.end), '2 13:45'); assert.equal(e.attendees.length, 1); assert.equal(e.isMeeting, true);
 });
 
+test('calendar: a meeting that Microsoft 365 would tell people about only moves after asking', async () => {
+  await app.evaluate(() => { (globalThis as { microsoft?: boolean }).microsoft = true; });
+  const at = (await found('Survey the bridge'))!.start;
+  await page.reload(); await page.locator('.ribbon').first().waitFor(); await module('Calendar'); await view('Work Week');
+  for (let i = 0; i < 10; i++) await page.getByRole('button', { name: 'Forward one week' }).click();
+  await answer(false);
+  const by = async (y: number) => { const p = await point(chip('Survey'), .5, .4); await drag(p, [p[0], p[1] + y]); };
+  await by(48);
+  await until('the question', async () => (await app.evaluate(() => (globalThis as { asked?: string[] }).asked!.length)) === 1);
+  assert.deepEqual(await answer(true), ['Change the time of “Survey the bridge”?']);
+  assert.equal((await found('Survey the bridge'))!.start, at, 'no means it stays');
+  await by(48); await until('the move', async () => (await found('Survey the bridge'))!.start === at + 36e5);
+  await chip('Survey').focus(); await page.keyboard.press('Alt+ArrowUp'); await page.waitForTimeout(100);
+  for (let i = 0; i < 3; i++) { await chip('Survey').focus(); await page.keyboard.press('Alt+ArrowUp'); await page.waitForTimeout(100); }
+  await until('the way back', async () => (await found('Survey the bridge'))!.start === at);
+  assert.equal((await answer(true)).length, 5);
+  await app.evaluate(() => { (globalThis as { microsoft?: boolean }).microsoft = false; });
+  await page.reload(); await page.locator('.ribbon').first().waitFor(); await module('Calendar'); await view('Work Week');
+  for (let i = 0; i < 10; i++) await page.getByRole('button', { name: 'Forward one week' }).click();
+  await cell(0, 480).click();
+});
+
 test('calendar: every view shows the event, and the month grid moves it by day', async () => {
   for (const v of ['Week', 'Month', 'Agenda']) { await view(v); await chip('Survey').first().waitFor(); }
   await view('Month');
@@ -129,6 +165,9 @@ test('tasks: add, put off, complete, and follow a flagged message', async () => 
   await until('the due date', async () => (await mine())?.due === new Date(new Date().getFullYear(), new Date().getMonth(), new Date().getDate() + 1).getTime());
   await row.focus(); await page.keyboard.press('Space');
   await until('done', async () => (await mine())?.done);
+  // It is struck through at once, stays long enough to take back, and then the list closes up.
+  assert.equal(await row.evaluate(el => el.classList.contains('leaving') && getComputedStyle(el).opacity), '1');
+  await row.waitFor({ state: 'detached' });
 
   const flagged = (await call<Task[]>('tasks.list')).find(t => t.messageId !== null)!;
   await page.locator('.mod-nav', { hasText: 'Flagged email' }).click();

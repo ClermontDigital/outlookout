@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { RibbonTab } from '../mail/ribbon-types.ts';
 import '../styles/modules.css';
 import '../styles/calendar.css';
@@ -14,7 +14,7 @@ import { EventPeek } from './EventPeek.tsx';
 import * as L from './layout.ts';
 import { MonthGrid } from './MonthGrid.tsx';
 import { MonthNavigator, Popup } from './pickers.tsx';
-import { SHOW_AS, VIEWS, cal, calendarColor, change, defaultSlot, edit, events, goTo, newEvent, rangeTitle, remove, setView, show, toggleCalendar, useNow, useVisibleEvents } from './store.ts';
+import { SHOW_AS, VIEWS, accountLabel, cal, calendarColor, change, defaultSlot, edit, events, goTo, newEvent, rangeTitle, remove, setView, show, toggleCalendar, useNow, useVisibleEvents } from './store.ts';
 import { TimeGrid } from './TimeGrid.tsx';
 
 export default function CalendarModule() {
@@ -50,7 +50,10 @@ export default function CalendarModule() {
   }, [visible]);
   const [picking, setPicking] = useState<Element | null>(null);
   const main = useRef<HTMLElement>(null);
-  useArrive(main, days[0]!, el => el.querySelectorAll('.cal-view'));
+  // Sliding means moving through time, so a change of view stays put.
+  const slidIn = useRef(view);
+  useArrive(main, days[0]!, el => slidIn.current === view ? el.querySelectorAll('.cal-view') : []);
+  useLayoutEffect(() => { slidIn.current = view; });
   const viewName = VIEWS.find(v => v.id === view)!;
   const next = view === 'month' ? 'month' : view === 'day' ? 'day' : view === 'agenda' ? 'five weeks' : 'week';
 
@@ -58,8 +61,8 @@ export default function CalendarModule() {
     {paneOpen && <aside className="mod-pane calendar-pane" data-pane aria-label="Calendars">
       <MonthNavigator months={2} value={day} marked={view === 'week' || view === 'workweek' ? days : undefined} isBold={d => bold.has(d)} onPick={goTo} onWeek={d => { goTo(d); if (view !== 'week' && view !== 'workweek') setView('week'); }} />
       <h2 className="mod-title">My calendars</h2>
-      <ul className="calendars">{accounts.map(a => <li key={a.id}><label className="calendar-row" style={calendarColor(accounts, a.id)} title={a.email}>
-        <input type="checkbox" checked={!hidden.includes(a.id)} onChange={() => toggleCalendar(a.id)} /><span>{a.name || a.email}</span></label></li>)}</ul>
+      <ul className="calendars">{accounts.map(a => <li key={a.id}><label className="calendar-row" style={calendarColor(accounts, a.id)} title={accountLabel(a)}>
+        <input type="checkbox" checked={!hidden.includes(a.id)} onChange={() => toggleCalendar(a.id)} /><span>{accountLabel(a)}</span></label></li>)}</ul>
       {!accounts.length && <p className="mod-note">Add an account to see its calendar here.</p>}
     </aside>}
     <section ref={main} className="mod-card calendar-main" data-pane aria-label="Calendar" aria-busy={loading}>
@@ -76,7 +79,7 @@ export default function CalendarModule() {
         <button className="btn cal-view-menu" aria-haspopup="menu" aria-label={`View: ${viewName.label}`} onClick={e => openMenu(e.currentTarget, VIEWS.map(v => ({ label: v.label, checked: v.id === view, run: () => setView(v.id) })))}>{viewName.label}<Icon name="chevron_down" size={12} /></button>
       </header>
       {loading && <div className="loading-line" />}
-      {error && !loaded ? <div className="mod-blank"><Icon name="error_circle" size={48} /><h3>Your calendar couldn’t be opened</h3><p>{error}</p><Button onClick={() => void events.reload()}>Try again</Button></div>
+      {error && !loaded ? <div className="mod-blank"><Icon name="error_circle" size={48} /><h2>Your calendar couldn’t be opened</h2><p>{error}</p><Button onClick={() => void events.reload()}>Try again</Button></div>
         : view === 'month' ? <MonthGrid days={days} events={visible} now={now} month={day} />
         : view === 'agenda' ? (loaded ? <Agenda days={days} events={visible} now={now} /> : <div className="mod-blank" />)
         : <TimeGrid days={days} events={visible} now={now} />}
@@ -105,7 +108,7 @@ export function useCalendarRibbon(): RibbonTab[] {
     views,
     { label: 'Actions', items: [
       { id: 'open', label: 'Open', icon: 'open', disabled: !event, run: () => { if (event) edit(event); } },
-      { id: 'show-as', label: 'Show As', icon: 'calendar_clock', disabled: !event, menu: () => event ? (Object.keys(SHOW_AS) as (keyof typeof SHOW_AS)[]).map(k => ({ label: SHOW_AS[k], checked: event.showAs === k, run: () => change(event, { ...event, showAs: k }) })) : [] },
+      { id: 'show-as', label: 'Show As', icon: 'calendar_clock', disabled: !event, menu: () => event ? (Object.keys(SHOW_AS) as (keyof typeof SHOW_AS)[]).map(k => ({ label: SHOW_AS[k], checked: event.showAs === k, run: () => void change(event, { ...event, showAs: k }) })) : [] },
       { id: 'categorize', label: 'Categorize', icon: 'tag', disabled: !event, menu: () => event ? categoryMenu(event, categories) : [] },
       { id: 'delete', label: 'Delete', icon: 'delete', tone: 'red', disabled: !event, run: () => { if (event) void remove(event); } },
     ] },

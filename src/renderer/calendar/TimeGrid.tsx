@@ -79,7 +79,7 @@ export function TimeGrid({ days, events, now }: { days: number[]; events: Calend
       const total = L.daysBetween(first, to.day) * 1440 + L.snap(to.minute - offset);
       return L.placeAt(event, L.addDays(first, Math.floor(total / 1440)), ((total % 1440) + 1440) % 1440);
     };
-    track(e, scroller.current, { move: (x, y) => { next = place(hit(x, y)); setGhost(next); }, done: moved => { setGhost(null); if (moved) change(event, next); }, cancel: () => setGhost(null) });
+    track(e, scroller.current, { move: (x, y) => { next = place(hit(x, y)); setGhost(next); }, done: moved => { setGhost(null); if (moved) void change(event, next); }, cancel: () => setGhost(null) });
   };
 
   const startTyping = (text: string) => { if (!slot) cal.set({ slot: { start: L.at(home.day, home.minute), end: L.at(home.day, home.minute + 30), allDay: false } }); setTyping(text); };
@@ -128,7 +128,7 @@ export function TimeGrid({ days, events, now }: { days: number[]; events: Calend
         <div role="row" className="tg-row tg-heads">
           <span role="columnheader" className="tg-corner"><span className="sr">Time</span></span>
           {days.map(d => <div role="columnheader" key={d} className={'tg-head' + (L.sameDay(d, now) ? ' today' : '')} aria-current={L.sameDay(d, now) ? 'date' : undefined}>
-            <button tabIndex={-1} aria-label={longDay(d)} onClick={() => { goTo(d); setView('day'); }}><span className="tg-num">{new Date(d).getDate()}</span><span className="tg-dow">{fmt({ weekday: n > 1 ? 'short' : 'long' }).format(d)}</span></button>
+            <button tabIndex={-1} title={`Show ${longDay(d)}`} onClick={() => { goTo(d); setView('day'); }}><span className="tg-num">{new Date(d).getDate()}</span>{' '}<span className="tg-dow">{fmt({ weekday: n > 1 ? 'short' : 'long' }).format(d)}</span><span className="sr">, {fmt({ month: 'long', year: 'numeric' }).format(d)}</span></button>
           </div>)}
         </div>
         <div role="row" className="tg-row tg-allday" style={{ height: lines * BAR + 12 }}>
@@ -146,13 +146,13 @@ export function TimeGrid({ days, events, now }: { days: number[]; events: Calend
         {Array.from({ length: 48 }, (_, r) => {
           const minute = r * 30, work = minute >= workStart * 60 && minute < workEnd * 60;
           return <div role="row" className={'tg-row tg-slot' + (r % 2 ? ' half' : '')} key={r}>
-            <span role="rowheader" className="tg-label">{r % 2 ? <span className="sr">{time(L.at(first, minute))}</span> : r > 0 && fmt({ hour: 'numeric' }).format(new Date(2024, 0, 1, r / 2))}</span>
+            <span role="rowheader" className="tg-label">{r % 2 || !r ? <span className="sr">{time(new Date(2024, 0, 1, 0, minute).getTime())}</span> : fmt({ hour: 'numeric' }).format(new Date(2024, 0, 1, r / 2))}</span>
             {days.map((d, i) => {
               const from = L.at(d, minute), to = L.at(d, minute + 30);
               return <div key={i} role="gridcell" data-cell tabIndex={home.day === d && home.minute === minute ? 0 : -1} aria-label={`${longDay(d)}, ${time(from)}`} aria-selected={Boolean(inSlot(from, to))}
                 className={'tg-cell' + (work && !L.isWeekend(d) ? ' work' : '') + (L.sameDay(d, now) ? ' today' : '')}
                 onPointerDown={e => choose(e, hit(e.clientX, e.clientY))} onDoubleClick={() => newEvent({}, slot ?? { start: from, end: to, allDay: false })} onContextMenu={e => menu(e, { start: from, end: to, allDay: false })}>
-                {segments[i]!.filter(s => Math.min(47, Math.floor(s.from / 30)) === r).map(s => <EventChip key={`${s.event.id}:${s.event.start}`} event={s.event} kind="block" color={color(s.event)} before={s.before} after={s.after} short={s.to - s.from < 60} slim={s.cols - s.span > 1} dimmed={ghost?.id === s.event.id} onGrab={grab}
+                {segments[i]!.filter(s => Math.min(47, Math.floor(s.from / 30)) === r).map(s => <EventChip key={`${s.event.id}:${s.event.start}`} event={s.event} kind="block" color={color(s.event)} before={s.before} after={s.after} short={s.to - s.from < 60} slim={s.cols - s.span > (s.to - s.from < 60 ? 0 : 1)} dimmed={ghost?.id === s.event.id} onGrab={grab}
                   style={{ top: (s.from - minute) / 60 * HOUR_PX, ...size(s), left: `calc((100% - 10px) * ${s.col / s.cols} + 1px)`, width: `calc((100% - 10px) * ${s.span / s.cols} - 2px)` }} />)}
                 {slot && !slot.allDay && slot.start >= from && slot.start < to && quick && <div className="quick-slot" style={{ height: Math.max(24, (Math.min(slot.end, L.addDays(d, 1)) - slot.start) / L.HOUR * HOUR_PX) }}>{quick}</div>}
               </div>;

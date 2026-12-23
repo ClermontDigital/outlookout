@@ -5,6 +5,7 @@ import '../styles/modules.css';
 import '../styles/tasks.css';
 import { on, shortcut } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
+import { useGlide } from '../lib/motion.ts';
 import { get as app, saveSettings, useStore } from '../lib/store.ts';
 import { Button, openMenu } from '../lib/ui.tsx';
 import * as L from '../calendar/layout.ts';
@@ -14,6 +15,7 @@ import { TaskDetail } from './TaskDetail.tsx';
 import { VIEWS, add, change, complete, dueChoices, dueMenu, dueText, inView, openMessage, remove, setView, taskMenu, tasks, todo, type TaskView } from './store.ts';
 
 const GROUPS: [L.DueGroup, string][] = [['overdue', 'Overdue'], ['today', 'Today'], ['tomorrow', 'Tomorrow'], ['week', 'This week'], ['later', 'Later'], ['none', 'No date']];
+const ROW = { compact: 34, normal: 40, roomy: 48 }, HEAD = 32, STEP = 200;
 const EMPTY: Record<TaskView, [string, string]> = {
   today: ['Nothing due today', 'Tasks due today or earlier show here. Type above to add one for today.'],
   flagged: ['No flagged email', 'Flag a message to follow it up, and it shows here until you complete it.'],
@@ -27,6 +29,8 @@ export default function TasksModule() {
   const paneOpen = useStore(s => s.settings.folderPaneOpen), weekStart = useStore(s => s.settings.weekStart), now = useNow(), today = L.startOfDay(now);
   const quick = useRef<HTMLInputElement>(null);
   const [folded, setFolded] = useState<string[]>([]);
+  // Years of finished tasks can come in with an Outlook file, so long groups are shown a step at a time.
+  const [most, setMost] = useState(STEP);
   useEffect(() => {
     void tasks.reload();
     // Flags change along with messages, which can arrive in bursts while mail is syncing.
@@ -42,9 +46,14 @@ export default function TasksModule() {
     if (view === 'done') return shown.length ? [{ id: 'done', label: 'Completed', rows: shown.sort((a, b) => b.id - a.id) }] : [];
     return GROUPS.map(([id, label]) => ({ id, label, rows: shown.filter(t => L.dueGroup(t.due, today, weekStart) === id).sort(order) })).filter(g => g.rows.length);
   }, [items, view, today, weekStart, leaving]);
-  const rows = groups.flatMap(g => folded.includes(g.id) ? [] : g.rows);
+  const open = (g: { id: string; rows: Task[] }) => folded.includes(g.id) ? [] : g.rows.slice(0, most), rows = groups.flatMap(open);
   const current = items.find(t => t.id === selected), stop = rows.some(t => t.id === selected) ? selected : rows[0]?.id;
   const counts = useMemo(() => Object.fromEntries(VIEWS.map(v => [v.id, items.filter(t => inView(t, v.id, today)).length])), [items, today]);
+
+  // Rows and headings close up when a task leaves or a group is folded. Very long lists just change.
+  const row = ROW[useStore(s => s.settings.density)];
+  let y = 0;
+  useGlide(rows.length > 300 ? [] : groups.flatMap(g => [...(view === 'done' ? [] : [{ id: `tasks-${g.id}`, y: (y += HEAD) - HEAD }]), ...open(g).map(t => ({ id: `task-${t.id}`, y: (y += row) - row }))]), `${view} ${row}`);
 
   const grid = useRef<HTMLDivElement>(null);
   const focusRow = (id?: number) => { if (id === undefined) return; todo.set({ selected: id }); requestAnimationFrame(() => grid.current?.querySelector<HTMLElement>(`[data-task="${id}"]`)?.focus()); };
@@ -78,16 +87,16 @@ export default function TasksModule() {
         <Icon name="add" /><input ref={quick} aria-label={view === 'today' ? 'Type a new task for today' : 'Type a new task'} placeholder={view === 'today' ? 'Type a new task for today' : 'Type a new task'} maxLength={255} onKeyDown={e => { if (e.key === 'ArrowDown' && rows[0]) { e.preventDefault(); focusRow(rows[0].id); } else if (e.key === 'Escape') { e.currentTarget.value = ''; } }} />
       </form>}
       {loading && !loaded && <div className="loading-line" />}
-      {error && !loaded ? <div className="mod-blank"><Icon name="error_circle" size={48} /><h3>Your tasks couldn’t be opened</h3><p>{error}</p><Button onClick={() => void tasks.reload()}>Try again</Button></div>
+      {error && !loaded ? <div className="mod-blank"><Icon name="error_circle" size={48} /><h2>Your tasks couldn’t be opened</h2><p>{error}</p><Button onClick={() => void tasks.reload()}>Try again</Button></div>
         : !loaded ? <div className="mod-blank" />
-        : !groups.length ? <div className="mod-blank"><Icon name={view === 'flagged' ? 'flag' : view === 'today' ? 'weather_sunny' : 'checkmark_circle'} size={48} /><h3>{EMPTY[view][0]}</h3><p>{EMPTY[view][1]}</p></div>
+        : !groups.length ? <div className="mod-blank"><Icon name={view === 'flagged' ? 'flag' : view === 'today' ? 'weather_sunny' : 'checkmark_circle'} size={48} /><h2>{EMPTY[view][0]}</h2><p>{EMPTY[view][1]}</p></div>
         : <div ref={grid} role="grid" aria-label="Tasks" className="task-grid">{groups.map(g => {
-          const open = !folded.includes(g.id);
+          const unfolded = !folded.includes(g.id), rest = g.rows.length - most;
           return <div role="rowgroup" key={g.id}>
-            {view !== 'done' && <div role="row"><div role="gridcell" aria-colspan={4}><button className={'task-group ' + g.id} aria-expanded={open} onClick={() => setFolded(f => open ? [...f, g.id] : f.filter(x => x !== g.id))}><Icon name={open ? 'chevron_down' : 'chevron_right'} size={12} />{g.label}<span className="mod-count">{g.rows.length}</span></button></div></div>}
-            {open && g.rows.map(t => {
+            {view !== 'done' && <div role="row" id={`tasks-${g.id}`}><div role="gridcell" aria-colspan={4}><button className={'task-group ' + g.id} aria-expanded={unfolded} onClick={() => setFolded(f => unfolded ? [...f, g.id] : f.filter(x => x !== g.id))}><Icon name={unfolded ? 'chevron_down' : 'chevron_right'} size={12} />{g.label}<span className="mod-count">{g.rows.length}</span></button></div></div>}
+            {open(g).map(t => {
               const mail = t.messageId !== null, tab = t.id === stop ? 0 : -1, name = t.subject || (mail ? '(No subject)' : 'Untitled task');
-              return <div key={t.id} role="row" data-task={t.id} tabIndex={tab} aria-selected={t.id === selected} className={'task' + (t.done ? ' done' : '')} onClick={() => todo.set({ selected: t.id })} onDoubleClick={() => openMessage(t)} onKeyDown={e => key(e, t)}
+              return <div key={t.id} id={`task-${t.id}`} role="row" data-task={t.id} style={{ height: row }} tabIndex={tab} aria-selected={t.id === selected} className={'task' + (t.done ? ' done' : '') + (t.done && leaving.includes(t.id) ? ' leaving' : '')} onClick={() => todo.set({ selected: t.id })} onDoubleClick={() => openMessage(t)} onKeyDown={e => key(e, t)}
                 onContextMenu={e => { e.preventDefault(); todo.set({ selected: t.id }); openMenu({ x: e.clientX, y: e.clientY }, taskMenu(t, e.currentTarget)); }}>
                 <span role="gridcell"><button tabIndex={tab} role="checkbox" aria-checked={t.done} aria-label={`Complete ${name}`} className="tick" onClick={e => { e.stopPropagation(); void complete(t); }}><Icon name={t.done ? 'checkmark_circle' : 'circle'} filled={t.done} /></button></span>
                 <span role="gridcell" className="task-name"><b>{name}</b>{mail ? <small><Icon name="mail" size={12} /><span>{t.notes || 'Flagged email'}</span></small> : t.notes.trim() && <small><Icon name="note" size={12} /><span>{t.notes.trim().split('\n')[0]}</span></small>}</span>
@@ -96,11 +105,12 @@ export default function TasksModule() {
                   : <button tabIndex={tab} className={'icon-btn star' + (t.importance === 2 ? ' on' : '')} aria-pressed={t.importance === 2} aria-label="High importance" title="High importance" onClick={e => { e.stopPropagation(); void change(t, { importance: t.importance === 2 ? 1 : 2 }); }}><Icon name="star" filled={t.importance === 2} size={16} /></button>}</span>
               </div>;
             })}
+            {unfolded && rest > 0 && <div role="row"><div role="gridcell" aria-colspan={4}><button className="task-more" onClick={() => setMost(n => n + STEP)}>Show {Math.min(rest, STEP).toLocaleString()} more<span className="mod-count">{rest.toLocaleString()} not shown</span></button></div></div>}
           </div>;
         })}</div>}
     </section>
     <section className={'mod-card task-detail' + (current ? '' : ' empty')} data-pane aria-label="Task details">
-      {current ? <TaskDetail key={current.id} task={current} now={today} /> : <div className="mod-blank"><Icon name="task_list_ltr" size={48} /><h3>Choose a task to see its details</h3></div>}
+      {current ? <TaskDetail key={current.id} task={current} now={today} /> : <div className="mod-blank"><Icon name="task_list_ltr" size={48} /><h2>Choose a task to see its details</h2></div>}
     </section>
     {picking?.anchor.isConnected && <Popup anchor={picking.anchor} label="Due date" className="date-popup" onClose={() => todo.set({ picking: null })}><MonthNavigator value={picking.task.due ?? Date.now()} onPick={d => { void change(picking.task, { due: d }); todo.set({ picking: null }); }} /></Popup>}
   </div>;
