@@ -38,6 +38,7 @@ export interface EngineApi {
   'messages.setFlag': (ids: number[], flag: T.FlagState) => void;
   'messages.setCategories': (ids: number[], categories: string[]) => void;
   'messages.move': (ids: number[], folderId: number) => void;
+  'messages.copy': (ids: number[], folderId: number) => void;
   'messages.archive': (ids: number[]) => void;
   'messages.junk': (ids: number[], junk: boolean) => void;
   /** To Deleted Items, or for good when permanent or already there. */

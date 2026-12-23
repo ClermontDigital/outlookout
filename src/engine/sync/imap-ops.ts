@@ -94,6 +94,8 @@ export class Changes {
   }
   /** The one message that fits. With two there is no telling which was meant, so then it's none. */
   private async one(path: string, look: Traits, rule?: Rule): Promise<number | null> { const r = await this.find(path, look, rule); return r.length === 1 ? r[0]! : null; }
+  /** The same, leaving out what was in the folder before message `id` was put there. */
+  private async added(folderId: number, path: string, look: Traits, id: number | null, rule?: Rule): Promise<number | null> { const r = (await this.find(path, look, rule)).filter(uid => !this.h.store.wasBefore(this.h.accountId, imapKey(folderId, uid), id)); return r.length === 1 ? r[0]! : null; }
   private rule(folderId: number): Rule { return ['sent', 'drafts'].includes(this.folder(folderId)?.role ?? '') ? ours : certain; }
   private async exists(c: ImapFlow, uid: number) { return (await this.h.line.must(c, () => c.search({ uid: String(uid), deleted: false }, { uid: true }))).includes(uid); }
   /** Changes right behind this one that can go in the same command. */
@@ -248,7 +250,7 @@ export class Changes {
     await this.h.ready();
     const known = op.messageId === null ? undefined : this.moved.get(op.messageId), folder = this.folder(p.from), path = p.fromRemote ?? folder?.remoteId ?? null;
     if (!path) return;
-    const uid: number | null = p.uid ?? (known?.folderId === p.from ? known!.uid : null) ?? await this.one(path, this.look(null, p));
+    const uid: number | null = p.uid ?? (known?.folderId === p.from ? known!.uid : null) ?? await this.added(p.from, path, this.look(null, p), op.messageId);
     if (!uid) return;
     const more = this.following(op, o => (o.kind === 'delete' || o.kind === 'draft-delete') && o.payload.from === p.from && typeof o.payload.uid === 'number');
     let c: ImapFlow;
@@ -266,10 +268,10 @@ export class Changes {
   }
 
   // ---- uploading -------------------------------------------------------------------------------------
-  private async upload(m: MessageRec, folder: FolderRec, flags: string[], look: boolean): Promise<void> { // look: whether it could be there already
+  private async upload(m: MessageRec, folder: FolderRec, flags: string[], look: boolean, copy = false): Promise<void> { // look: whether it could be there already
     const { store, line } = this.h, path = await this.path(folder), raw = store.raw(m.id);
     if (!raw) throw m.bodyState === 1 ? new MailError('retry', 'This message is being repaired.', 10_000) : new MailError('rejected', 'This message can\'t be uploaded because it was never fully downloaded.');
-    const there = look ? (await this.find(path, ofRow(m), this.rule(folder.id))).at(-1) : undefined;
+    const there = !look ? undefined : copy ? await this.added(folder.id, path, ofRow(m), m.id, this.rule(folder.id)) : (await this.find(path, ofRow(m), this.rule(folder.id))).at(-1);
     if (there) return this.settle(m.id, folder.id, path, there);
     const c = await line.get(), next = c.capabilities.has('UIDPLUS') ? 0 : (await line.must(c, () => c.status(path, { uidNext: true })).catch(e => { if ((e as MailError).kind !== 'gone') throw e; return null; }))?.uidNext ?? 1, bytes = hasBareNewline(raw) ? Buffer.from(raw.toString('latin1').replace(/\r?\n/g, '\r\n'), 'latin1') : raw;
     const send = (f: string[]) => this.creating(path, () => line.must(c, () => c.append(path, bytes, f, new Date(m.received))));
@@ -284,7 +286,33 @@ export class Changes {
     if (!m || !folder || m.remoteId) return;
     const flags = [...m.isRead ? ['\\Seen'] : [], ...m.flag === 1 ? ['\\Flagged'] : m.flag === 2 ? [COMPLETE] : [], ...m.isAnswered ? ['\\Answered'] : [], ...m.isForwarded ? [FORWARDED] : [], ...m.isDraft ? ['\\Draft'] : [], ...m.categories.map(toKeyword)];
     // Some servers file sent mail themselves, and an upload may have worked just before a crash.
-    await this.upload(m, folder, flags, folder.role === 'sent' || op.payload.look || op.attempts > 0 || op.created < this.started);
+    const look = folder.role === 'sent' || op.payload.look || op.attempts > 0 || op.created < this.started;
+    if (op.payload.fromRemote && await this.copy(op, m, folder, look)) return;
+    if (!m.content) { store.dropCopy(m.id); throw new MailError('rejected', 'The original is no longer on the server.'); }
+    await this.upload(m, folder, flags, look, op.payload.copy);
+  }
+  /** The server copies a message itself, so nothing has to be sent. False if it can't: then it's uploaded like any other. */
+  private async copy(op: Op, m: MessageRec, folder: FolderRec, look: boolean): Promise<boolean> {
+    const { store, line } = this.h, p = op.payload, to = await this.path(folder), from = { path: p.fromRemote as string, folderId: p.from as number };
+    const there = look ? await this.added(folder.id, to, ofRow(m), m.id, this.rule(folder.id)) : null;
+    if (there) { this.settle(m.id, folder.id, to, there); return true; }
+    const missing = (e: unknown) => { if (!['gone', 'rejected'].includes((e as MailError).kind)) throw e; return null; };
+    const uid: number | null = p.uid ?? await this.one(from.path, ofRow(m), this.rule(from.folderId)).catch(missing);
+    if (!uid) return false;
+    let c = await this.open(from).catch(missing); if (!c) return false;
+    const mapped = c.capabilities.has('UIDPLUS'), next = mapped ? 0 : (await line.must(c, () => c!.status(to, { uidNext: true })).catch(missing))?.uidNext ?? 1;
+    if (!mapped && !await this.exists(c, uid)) return false;
+    const more = !mapped || look ? [] : this.following(op, o => o.kind === 'append' && o.payload.from === p.from && o.payload.fromRemote === p.fromRemote && o.payload.to === p.to && typeof o.payload.uid === 'number' && !!store.message(o.messageId!));
+    const send = (uids: number[]) => this.creating(to, () => line.must(c!, () => c!.messageCopy(ranges(uids), to, { uid: true }))).catch(missing);
+    // One that has gone would have the server refuse them all.
+    let r = await send([uid, ...more.map(o => o.payload.uid as number)]);
+    if (!r && more.length) { c = await this.open(from); r = await send([uid]); }
+    if (!r) return false;
+    store.db.tx(() => { for (const o of [op, ...more]) { const n = r.uidMap?.get(o.payload.uid ?? uid); if (n) { this.settle(o.messageId, folder.id, to, n, r.uidValidity); if (o !== op) store.opDone(o.id); } } });
+    if (r.uidMap?.has(uid)) return true;
+    if (mapped) return false;
+    const n = await this.newest(to, next, ofRow(m)); if (n) this.settle(m.id, folder.id, to, n);
+    return true;
   }
   private async draft(op: Op) {
     await this.h.ready();

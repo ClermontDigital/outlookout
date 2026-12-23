@@ -399,12 +399,20 @@ export class GraphProvider implements Provider {
     const p = op.payload, m = op.messageId ? this.store.message(op.messageId) : null;
     switch (op.kind) {
       case 'append': {
-        const raw = m && this.store.raw(m.id);
-        if (!m || !raw || m.remoteId) return;
+        const raw = m && this.store.raw(m.id), of = p.copyOf as string | undefined;
+        if (!m || !raw && !of || m.remoteId) return;
         const to = await this.folderId(p.to) ?? await this.folderId(m.folderId);
         if (!to) throw new GraphError('rejected', 'That folder is not on the server.');
         const at = `/me/mailFolders/${enc(to)}/messages`;
-        const id = await this.make(op, () => this.append(raw, m, at), () => this.byMessageId(raw, at));
+        const id = await this.make(op, async () => {
+          // The server's own copy is complete, and nothing has to be sent. If the original has gone meanwhile, there is still ours.
+          if (of) try { return (await this.http.post(`/me/messages/${enc(of)}/copy`, { destinationId: to }, { once: true })).id as string; }
+          catch (e) {
+            if (!['gone', 'rejected'].includes((e as MailError).kind)) throw e;
+            if (!raw) { this.store.dropCopy(m.id); throw new GraphError('rejected', 'The original is no longer on the server.'); }
+          }
+          return this.append(raw!, m, at);
+        }, () => this.byHeader((raw && header(raw, 'message-id')) ?? m.messageId ?? '', at, x => !p.copy || !this.store.wasBefore(this.id, x, m.id)));
         return this.adopt(m.id, id);
       }
       case 'draft': {
@@ -419,8 +427,8 @@ export class GraphProvider implements Provider {
       case 'draft-delete': if (op.remoteKey) await this.discard(op.remoteKey, true); return;
       case 'delete': {
         // Deleted here before we heard its id. If it did reach the server, take it down.
-        const at = await this.folderId(p.from), id = at && await this.byHeader(p.messageIdHeader, `/me/mailFolders/${enc(at)}/messages`);
-        if (id && !this.store.db.get('SELECT 1 FROM messages WHERE account_id=? AND remote_id=?', this.id, id)) await this.discard(id, true);
+        const at = await this.folderId(p.from), id = at && await this.byHeader(p.messageIdHeader, `/me/mailFolders/${enc(at)}/messages`, x => !this.store.wasBefore(this.id, x, null));
+        if (id) await this.discard(id, true);
         return;
       }
       case 'folder-create': {
@@ -493,11 +501,11 @@ export class GraphProvider implements Provider {
     if (!this.store.message(messageId)) return this.discard(id, true); // deleted here while it was going up
     db.tx(() => { db.run('DELETE FROM messages WHERE account_id=? AND remote_id=? AND id<>?', this.id, id, messageId); this.store.setRemoteId(messageId, id); });
   }
-  private byMessageId(raw: Buffer, at: string, not?: string | null) { return this.byHeader(header(raw, 'message-id'), at, not); }
-  private async byHeader(messageId: string, at: string, not?: string | null): Promise<string | null> {
+  private byMessageId(raw: Buffer, at: string, not?: string | null) { return this.byHeader(header(raw, 'message-id'), at, x => x !== not); }
+  private async byHeader(messageId: string, at: string, fits: (id: string) => boolean): Promise<string | null> {
     if (!messageId) return null;
     const r = await this.http.get(`${at}?$filter=internetMessageId%20eq%20${quote(messageId)}&$select=id`);
-    return r.value.find((x: any) => x.id !== not)?.id ?? null;
+    return r.value.find((x: any) => fits(x.id))?.id ?? null;
   }
   private async discard(id: string, must = false) {
     try { await this.purge(id); } catch (e) { if (must) throw e; }

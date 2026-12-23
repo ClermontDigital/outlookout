@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type { Account, Folder } from '../../shared/types.ts';
-import { call } from '../lib/api.ts';
+import { call, isMac } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { attempt, openDialog, saveSettings, toast, useStore } from '../lib/store.ts';
 import { focusAfter, openMenu, type MenuItem } from '../lib/ui.tsx';
@@ -106,6 +106,8 @@ export function FolderPane() {
     const f = dragged.current; if (!f || !e.dataTransfer.types.includes(FOLDER)) return false;
     return l.account ? l.account.id !== f.accountId || f.parentId !== null : !!l.folder && l.folder.role !== 'outbox' && l.folder.id !== f.parentId && !below(f.id).some(x => x.id === l.folder!.id);
   };
+  /** Ctrl, or Option on a Mac, as everywhere else. A folder is always moved. */
+  const copying = (e: React.DragEvent) => !e.dataTransfer.types.includes(FOLDER) && (isMac ? e.altKey : e.ctrlKey);
   const drop = (l: Line, e: React.DragEvent) => {
     e.preventDefault(); setOver(null); clearTimeout(timers.current.open);
     if (e.dataTransfer.types.includes(FOLDER)) {
@@ -116,7 +118,7 @@ export function FolderPane() {
     }
     const ids = JSON.parse(e.dataTransfer.getData('application/x-lookout-messages') || '[]') as number[], s = act.selected();
     const t = s.ids.length === ids.length && s.ids[0] === ids[0] ? s : { ids, rows: [] };
-    if (l.folder!.role === 'trash' && !inTrash(t.rows[0]?.folderId ?? current)) void act.remove(t); else void act.move(t, l.folder!.id);
+    if (copying(e)) void act.copy(t, l.folder!.id); else if (l.folder!.role === 'trash' && !inTrash(t.rows[0]?.folderId ?? current)) void act.remove(t); else void act.move(t, l.folder!.id);
   };
 
   return <nav className="mw-folder-pane" aria-label="Folders">
@@ -130,7 +132,7 @@ export function FolderPane() {
           onMouseMove={l.account ? undefined : e => { const n = e.currentTarget.querySelector<HTMLElement>('.mw-name'); e.currentTarget.title = n && n.scrollWidth > n.clientWidth ? l.label : ''; }}
           onFocus={() => setFocus(l.key)} onClick={() => { if (l.folder || l.all) go(l); else toggle(l.key); }}
           onContextMenu={e => { e.preventDefault(); const m = menu(l); if (m.length) openMenu({ x: e.clientX, y: e.clientY }, m); }}
-          onDragOver={e => { if (droppable(l, e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; } if (over !== l.key) { setOver(droppable(l, e) ? l.key : null); clearTimeout(timers.current.open); if (l.open === false) timers.current.open = window.setTimeout(() => toggle(l.key, true), 700); } }}
+          onDragOver={e => { if (droppable(l, e)) { e.preventDefault(); e.dataTransfer.dropEffect = copying(e) ? 'copy' : 'move'; } if (over !== l.key) { setOver(droppable(l, e) ? l.key : null); clearTimeout(timers.current.open); if (l.open === false) timers.current.open = window.setTimeout(() => toggle(l.key, true), 700); } }}
           onDragLeave={() => { setOver(o => o === l.key ? null : o); clearTimeout(timers.current.open); }} onDrop={e => { if (droppable(l, e)) drop(l, e); }}>
           <span className="mw-twist" onClick={e => { if (l.open === undefined) return; e.stopPropagation(); toggle(l.key); }}>{l.open !== undefined && <Icon name="chevron_right" size={12} />}</span>
           {l.icon && <Icon name={l.icon} size={18} filled={l.key === active} />}

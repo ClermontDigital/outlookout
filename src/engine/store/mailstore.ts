@@ -526,6 +526,7 @@ export class MailStore {
       }
     });
     this.label(left.filter(r => !this.db.get('SELECT 1 FROM messages WHERE content_hash=? AND content_shard=?', r.hash, r.shard)).map(ref => ({ ref, origin: { gone: true } })));
+    this.relabelRest(left);
     if (n) this.onChange({ messages: [folderId], folders: true });
   }
   /** All server ids known in a folder. IMAP callers use the uid. */
@@ -771,9 +772,14 @@ export class MailStore {
           if (opts.signal?.aborted) return;
           const o = b.origin, ref = { hash: b.hash, shard: n! }, account = accounts.get(o.account);
           if (o.kind === 'file' || removed.has(o.account) || account?.removed) continue;
-          const have = this.db.all<{ id: number; a: string; f: number }>('SELECT id, account_id a, folder_id f FROM messages WHERE content_hash=? LIMIT 2', b.hash);
+          const have = this.db.all<{ id: number; a: string; f: number }>('SELECT id, account_id a, folder_id f FROM messages WHERE content_hash=? LIMIT 100', b.hash);
           // Mail kept only here goes where its label says, which is newer than an index from a backup. A server's mail is matched with the server.
-          if (whole && have.length === 1 && account?.kind === 'local' && have[0]!.a === o.account && o.folderId && have[0]!.f !== o.folderId) this.db.run('UPDATE messages SET folder_id=? WHERE id=? AND EXISTS(SELECT 1 FROM folders WHERE id=? AND account_id=?) AND id NOT IN (SELECT message_id FROM drafts)', o.folderId, have[0]!.id, o.folderId, o.account);
+          if (whole && have.length === 1 && !o.also && account?.kind === 'local' && have[0]!.a === o.account && o.folderId && have[0]!.f !== o.folderId) this.db.run('UPDATE messages SET folder_id=? WHERE id=? AND EXISTS(SELECT 1 FROM folders WHERE id=? AND account_id=?) AND id NOT IN (SELECT message_id FROM drafts)', o.folderId, have[0]!.id, o.folderId, o.account);
+          // Copies made, or moved, since the backup.
+          if (whole && have.length && o.also) this.db.tx(() => {
+            const want = [o, ...o.also!].filter(c => accounts.get(c.account)?.kind === 'local' && this.db.get('SELECT 1 FROM folders WHERE id=? AND account_id=?', c.folderId ?? 0, c.account)), at = (h: { f: number }, c: Origin) => h.f === c.folderId, stray = have.filter(h => accounts.get(h.a)?.kind === 'local' && !want.some(c => at(h, c)));
+            for (const c of want.filter(c => !have.some(h => at(h, c)))) { const h = stray.findIndex(h => h.a === c.account); if (h < 0) this.copyRow(have[0]!.id, c.account, c.folderId!); else this.db.run('UPDATE messages SET folder_id=? WHERE id=?', c.folderId!, stray.splice(h, 1)[0]!.id); }
+          });
           if (have.length || this.db.get('SELECT 1 FROM departed WHERE content_hash=?', b.hash)) continue;
           // Gone from the server where it was. If it only moved, the server will list it again and it finds its content here.
           if (o.gone) { if (o.remoteId && account) this.db.run('INSERT OR IGNORE INTO departed VALUES(?,?,?,?,?)', o.account, o.remoteId, b.hash, n!, b.stored); continue; }
@@ -785,7 +791,10 @@ export class MailStore {
           if (++done % 25 === 0) await tick();
         }
         if (!this.content.has(n!)) throw new ContentAway(n!);
-        this.db.tx(() => { for (const r of ready) if (still(r.origin.account) && !this.db.get('SELECT 1 FROM messages WHERE content_hash=?', r.ref.hash) && this.putBack(r.ref, r.origin, r.meta, accounts.get(r.origin.account)?.kind ?? null, local)) found++; });
+        this.db.tx(() => { for (const r of ready) if (still(r.origin.account) && !this.db.get('SELECT 1 FROM messages WHERE content_hash=?', r.ref.hash) && this.putBack(r.ref, r.origin, r.meta, accounts.get(r.origin.account)?.kind ?? null, local)) {
+          found++;
+          for (const c of r.origin.also ?? []) if (still(c.account) && this.putBack(r.ref, c, r.meta, accounts.get(c.account)?.kind ?? null, local)) found++;
+        } });
         opts.progress?.(done);
       }
       walked.push(n!);
@@ -910,15 +919,44 @@ export class MailStore {
         }
       }
     });
-    // Originals first: where a copy was made both share one stored item, and the copy is the one to come back to.
-    this.relabel(ms.map(m => m.id)); this.relabel(copies);
+    this.relabel([...ms.map(m => m.id), ...copies]);
     this.changed(ms, [folderId, ...away.map(m => this.role(m.accountId, 'trash').id)]);
     return copies;
   }
+  /** The same message once more, sharing its content. No server knows this one. */
+  private copyRow(id: number, accountId: string, folderId: number): number {
+    const src = this.db.get<Row>('SELECT * FROM messages WHERE id=?', id)!, cols = Object.keys(src).filter(k => !['id', 'account_id', 'folder_id', 'remote_id', 'uid', 'was_there', 'index_state'].includes(k));
+    return Number(this.db.run(`INSERT INTO messages(account_id,folder_id,${cols.join(',')}) VALUES(?,?,${marks(cols.length)})`, accountId, folderId, ...cols.map(c => src[c] as Param)).lastInsertRowid);
+  }
+  /** Copies go into a folder and what was there stays. Undo takes them out again. */
+  copy(ids: number[], folderId: number): void {
+    const to = this.folder(folderId), ms = this.messages(ids).filter(m => m.folderId !== folderId), copies: number[] = [];
+    if (!ms.length) throw new Error(`${ids.length === 1 ? 'That message is' : 'Those messages are'} in this folder already.`);
+    // A server can copy what it has within the account. Anything else is added there from here, so it has to be here.
+    const there = (m: MessageRec) => m.accountId === to.accountId && !!m.remoteId;
+    if (ms.some(m => !m.content && !there(m))) throw new Error('Some of these messages are still downloading. Try again in a moment.');
+    this.db.tx(() => { for (const m of ms) {
+      if (this.db.get('SELECT 1 FROM outbox WHERE message_id=?', m.id)) throw new Error('A message that is waiting to be sent can\'t be copied.');
+      const id = this.copyRow(m.id, to.accountId, folderId);
+      copies.push(id);
+      this.queueRemote(to.accountId, 'append', id, null, { to: folderId, copy: true, ...(there(m) && { copyOf: m.remoteId, from: m.folderId, fromRemote: this.folder(m.folderId).remoteId, uid: m.uid }) });
+    } });
+    this.relabel(copies);
+    this.changed([], [folderId]);
+    this.pushUndo(`Copied ${ms.length === 1 ? '1 message' : `${ms.length.toLocaleString()} messages`}`, () => this.destroy(this.messages(copies)));
+  }
+  /** Whether this is the server's number of a message that was here before another one. Copies look the same, so one that was there all along could be taken for the new one. */
+  wasBefore(accountId: string, remoteId: string, id: number | null) { return !!this.db.get('SELECT 1 FROM messages WHERE account_id=? AND remote_id=? AND id<?', accountId, remoteId, id ?? Number.MAX_SAFE_INTEGER); }
+  /** A copy that can't be made any more: the original went from the server before it was asked, and its content was never here. */
+  dropCopy(id: number) { const m = this.message(id); if (m && !m.content && !m.remoteId) { this.db.run('DELETE FROM messages WHERE id=?', id); this.changed([m]); } }
   /** Keep the labels on stored content current, so a rebuild would put everything back where it is now. */
   relabel(ids: number[]) {
-    this.label(chunk(ids).flatMap(c => this.db.all(`SELECT * FROM messages WHERE content_hash IS NOT NULL AND id IN (${marks(c.length)})`, ...c)).map(m => ({ ref: { hash: m.content_hash, shard: m.content_shard }, origin: this.origin(m) })));
+    const mine = this.localId(), all = chunk(ids).flatMap(c => this.db.all<Row>(`SELECT * FROM messages WHERE content_hash IN (SELECT content_hash FROM messages WHERE id IN (${marks(c.length)}))`, ...c)), shared = Map.groupBy(all, m => `${m.content_shard} ${m.content_hash}`);
+    // Copies share one stored item. The newest gives it its label; those that no server could bring back are listed with it.
+    this.label([...shared.values()].map(of => { const [m, ...others] = [...new Map(of.map(m => [m.id as number, m])).values()].sort((a, b) => b.id - a.id), also = others.filter(o => !o.remote_id).map(o => this.origin(o)).filter(o => o.mine || o.account === mine); return { ref: { hash: m!.content_hash, shard: m!.content_shard }, origin: { ...this.origin(m!), also: also.length ? also : undefined } }; }));
   }
+  /** One of several copies has gone, and the label was perhaps about that one. */
+  private relabelRest(gone: Stored[]) { this.relabel(chunk(gone.map(g => g.hash)).flatMap(c => this.db.all<{ id: number }>(`SELECT id FROM messages WHERE content_hash IN (${marks(c.length)})`, ...c)).map(m => m.id)); }
   /** Mail kept only here is labelled with the names of the folders it's in, and those have changed. */
   private relabelTree(id: number) { this.setKv('relabel', JSON.stringify([...JSON.parse(this.kv('relabel') ?? '[]'), id])); queueMicrotask(() => void this.finishLabels().catch(e => { if (isDamage(e)) throw e; console.error('labels not updated', e); })); }
   private labelling = false;
@@ -954,6 +992,7 @@ export class MailStore {
       this.db.run('DELETE FROM messages WHERE id=?', m.id);
     } });
     this.dropContent(ms.filter(m => m.content).map(m => m.content!));
+    this.relabelRest(ms.flatMap(m => m.content ?? []));
     this.changed(ms); this.onChange({ tasks: true });
   }
   /** In steps, so that nothing freezes however much is in there. The folders in Deleted Items go as well. */

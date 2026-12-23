@@ -2,7 +2,7 @@ import type { ComposeMode, FlagState, Folder, MessageRow } from '../../shared/ty
 import { call, shortcut } from '../lib/api.ts';
 import { attempt, get, openDialog, set, toast } from '../lib/store.ts';
 import type { MenuItem } from '../lib/ui.tsx';
-import { byRole, folderById, inTrash, isMailbox, moveItems } from './folders.ts';
+import { byRole, folderById, inTrash, isMailbox, moveItems, noteRecent } from './folders.ts';
 import { plural, senderOf } from './format.ts';
 import { list, setQuery } from './list.ts';
 import { setUi } from './ui-state.ts';
@@ -44,6 +44,11 @@ export async function remove(t: Target, permanent = false) {
 export const archive = (t: Target) => leave(t, () => call('messages.archive', t.ids), `${items(t)} archived`);
 export const junk = (t: Target, on: boolean) => leave(t, () => call('messages.junk', t.ids, on), on ? `${items(t)} moved to Junk Email` : `${items(t)} moved to Inbox`);
 export const move = (t: Target, folderId: number) => leave(t, () => call('messages.move', t.ids, folderId), `${items(t)} moved to ${folderById(folderId)?.name ?? 'the folder'}`);
+/** The originals stay where they are, and so does the selection. */
+export async function copy(t: Target, folderId: number) {
+  if (t.ids.length && await attempt(call('messages.copy', t.ids, folderId).then(() => true))) undoable(`${items(t)} copied to ${folderById(folderId)?.name ?? 'the folder'}`);
+}
+export const pickCopy = (t: Target) => { const from = new Set(t.rows.map(r => r.folderId)); if (t.ids.length) setUi({ picker: { title: t.ids.length === 1 ? 'Copy message' : `Copy ${items(t)}`, ok: 'Copy', accountId: accountOf(t), exclude: from.size === 1 && t.rows.length === t.ids.length ? [...from] : [], pick: id => { noteRecent(id); void copy(t, id); } } }); };
 export const pickMove = (t: Target) => { if (t.ids.length) setUi({ picker: { title: t.ids.length === 1 ? 'Move message' : `Move ${items(t)}`, ok: 'Move', accountId: accountOf(t), pick: id => void move(t, id) } }); };
 
 export function setRead(t: Target, isRead: boolean) { if (t.ids.length) { if (!isRead && t.ids.length === 1) list.keepUnread = t.ids[0]!; list.patch(t.ids, { isRead }); void attempt(call('messages.setRead', t.ids, isRead)); } }
@@ -108,7 +113,7 @@ export function ruleItems(t: Target): MenuItem[] {
   const m = t.rows[0];
   return [{ label: m ? `Always move messages from ${senderOf(m)}…` : 'Always move messages from this sender…', icon: 'folder_arrow_right', disabled: !m, run: () => ruleFor(t) }, 'separator', { label: 'Manage rules…', icon: 'mail_settings', run: () => openDialog('rules') }];
 }
-export const moveMenu = (t: Target): MenuItem[] => t.ids.length ? moveItems(accountOf(t), folderOf(t)?.id, id => void move(t, id)) : [{ label: 'Select a message first', disabled: true }];
+export const moveMenu = (t: Target): MenuItem[] => t.ids.length ? [...moveItems(accountOf(t), folderOf(t)?.id, id => void move(t, id)), { label: 'Copy to folder…', icon: 'copy', run: () => pickCopy(t) }] : [{ label: 'Select a message first', disabled: true }];
 
 /** The message list's right-click menu, in Outlook's order. */
 export function messageMenu(t: Target): MenuItem[] {

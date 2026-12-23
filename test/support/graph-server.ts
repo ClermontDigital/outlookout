@@ -255,6 +255,7 @@ export class GraphServer {
     }
     if (method === 'GET' && s[1] === '$value') return { status: 200, body: await this.mimeOf(m) };
     if (method === 'POST' && s[1] === 'move') { const to = this.mailFolder(body?.destinationId ?? no(400, 'BadRequest')); this.move(m.key, to.id); return { status: 201, body: this.view(m, q, headers) }; }
+    if (method === 'POST' && s[1] === 'copy') { const to = this.mailFolder(body?.destinationId ?? no(400, 'BadRequest')), key = this.add(to.id, structuredClone(m.props), m.raw), x = this.messages.get(key)!; x.files = m.files; x.ext = new Map(m.ext); return { status: 201, body: this.view(x, q, headers) }; }
     if (method === 'POST' && s[1] === 'permanentDelete') { if (this.noPermanentDelete) no(400, 'BadRequest', "Resource not found for the segment 'permanentDelete'."); this.remove(m.key); return { status: 204 }; }
     if (method === 'POST' && s[1] === 'send') { if (!m.props.isDraft) no(400, 'ErrorInvalidRequest', 'Only drafts can be sent.'); this.dispatch(m); return { status: 202 }; }
     if (method === 'POST' && s[1] === 'attachments' && !s[2]) {
