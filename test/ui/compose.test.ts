@@ -107,8 +107,8 @@ test('names are suggested and can be chosen from the keyboard', async () => {
   const { w, id } = await open({ mode: 'new' });
   const person = (await call<{ name: string; emails: string[] }[]>(main, 'contacts.list')).find(c => c.name && c.emails[0])!;
   await w.getByRole('combobox', { name: 'To', exact: true }).pressSequentially(person.name.slice(0, 4));
-  await w.getByRole('option').first().waitFor();
-  const want = await w.getByRole('option').first().locator('b').innerText();
+  const first = w.getByRole('listbox', { name: 'Suggestions' }).getByRole('option').first(); await first.waitFor();
+  const want = await first.locator('b').innerText();
   await w.keyboard.press('Enter');
   assert.equal(await w.locator('.cw-token > span').innerText(), want);
   await call(main, 'compose.discard', id); await w.close({ runBeforeUnload: false });
@@ -217,6 +217,74 @@ test('sending can be undone from the main window', async () => {
   await call(main, 'compose.discard', Number(new URL(back.url()).searchParams.get('id')) || id); await back.close({ runBeforeUnload: false });
 });
 
+/** Answer some calls ourselves, for things the sample mailbox can't do. Returns a function that puts it back. */
+async function pretend(answers: Record<string, unknown>) {
+  await app.evaluate(({ ipcMain }, answers) => {
+    const map = (ipcMain as unknown as { _invokeHandlers: Map<string, (...a: unknown[]) => unknown> })._invokeHandlers, real = map.get('call')!;
+    (globalThis as { realCall?: unknown }).realCall = real; ipcMain.removeHandler('call');
+    ipcMain.handle('call', (e, m: string, a: unknown[]) => { if (!(m in answers)) return real(e, m, a); const v = (answers as Record<string, unknown>)[m]; if (v === 'never') return new Promise(() => {}); if (typeof v === 'string' && v.startsWith('fail:')) throw new Error(v.slice(5)); return v; });
+  }, answers);
+  return () => app.evaluate(({ ipcMain }) => { ipcMain.removeHandler('call'); ipcMain.handle('call', (globalThis as unknown as { realCall: (...a: unknown[]) => unknown }).realCall); });
+}
+
+test('people picked from the address book, dragged to Cc, and a new From are all saved', async () => {
+  const { w, id } = await open({ mode: 'new' });
+  await w.getByRole('button', { name: 'To…' }).click();
+  await w.locator('.names [role=option]').first().click(); await w.locator('.names [role=option]').nth(2).click({ modifiers: [MOD] });
+  await w.getByRole('button', { name: 'To →' }).click(); await w.getByRole('button', { name: 'OK', exact: true }).click();
+  assert.equal(await w.locator('.cw-token').count(), 2);
+  await w.locator('.cw-token').first().dragTo(w.getByRole('combobox', { name: 'Cc', exact: true }));
+  const from = w.getByRole('combobox', { name: 'From' }), other = await from.locator('option').nth(1).getAttribute('value');
+  await from.selectOption(other); await w.keyboard.press(`${MOD}+s`);
+  await until('the save', async () => { const d = await call<Draft>(main, 'compose.load', id); return d.to.length === 1 && d.cc.length === 1 && d.accountId === other; });
+  // Discarding asks first, because there is something to lose.
+  await w.getByRole('tab', { name: 'Options' }).click(); await w.locator('.ribbon').getByRole('button', { name: 'Discard' }).click();
+  await w.locator('dialog[open]').getByRole('button', { name: 'Discard' }).click(); await gone(w);
+  await until('the draft to go', async () => !await exists(id));
+});
+
+test('replying to a crowd is checked first', async () => {
+  const { w, id } = await open({ mode: 'replyAll', sourceId: (await firstMail()).id }), d = await call<Draft>(main, 'compose.load', id);
+  await call(main, 'compose.save', { ...d, subject: 'Crowd', cc: Array.from({ length: 30 }, (_, i) => ({ name: '', address: `p${i}@example.com` })) });
+  await w.close({ runBeforeUnload: false }).catch(() => {}); await gone(w);
+  const again = await reopen(id);
+  await again.getByRole('button', { name: 'Send', exact: true }).click();
+  await again.getByRole('heading', { name: /Reply to all 3\d people\?/ }).waitFor();
+  await again.getByRole('button', { name: 'Don’t send' }).click();
+  assert.ok(await exists(id));
+  await call(main, 'compose.discard', id); await again.close({ runBeforeUnload: false });
+});
+
+test('adding an account explains what went wrong next to the right box', async () => {
+  const server = { host: 'imap.example.com', port: 993, security: 'tls', username: 'me@example.com' };
+  let back = await pretend({ 'accounts.detect': { kind: 'imap', provider: 'Example', config: { imap: server, smtp: { ...server, host: 'smtp.example.com' } } }, 'accounts.addImap': 'fail:That password wasn’t accepted.' });
+  await app.evaluate(({ BrowserWindow }) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('event', { type: 'command', command: 'dialog:add-account' }); });
+  const d = main.locator('dialog[open]');
+  await d.getByLabel('Email address').fill('nope'); await main.keyboard.press('Enter'); await d.getByText('Enter your full email address').waitFor();
+  await d.getByLabel('Email address').fill('me@example.com'); await main.keyboard.press('Enter');
+  await d.getByLabel('Password').fill('wrong'); await main.keyboard.press('Enter');
+  await d.locator('.field', { hasText: 'Password' }).getByText('That password wasn’t accepted.').waitFor();
+  assert.ok(!await d.getByLabel('Server').first().isVisible(), 'server settings stay out of the way');
+  await back(); back = await pretend({ 'accounts.addImap': 'fail:Couldn’t reach imap.example.com. Check the server name.' });
+  await d.getByRole('button', { name: 'Sign in' }).click(); await d.getByText('Couldn’t reach imap.example.com').waitFor();
+  assert.ok(await d.getByLabel('Server').first().isVisible(), 'server settings open when they are the problem');
+  await back(); back = await pretend({ 'accounts.detect': { kind: 'microsoft', provider: 'Microsoft 365', config: {} }, 'accounts.addOAuth': 'never' });
+  await d.getByRole('button', { name: 'Back' }).click(); await d.getByRole('button', { name: 'Continue' }).click();
+  await d.getByRole('button', { name: 'Sign in with Microsoft' }).click(); await d.getByText('Finish signing in in your browser').waitFor();
+  await d.getByRole('button', { name: 'Cancel' }).click(); await d.getByRole('button', { name: 'Sign in with Microsoft' }).waitFor();
+  await main.keyboard.press('Escape'); await back();
+});
+
+test('a message that could not be sent is reported in the main window', async () => {
+  const { w, id } = await open({ mode: 'new', to: [{ name: '', address: 'ana@example.com' }] });
+  await w.getByRole('textbox', { name: 'Subject' }).fill('Stuck'); await w.keyboard.press(`${MOD}+Enter`); await gone(w);
+  const m = await call<object>(main, 'messages.get', id);
+  const back = await pretend({ 'messages.get': { ...m, outbox: { state: 'failed', error: 'The server refused the address ana@example.com.', sendAfter: 0 } } });
+  await app.evaluate(({ BrowserWindow }) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('event', { type: 'folders' }); });
+  await main.getByText('“Stuck” wasn’t sent. The server refused the address ana@example.com.').waitFor();
+  await back(); await call(main, 'compose.recall', id); await call(main, 'compose.discard', id);
+});
+
 test('formatting, links and lists', async () => {
   const { w, id } = await open({ mode: 'new' });
   await text(w).click();
@@ -239,7 +307,7 @@ test('formatting, links and lists', async () => {
 
 test('every dialog opens, takes the focus, and closes with Escape', async () => {
   const inbox = (await folder('inbox'))[0]!, m = await firstMail();
-  const all: [string, object?][] = [['add-account'], ['options'], ['options', { page: 'appearance' }], ['options', { page: 'compose' }], ['rules'], ['rules', { fromMessage: m.id }], ['categories'], ['new-folder', { accountId: inbox.accountId, parentId: null }], ['rename-folder', { id: inbox.id }], ['move-to', { ids: [m.id] }], ['health'], ['shortcuts'], ['about'], ['import'], ['export', { folderId: inbox.id }], ['recipients', {}]];
+  const all: [string, object?][] = [['add-account'], ['options'], ['options', { page: 'appearance' }], ['options', { page: 'compose' }], ['rules'], ['rules', { fromMessage: m.id }], ['categories'], ['new-folder', { accountId: inbox.accountId, parentId: null }], ['rename-folder', { id: inbox.id }], ['move-to', { ids: [m.id] }], ['health'], ['reauth', { accountId: inbox.accountId }], ['shortcuts'], ['about'], ['import'], ['export', { folderId: inbox.id }], ['recipients', {}]];
   for (const [name, props] of all) {
     await app.evaluate(({ BrowserWindow }, c) => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send('event', { type: 'command', command: c }); }, `dialog:${name}${props ? ` ${JSON.stringify(props)}` : ''}`);
     const d = main.locator('dialog[open]'); await d.waitFor();

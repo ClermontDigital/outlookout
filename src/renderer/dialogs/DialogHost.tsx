@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, type ComponentType } from 'react';
 import { on } from '../lib/api.ts';
-import { closeDialog, get, openDialog, useStore } from '../lib/store.ts';
+import { closeDialog, get, openDialog, toast, useStore } from '../lib/store.ts';
 import { AskHost } from './ask.tsx';
 import { useOutboxToasts } from './outbox.ts';
 import '../styles/dialogs.css';
@@ -24,6 +24,8 @@ const isMain = (new URLSearchParams(location.search).get('view') ?? 'main') === 
 function MainOnly() {
   const ready = useStore(s => s.ready);
   useOutboxToasts();
+  // Imports and exports carry on after their dialog is closed, so say when they finish.
+  useEffect(() => on('job', ({ job }) => { if (job.state !== 'running' && !/^(im|ex)port$/.test(get().dialog?.name ?? '')) toast(job.message ?? `${job.label}: ${job.state === 'done' ? 'finished' : job.state === 'failed' ? 'didn’t finish' : 'stopped'}.`, { error: job.state === 'failed', ms: 8000 }); }), []);
   // Nothing to show until there's an account, so start there.
   useEffect(() => { if (ready && !get().dialog && get().accounts.every(a => a.kind === 'local' && !a.email)) openDialog('add-account'); }, [ready]);
   return null;

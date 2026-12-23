@@ -220,6 +220,7 @@ function Compose({ draft }: { draft: Draft }) {
   const title = `${f.subject || 'Untitled'} - Message (HTML)`;
   useEffect(() => { document.title = title; }, [title]);
 
+  const senders = accounts.filter(a => a.email || a.id === f.accountId), manyFrom = senders.length > 1 || showFrom;
   const askLink = () => setPanel({ kind: 'link', text: text.current.linkText(), href: text.current.link()?.getAttribute('href') ?? '' });
   const closePanel = () => { setPanel(null); requestAnimationFrame(() => text.current.restore()); };
   const actions: RibbonActions = {
@@ -235,8 +236,8 @@ function Compose({ draft }: { draft: Draft }) {
     paper: () => { localStorage.setItem('compose-paper', dark ? 'light' : 'dark'); setDark(!dark); },
     save: () => { dirty.current = touched.current = true; void flush().catch(() => {}); }, discard: () => void discard(),
   };
-  const tabs = useMemo(() => composeTabs({ format, ink, marker, importance: f.importance, readReceipt: f.readReceipt, flagged, bcc: showBcc, from: showFrom || accounts.length > 1, signatures: settings.signatures, darkPaper: canDarken ? dark : null, busy: sending }, actions),
-    [format, ink, marker, f.importance, f.readReceipt, f.bcc.length, flagged, showBcc, showFrom, accounts, settings.signatures, canDarken, dark, sending]);
+  const tabs = useMemo(() => composeTabs({ format, ink, marker, importance: f.importance, readReceipt: f.readReceipt, flagged, bcc: showBcc, from: manyFrom, signatures: settings.signatures, darkPaper: canDarken ? dark : null, row: settings.ribbon === 'simplified' }, actions),
+    [format, ink, marker, f.importance, f.readReceipt, f.bcc.length, flagged, showBcc, manyFrom, settings.signatures, canDarken, dark, settings.ribbon]);
 
   const fileMenu = () => {
     const r = document.querySelector('.ribbon-tab.file')!.getBoundingClientRect();
@@ -247,7 +248,7 @@ function Compose({ draft }: { draft: Draft }) {
     ]);
   };
   const row = listed(files, pictures), total = files.reduce((n, a) => n + a.size, 0);
-  const account = accounts.find(a => a.id === f.accountId), senders = accounts.filter(a => a.kind !== 'local' || a.id === f.accountId), manyFrom = senders.length > 1 || showFrom;
+  const account = accounts.find(a => a.id === f.accountId);
   const field = (name: FieldName, next: () => void) => <RecipientField ref={fields[name]} name={name} tokens={f[name]} onChange={t => update({ [name]: t })} onMove={move} onPick={() => choose(name)} onNext={next} />;
   const hasFiles = (e: React.DragEvent) => e.dataTransfer.types.includes('Files');
 

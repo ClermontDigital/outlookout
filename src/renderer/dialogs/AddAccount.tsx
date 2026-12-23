@@ -93,7 +93,7 @@ export function AddAccount({ onClose }: { onClose: () => void }) {
       <Field label="Your name" hint="People see this next to your address when you write to them."><input value={name} onChange={e => setName(e.target.value)} autoComplete="name" /></Field>
       {errors.server && <p className="field-error block" role="alert">{errors.server}</p>}
       <details className="servers" open={manual} onToggle={e => setManual(e.currentTarget.open)}><summary>Server settings</summary>
-        <p className="muted">These are filled in for you. Change them only if your email provider gave you different ones.</p>
+        <p className="muted">{found?.kind === 'unknown' ? 'We don’t know this email provider, so these are our best guess. Your provider’s help pages list the right ones.' : 'These are filled in for you. Change them only if your email provider gave you different ones.'}</p>
         <Server title="Incoming mail (IMAP)" value={config.imap!} onChange={imap => setConfig({ ...config, imap })} /><Server title="Outgoing mail (SMTP)" value={config.smtp!} onChange={smtp => setConfig({ ...config, smtp })} />
       </details>
     </form>;

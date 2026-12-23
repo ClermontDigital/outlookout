@@ -58,7 +58,7 @@ function ThemeMaker({ start, onClose }: { start: Theme | null; onClose: () => vo
   const settings = useStore(s => s.settings);
   const [name, setName] = useState(start?.name ?? 'My theme'), [accent, setAccent] = useState(start?.colors.accent ?? '#7A3E9D'), [base, setBase] = useState<'light' | 'dark'>(start?.base ?? 'light');
   const [own, setOwn] = useState<Partial<ThemeColors>>(start?.colors ?? {}), [all, setAll] = useState(false);
-  const theme = useMemo(() => { const t = themeFromAccent(start?.id ?? 'preview', name, accent, base); return { ...t, colors: { ...t.colors, ...own }, font: start?.font }; }, [name, accent, base, own]);
+  const theme = useMemo(() => { const t = themeFromAccent(start?.id ?? 'preview', name, accent, base); return { ...t, colors: { ...fix(t.colors), ...own }, font: start?.font }; }, [name, accent, base, own]);
   const bad = problems(theme.colors);
   // The whole program wears the theme while it's being made.
   useEffect(() => { applyTheme({ ...settings, theme: theme.id, customThemes: [theme, ...settings.customThemes.filter(t => t.id !== theme.id)] }); }, [theme]);

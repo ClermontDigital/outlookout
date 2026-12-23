@@ -60,7 +60,7 @@ export function Health({ onClose }: { onClose: () => void }) {
         <div><dt>Messages</dt><dd>{count(h.messages)}</dd></div>
         <div><dt>Kept on this computer</dt><dd>{h.messages && h.bodies >= h.messages ? 'All of them' : count(h.bodies)}</dd></div>
         <div><dt>Mailbox size</dt><dd>{bytes(h.indexBytes + h.contentBytes + h.searchBytes)}</dd></div>
-        <div><dt>Last checked</dt><dd title={h.lastCheck ? fullTime(h.lastCheck) : undefined}>{h.lastCheck ? ago(h.lastCheck) : 'Not yet'}</dd></div>
+        <div><dt>Last checked</dt><dd title={h.lastCheck ? fullTime(h.lastCheck) : undefined}>{h.lastCheck ? ago(h.lastCheck).replace(/^j/, 'J') : 'Not yet'}</dd></div>
       </dl>
       <div className="two">
         <section><h3>Mail files</h3>

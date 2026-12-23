@@ -77,6 +77,8 @@ function inlineStyleSheets(html: string): string {
 export function cleanPaste(html: string): string {
   const doc = new DOMParser().parseFromString(html.replace(/<!--StartFragment-->|<!--EndFragment-->/g, ''), 'text/html');
   wordLists(doc);
+  // Copied out of this editor: give web pictures back their address, which clean() then checks like any other.
+  for (const i of doc.querySelectorAll('img[data-remote]')) i.setAttribute('src', i.getAttribute('data-remote')!);
   // Word relies on a style block for "no space between paragraphs".
   for (const p of doc.querySelectorAll<HTMLElement>('p[class^=Mso]')) if (!p.style.margin && !/margin/i.test(p.getAttribute('style') ?? '')) p.style.margin = '0';
   for (const e of doc.querySelectorAll('meta, title, link, script')) e.remove();
