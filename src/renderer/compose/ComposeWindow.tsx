@@ -295,7 +295,7 @@ function Compose({ draft, source }: { draft: Draft; source: MessageDetail | null
           {field('to', () => fields.cc.current?.focus())}
           {field('cc', () => (showBcc ? fields.bcc.current?.focus() : subject.current?.focus()))}
           {showBcc && field('bcc', () => subject.current?.focus())}
-          <div className="cw-row"><label className="cw-label flat" htmlFor="subject">Subject</label><input ref={subject} id="subject" className="bare subject" value={f.subject} spellCheck onChange={e => update({ subject: e.target.value })} onKeyDown={e => { if (e.key === 'Enter' && !mod(e)) { e.preventDefault(); text.current.restore(); } }} /></div>
+          <div className="cw-row"><label className="cw-label flat" htmlFor="subject">Subject</label><input ref={subject} id="subject" dir="auto" className="bare subject" value={f.subject} spellCheck onChange={e => update({ subject: e.target.value })} onKeyDown={e => { if (e.key === 'Enter' && !mod(e)) { e.preventDefault(); text.current.restore(); } }} /></div>
         </div>
       </div>
       {elsewhere.length > 0 && <div className="cw-notice" role="status"><Icon name="info" size={16} /><span>Replies to this message go to {elsewhere.slice(0, 3).join(', ')}{elsewhere.length > 3 ? ` and ${elsewhere.length - 3} more` : ''}, {everyone.some(isSender) ? 'as well as' : 'not'} to the sender.</span></div>}

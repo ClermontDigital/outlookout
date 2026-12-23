@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { direction } from '../../shared/direction.ts';
 import type { Address, AttachmentInfo, MessageDetail, MessageRow } from '../../shared/types.ts';
 import { call, on } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
@@ -82,7 +83,7 @@ const Bar = ({ icon, tone, children }: { icon: string; tone?: 'danger'; children
 function People({ label, all }: { label: string; all: Address[] }) {
   const [open, setOpen] = useState(false), show = open ? all : all.slice(0, 4);
   if (!all.length) return null;
-  return <div className={`mw-people${open ? ' mw-open' : ''}`}><span className="mw-people-label">{label}</span><span className="selectable">{show.map((a, i) => <span key={i} title={a.address}>{nameOf(a)}{i < show.length - 1 ? '; ' : ''}</span>)}</span>
+  return <div className={`mw-people${open ? ' mw-open' : ''}`}><span className="mw-people-label">{label}</span><span className="selectable">{show.map((a, i) => <span key={i} title={a.address}><bdi>{nameOf(a)}</bdi>{i < show.length - 1 ? '; ' : ''}</span>)}</span>
     {all.length > 4 && <button type="button" className="mw-link" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Show less' : `+${all.length - 4} more`}</button>}</div>;
 }
 
@@ -95,7 +96,7 @@ function Attachments({ m }: { m: MessageDetail }) {
   return <div className="mw-attachments" role="group" aria-label={plural(all.length, 'attachment')}>
     {all.map(a => <span key={a.index} className={`mw-attachment${a.blocked ? ' mw-blocked' : ''}`} onContextMenu={e => { e.preventDefault(); openMenu({ x: e.clientX, y: e.clientY }, menu(a)); }}>
       <button type="button" title={a.blocked ? `${a.name}: this type of file could be unsafe, so save it first if you trust it.` : `Open ${a.name}`} onClick={e => a.blocked ? openMenu(e.currentTarget, menu(a)) : open(a)}>
-        <Icon name={a.blocked ? 'shield' : KINDS.find(([r]) => r.test(a.mime))?.[1] ?? 'document'} size={24} /><span><b>{a.name}</b><small>{a.blocked ? 'Save to open' : bytes(a.size)}</small></span></button>
+        <Icon name={a.blocked ? 'shield' : KINDS.find(([r]) => r.test(a.mime))?.[1] ?? 'document'} size={24} /><span><b dir="auto">{a.name}</b><small>{a.blocked ? 'Save to open' : bytes(a.size)}</small></span></button>
       <button type="button" className="mw-more" aria-label={`Choices for ${a.name}`} aria-haspopup="menu" onClick={e => openMenu(e.currentTarget.parentElement!, menu(a))}><Icon name="chevron_down" size={12} /></button></span>)}
     {all.length > 1 && <button type="button" className="mw-link" onClick={() => void save(null)}><Icon name="arrow_download" size={16} /> Save all</button>}
   </div>;
@@ -143,12 +144,12 @@ export function Message({ id, row, onGone }: { id: number; row?: MessageRow; onG
   const respond = [['Reply', 'arrow_reply', 'reply'], ['Reply All', 'arrow_reply_all', 'replyAll'], ['Forward', 'arrow_forward', 'forward']] as const;
   return <article ref={page} className="mw-reading" data-pane="reading" tabIndex={0} aria-label={`${subjectOf(m)}, from ${senderOf(m)}`} onKeyDown={e => readingKey(e, id)}>
     <header className="mw-msg-head">
-      <div className="mw-msg-title"><h1 className="selectable" title={subjectOf(m)}>{subjectOf(m)}</h1>{m.importance === 2 && <span className="mw-is-high" title="High importance"><Icon name="important" filled /></span>}</div>
+      <div className="mw-msg-title"><h1 className="selectable" dir={direction(m.subject)} title={subjectOf(m)}>{subjectOf(m)}</h1>{m.importance === 2 && <span className="mw-is-high" title="High importance"><Icon name="important" filled /></span>}</div>
       {m.categories.length > 0 && <div className="mw-msg-cats">{m.categories.map(n => <Chip key={n} name={n} c={cats.find(c => c.name === n)} />)}</div>}
       <div className="mw-msg-who">
         <Avatar name={senderOf(m)} address={m.fromAddr} size={40} />
         <div className="mw-msg-people">
-          <div className="mw-msg-from selectable" title={m.fromAddr || undefined}><b>{senderOf(m)}</b>{m.fromName && m.fromAddr && <span> &lt;{m.fromAddr}&gt;</span>}</div>
+          <div className="mw-msg-from selectable" title={m.fromAddr || undefined}><b dir={direction(senderOf(m))}>{senderOf(m)}</b>{m.fromName && m.fromAddr && <span> &lt;{m.fromAddr}&gt;</span>}</div>
           {d ? <><People label="To" all={d.toList} /><People label="Cc" all={d.ccList} /><People label="Bcc" all={d.bccList} /></> : <div className="mw-people"><span className="mw-people-label">To</span><span>{m.to}</span></div>}
         </div>
         <div className="mw-msg-side">

@@ -84,6 +84,8 @@
 .mw-row.mw-unread::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--unread); }
 .mw-lines { flex: 1; min-width: 0; display: grid; } .mw-lines > span { display: flex; align-items: center; gap: 6px; min-width: 0; height: 17px; }
 .mw-l1 { font-size: 14px; } .mw-lines > .mw-l1 { height: 20px; } .mw-lines > .mw-l3 { display: block; height: 16px; line-height: 16px; } .mw-from, .mw-subject, .mw-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .mw-preview { color: var(--text3); font-size: 12px; } .mw-row:is(:hover, .mw-sel) .mw-preview { color: var(--text2); }
+/* Names and subjects in Arabic or Hebrew read from the right, but the list keeps its edge on the left. */
+.mw-row [dir] { text-align: left; }
 .mw-row time { flex: none; color: var(--text2); font-size: 12px; } .mw-row.mw-unread :is(.mw-from, .mw-subject) { font-weight: 600; } .mw-row.mw-unread :is(.mw-subject, time) { color: var(--unread); font-weight: 600; } .mw-row em { font-style: normal; color: var(--danger); }
 :root[data-density=compact] .mw-lines > span { height: 15px; } :root[data-density=compact] .mw-lines > .mw-l1 { height: 17px; font-size: 13px; } :root[data-density=compact] .mw-l2 { font-size: 12px; } :root[data-density=compact] .mw-lines > .mw-l3 { height: 14px; line-height: 14px; font-size: 11.5px; }
 :root[data-density=roomy] .mw-lines { row-gap: 3px; }

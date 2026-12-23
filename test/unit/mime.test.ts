@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Worker } from 'node:worker_threads';
-import { bodyDocument, buildMail, hasRemoteImages, htmlToText, innerHtml, parseMail, summarize } from '../../src/engine/mime.ts';
+import { bodyDocument, buildMail, hasRemoteImages, htmlToText, innerHtml, parseMail, summarize, withDirections } from '../../src/engine/mime.ts';
+import { direction } from '../../src/shared/direction.ts';
 import { readMailto } from '../../src/engine/compose.ts';
 import { canOpen, fileName } from '../../src/shared/unsafe.ts';
 
@@ -52,6 +53,26 @@ test('mailto links fill in a message but cannot attach files or inject markup', 
   assert.deepEqual([m.to![0]!.address, m.subject, m.cc![0]!.address], ['kim@example.com', 'Hi there', 'a@example.com']); assert.doesNotMatch(m.html!, /<img/); assert.equal('attach' in m, false);
 });
 test('odd or broken mail never throws', async () => { for (const b of ['', '\0\0\0', 'no headers', 'Content-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\n', 'From: =?bad?x?=\r\nDate: nonsense\r\n\r\n', 'Subject: ' + 'a'.repeat(1e5) + '\r\n\r\nx']) { const s = await summarize(Buffer.from(b)); assert.ok(Number.isFinite(s.received)); } });
+test('Arabic and Hebrew mail reads from the right, unless the sender said otherwise', async () => {
+  const body = async (s: string) => innerHtml(await html(s)).body, free = async (s: string) => bodyDocument(await html(s), 1, {}).includes('unicode-bidi:plaintext}:where');
+  assert.equal(await body('<p>שלום לכולם!</p><p>Hello</p>'), '<div dir="auto"><p>שלום לכולם!</p><p>Hello</p></div>'); assert.ok(await free('<p>שלום</p>')); assert.ok(await free('<p>&#1513;&#1500;</p>'));
+  // Said by the sender: kept, also when it stood on a tag that is left out.
+  for (const s of ['<html dir="rtl"><body><p>שלום</p></body></html>', '<html><body dir=RTL><p>שלום</p></body></html>', '<html><body style="margin:0; direction : rtl"><p>שלום</p></body></html>']) { assert.match(await body(s), /^<div dir="rtl">/, s); assert.ok(!await free(s)); }
+  for (const s of ['<p dir="ltr">שלום</p>', '<p style="direction:ltr">שלום</p>', '<style>p{direction:rtl}</style><p>שלום</p>']) { assert.doesNotMatch(await body(s), /^<div dir/, s); assert.ok(!await free(s), s); }
+  assert.ok(await free('<div style="display:flex;flex-direction:column"><p>שלום</p></div>'), 'how boxes are laid out is something else');
+  assert.doesNotMatch(await body('<body dir="rtl&quot; onclick=x"><p>x</p></body>'), /onclick|dir=/);
+  // Everything else stays exactly as it was.
+  assert.equal(await body('<p>Hello, how are you?</p>'), '<p>Hello, how are you?</p>');
+});
+test('mail that is sent says which paragraphs read from the right', () => {
+  assert.equal(withDirections('<p>Hello</p><ul><li>one</li></ul>'), '<p>Hello</p><ul><li>one</li></ul>');
+  assert.equal(withDirections('<p class="x">שלום, <b>Ana</b></p><p>Hello</p><p>12:30</p>'), '<p dir="rtl" class="x">שלום, <b>Ana</b></p><p dir="ltr">Hello</p><p>12:30</p>');
+  assert.equal(withDirections('<ul><li>אחת</li><li>two</li></ul>'), '<ul dir="rtl"><li dir="rtl">אחת</li><li dir="ltr">two</li></ul>');
+  assert.equal(withDirections('<p>שלום</p><div dir="ltr"><p>Quoted שלום</p></div>'), '<p dir="rtl">שלום</p><div dir="ltr"><p>Quoted שלום</p></div>', 'a quoted message is left alone');
+});
+test('a subject reads by its own first letter, not by that of Re:', () => {
+  for (const [s, d] of [['Re: שלום Ana', 'rtl'], ['RE: FW: [3] مرحبا', 'rtl'], ['Fwd: Hello שלום', 'ltr'], ['Reply: שלום', 'ltr'], ['12:30 !', undefined], ['', undefined]] as const) assert.equal(direction(s), d, s);
+});
 test('text extraction', () => assert.equal(htmlToText('<style>x{}</style><p>One&nbsp;two</p><div>Three<br>Four &amp; five&#33;</div>'), 'One two\nThree\nFour & five!'));
 
 test('what is left when something is taken out never makes a new tag', async () => {
@@ -103,3 +124,7 @@ for (const [what, h] of Object.entries({
   'openings': many('<'), 'line breaks that never close': many('<br'), 'comments that never close': many('<!--'), 'page starts': many('<body'), 'styles that never close': many('<style>'), 'objects that never close': many('<object>'), 'quotes that never close': many(`<a b="'`), 'pictures that never close': many('<img '),
   'a gap before an address': `<img src=${gap}>`, 'a gap inside a style': `<p style="background:url(${gap}">`, 'a gap between colours': `<p style="background:x${gap}y">`, 'a gap before a colour': `<td bgcolor=${gap}>`, 'dots and spaces': `a${many('. ')}x`,
 })) test(`made to be slow: ${what}`, () => quickly(h));
+test('made to be slow: a deeply nested message that is answered in Hebrew', () => {
+  const deep = 60_000, html = `<p>שלום</p>${'<div>x'.repeat(deep)}${'</p>'.repeat(deep)}${'</div>y'.repeat(deep)}`, start = performance.now();
+  assert.match(withDirections(html), /^<p dir="rtl">/); assert.ok(performance.now() - start < 3000, `${Math.round(performance.now() - start)} ms`);
+});

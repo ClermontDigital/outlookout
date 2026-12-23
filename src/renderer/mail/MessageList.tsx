@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import { direction } from '../../shared/direction.ts';
 import type { Category, MessageRow, MessageSort } from '../../shared/types.ts';
 import { mod } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
@@ -43,14 +44,14 @@ const Row = memo(function Row({ m, index, total, y, h, wide, selected, cursor, a
   return <div id={`m-${m.id}`} data-index={index} role="option" aria-selected={selected} aria-posinset={index + 1} aria-setsize={total} aria-label={label}
     className={`mw-row${wide ? ' mw-wide' : ''}${m.isRead ? '' : ' mw-unread'}${selected ? ' mw-sel' : ''}${cursor ? ' mw-cursor' : ''}`} style={{ top: y, height: h }} draggable>
     {wide ? <>
-      <span className="mw-c-marks">{marks}</span><span className="mw-c-from">{who}</span><span className="mw-c-subject"><span><b>{subjectOf(m)}</b> <span className="mw-preview">{m.preview}</span></span><span className="mw-c-cats">{chips}</span></span>
+      <span className="mw-c-marks">{marks}</span><span className="mw-c-from" dir={direction(who)}>{who}</span><span className="mw-c-subject"><span dir={direction(m.subject)}><b>{subjectOf(m)}</b> <bdi className="mw-preview">{m.preview}</bdi></span><span className="mw-c-cats">{chips}</span></span>
       <span className="mw-c-date mw-num">{wideTime(m.received)}</span><span className="mw-c-size mw-num">{bytes(m.size)}</span><span className="mw-c-flag">{flag}</span>
     </> : <>
       {avatar && <Avatar name={who} address={toMe ? m.to : m.fromAddr} size={34} />}
       <span className="mw-lines">
-        <span className="mw-l1"><span className="mw-from">{who}</span><span className="mw-marks">{marks}{flag}</span></span>
-        <span className="mw-l2"><span className="mw-subject">{m.isDraft && <em>[Draft] </em>}{subjectOf(m)}</span>{chips.length > 0 && <span className="mw-dots">{chips}</span>}<time className="mw-num" title={fullTime(m.received)}>{listTime(m.received)}</time></span>
-        <span className="mw-l3 mw-preview">{m.preview || <>&nbsp;</>}</span>
+        <span className="mw-l1"><span className="mw-from" dir={direction(who)}>{who}</span><span className="mw-marks">{marks}{flag}</span></span>
+        <span className="mw-l2"><span className="mw-subject" dir={direction(m.subject)}>{m.isDraft && <em>[Draft] </em>}{subjectOf(m)}</span>{chips.length > 0 && <span className="mw-dots">{chips}</span>}<time className="mw-num" title={fullTime(m.received)}>{listTime(m.received)}</time></span>
+        <span className="mw-l3 mw-preview" dir={direction(m.preview)}>{m.preview || <>&nbsp;</>}</span>
       </span></>}
     <span className="mw-quick">{quick(m.isRead ? 'Mark as unread' : 'Mark as read', m.isRead ? 'mail_unread' : 'mail_read', () => act.setRead(t, !m.isRead))}
       {quick(m.flag === 1 ? 'Mark complete' : 'Flag this message', 'flag', () => act.cycleFlag(t), m.flag === 1, m.flag === 1 ? 'mw-is-flag' : '')}{quick('Delete', 'delete', () => void act.remove(t))}</span>

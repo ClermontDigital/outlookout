@@ -104,4 +104,19 @@ test('F4 finds words in the open message', async () => {
   await call('compose.discard', id);
 });
 
+test('Arabic and Hebrew read from the right: in the list, the message and while writing', async () => {
+  const id = await show('Re: מה שלומך, Ana?', '<p>שלום לכולם, מה שלומכם?</p><p>Hello there.</p>');
+  /** Where the letters of an element start and end, against the box they are in: more room on the left means they stand on the right. */
+  const side = (e: Element) => { const r = document.createRange(); r.selectNodeContents(e); const t = r.getBoundingClientRect(), b = e.getBoundingClientRect(); return t.left - b.left > b.right - t.right + 40 ? 'right' : 'left'; };
+  const lines = () => frame().locator('p').evaluateAll(all => all.map(e => { const r = document.createRange(); r.selectNodeContents(e); const t = r.getBoundingClientRect(), b = e.getBoundingClientRect(); return t.left - b.left > b.right - t.right + 40 ? 'right' : 'left'; }));
+  assert.deepEqual(await lines(), ['right', 'left']);
+  assert.equal(await page.locator('h1', { hasText: 'שלומך' }).getAttribute('dir'), 'rtl'); assert.equal(await page.locator('h1', { hasText: 'שלומך' }).evaluate(side), 'right');
+  const subject = page.locator('.mw-row.mw-sel .mw-subject'); assert.equal(await subject.getAttribute('dir'), 'rtl'); assert.equal(await subject.evaluate(side), 'left', 'the list keeps its edge');
+  const [w] = await Promise.all([app.waitForEvent('window'), call('host.openCompose', id)]); await w.locator('.cw-page p').first().waitFor();
+  const written = () => w.locator('.cw-page p').evaluateAll(all => all.map(e => { const r = document.createRange(); r.selectNodeContents(e); const t = r.getBoundingClientRect(), b = e.getBoundingClientRect(); return t.left - b.left > b.right - t.right + 40 ? 'right' : 'left'; }));
+  assert.deepEqual(await written(), ['right', 'left']); assert.equal(await w.locator('#subject').evaluate(e => getComputedStyle(e).direction), 'ltr', 'Re: comes first in the box itself');
+  await w.locator('#subject').fill('שלום'); assert.equal(await w.locator('#subject').evaluate(e => getComputedStyle(e).direction), 'rtl');
+  await w.close({ runBeforeUnload: false }); await call('compose.discard', id);
+});
+
 test('nothing went wrong behind the scenes', () => assert.deepEqual(problems, []));
