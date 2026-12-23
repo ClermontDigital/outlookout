@@ -258,6 +258,7 @@ export function createEngine(o: EngineOptions) {
     'compose.create': i => composer.create(i), 'compose.load': id => composer.load(id), 'compose.save': d => composer.save(d), 'compose.attach': (id, f) => composer.attach(id, f), 'compose.detach': (id, f) => composer.detach(id, f),
     'compose.send': id => composer.send(id), 'compose.recall': id => composer.recall(id), 'compose.close': id => { const p: Promise<void> = composer.close(id).catch(fatal).finally(() => closing.delete(p)); closing.add(p); }, 'compose.discard': id => composer.discard(id),
     'compose.retry': id => { store.db.run("UPDATE outbox SET state='queued', error=NULL, attempts=0, send_after=? WHERE message_id=? AND state<>'sending'", Date.now(), id); store.onChange({ body: id }); },
+    'outbox.unsent': async () => { await composer.queued(); return store.unsent(); }, 'outbox.sendNow': () => store.sendNow(),
 
     'attachments.read': async (id, i) => { const p = await need(id, p => p.parts[i]); if (!p) throw new Error('That attachment could not be found.'); return { name: p.name, mime: p.mime, data: p.data }; },
     'body.html': (id, opts) => need(id, p => {

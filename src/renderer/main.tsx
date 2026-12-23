@@ -11,10 +11,11 @@ if (/^#[0-9a-f]{6}$/i.test(page)) document.documentElement.style.setProperty('--
 const MainWindow = lazy(() => import('./mail/MainWindow.tsx'));
 const ComposeWindow = lazy(() => import('./compose/ComposeWindow.tsx'));
 const MessageWindow = lazy(() => import('./mail/MessageWindow.tsx'));
+const QuitWindow = lazy(() => import('./dialogs/Quit.tsx'));
 
 createRoot(document.getElementById('root')!).render(<StrictMode>
   <Suspense fallback={null}>
-    {view === 'compose' ? <ComposeWindow id={id} /> : view === 'message' ? <MessageWindow id={id} /> : <MainWindow />}
+    {view === 'compose' ? <ComposeWindow id={id} /> : view === 'message' ? <MessageWindow id={id} /> : view === 'quit' ? <QuitWindow /> : <MainWindow />}
   </Suspense>
   <MenuHost />
 </StrictMode>);

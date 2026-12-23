@@ -82,3 +82,10 @@
 @media (max-width: 720px) { .backstage { grid-template-columns: 140px 1fr; } .backstage > main { padding: 40px 20px; } }
 
 .cw .toasts { position: fixed; left: 50%; bottom: 34px; z-index: 800; display: grid; gap: 8px; translate: -50% 0; } .cw .toast { display: flex; align-items: center; gap: 10px; max-width: min(560px, calc(100vw - 32px)); padding: 8px 8px 8px 14px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--ribbon-bg); color: var(--text); box-shadow: 0 8px 24px rgb(0 0 0 / .25); } .cw .toast.error > svg { flex: none; color: var(--danger); } .cw .toast button:not(.icon-btn) { border: 0; background: none; color: var(--link); font-weight: 600; }
+
+/* The question about unsent mail when quitting, in a small window of its own */
+.quit { display: grid; grid-template-rows: 40px minmax(0, 1fr) auto; height: 100%; background: var(--ribbon-bg); color: var(--text); }
+.quit-bar { display: grid; place-items: center; background: var(--title-bg); color: var(--title-fg); -webkit-app-region: drag; }
+.quit-body { display: flex; gap: 16px; padding: 20px 20px 12px; overflow: auto; } .quit-body > svg { flex: none; color: var(--accent); } .quit-body > div { flex: 1; min-width: 0; }
+.quit h1 { margin-bottom: 8px; font: 600 18px/1.3 var(--font-brand); } .quit ul { margin-bottom: 10px; } .quit li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.6; } .quit p + p { margin-top: 8px; } .quit p { line-height: 1.5; }
+.quit progress { width: 100%; height: 8px; margin: 4px 0 8px; accent-color: var(--accent); } .quit .quit-trouble li { white-space: normal; }

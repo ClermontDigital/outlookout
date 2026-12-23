@@ -173,6 +173,8 @@ export class Composer {
     store.onChange({ messages: [m.folderId], folders: true });
   }
 
+  /** Resolves once everything someone pressed Send on is in the Outbox. */
+  async queued() { await Promise.allSettled(this.sending.values()); }
   /** Pressing Send twice sends once. */
   send(id: number): Promise<{ outboxId: number; sendAfter: number }> {
     let p = this.sending.get(id);

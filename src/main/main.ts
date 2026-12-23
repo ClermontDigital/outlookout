@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { APP_ID, APP_NAME } from '../shared/brand.ts';
 import type { EngineApi, Handlers, HostApi, Method } from '../shared/api.ts';
-import type { LookoutEvent } from '../shared/types.ts';
+import type { LookoutEvent, Unsent } from '../shared/types.ts';
 import { canOpen, fileName } from '../shared/unsafe.ts';
 import { EngineHost } from './engine-host.ts';
 
@@ -35,6 +35,8 @@ const APP_ORIGIN = 'lookout://app';
 const windows = new Map<string, BrowserWindow>();
 let main: BrowserWindow | null = null;
 let quitting = false;
+/** Everything is closing, and nobody has anything left to say about it. */
+let leaving = false;
 
 // ---- one copy at a time: two processes must never share a mail store ---------------------------
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -113,7 +115,11 @@ function createMain() {
   main = createWindow('main', {}, { width: b.width, height: b.height, x: b.x, y: b.y, minWidth: 820, minHeight: 520 });
   if (b.maximized) main.maximize();
   const w = main;
-  w.on('close', () => { try { writeFileSync(boundsFile, JSON.stringify({ ...w.getNormalBounds(), maximized: w.isMaximized() })); } catch { /* cosmetic only */ } });
+  w.on('close', e => {
+    // Closing the last window quits. If there is something to ask first, better while it's still there.
+    if (!mac && !leaving && BrowserWindow.getAllWindows().every(x => x === w || x === asking)) { e.preventDefault(); app.quit(); return; }
+    try { writeFileSync(boundsFile, JSON.stringify({ ...w.getNormalBounds(), maximized: w.isMaximized() })); } catch { /* cosmetic only */ }
+  });
   w.on('closed', () => { main = null; });
   // Windows is shutting down and won't wait for an ordinary goodbye.
   w.on('session-end', () => { void engine.stop(); });
@@ -213,6 +219,7 @@ const host: Handlers<HostApi> = {
     w.on('closed', () => windows.delete(key));
   },
   'host.compose': async input => { const d = await engine.call('compose.create', [input]) as { id: number }; await host['host.openCompose'](d.id); },
+  'host.quit': go => { if (asking && caller.getStore() === asking.webContents) answer?.(go); },
   'host.closeWindow': () => { sender()?.close(); },
   'host.edit': action => { const c = caller.getStore(); if (c && ['cut', 'copy', 'paste', 'pasteAndMatchStyle'].includes(action)) c[action](); },
   'host.openLink': url => openLink(url),
@@ -324,6 +331,9 @@ function start() {
   });
   engine.start();
   createMain();
+  const down = () => { goingDown = performance.now(); answer?.(true); };
+  powerMonitor.on('shutdown', down);
+  for (const s of ['SIGTERM', 'SIGHUP', 'SIGINT'] as const) process.on(s, () => { down(); app.quit(); });
   powerMonitor.on('resume', () => { void engine.call('sync.now', []).catch(() => {}); });
   setInterval(() => { if (net.isOnline() !== online) { online = !online; if (online) void engine.call('sync.now', []).catch(() => {}); } }, 5000);
   const mailto = process.argv.find(a => a.startsWith('mailto:'));
@@ -357,14 +367,38 @@ function buildMenu() {
 
 app.on('activate', focusMain);
 app.on('window-all-closed', () => { if (!mac) app.quit(); });
+let asking: BrowserWindow | null = null, answer: ((go: boolean) => void) | null = null, goingDown = -Infinity;
+/**
+ * Mail that hasn't left yet is worth a question, also when it could still be pulled back. Not while the computer is shutting down or
+ * someone is logging out: that would hold it up, and the mail goes at the next start. An engine in trouble holds nobody up either.
+ */
+async function mayQuit(): Promise<boolean> {
+  if (performance.now() - goingDown < 60_000) return true; // someone may have called the shutdown off since
+  const unsent = await Promise.race([engine.call('outbox.unsent', []) as Promise<Unsent[]>, new Promise<null>(r => setTimeout(r, 2000, null))]).catch(() => null);
+  if (!unsent?.length) return true;
+  const go = await new Promise<boolean>(done => {
+    const parent = main && !main.isMinimized() ? main : undefined, box = { width: 480, height: 300 }, at = parent?.getBounds();
+    answer = done;
+    asking = createWindow('quit', {}, { ...box, ...(at ? { parent, x: Math.round(at.x + (at.width - box.width) / 2), y: Math.round(at.y + (at.height - box.height) / 3) } : {}), resizable: false, minimizable: false, maximizable: false, fullscreenable: false });
+    asking.on('closed', () => done(false)); asking.webContents.on('render-process-gone', () => done(true));
+  });
+  answer = null;
+  if (!go) {
+    if (!mac && BrowserWindow.getAllWindows().every(w => w === asking)) createMain(); // or closing this one would quit after all
+    const w = asking!; asking = null; if (!w.isDestroyed()) w.close();
+  }
+  return go;
+}
 let closedProperly = false;
 app.on('before-quit', e => {
   if (closedProperly) return;
   // Also when asked again while this is going on: closing the last window does that by itself on Windows.
   e.preventDefault();
-  if (quitting) return;
+  if (quitting) { if (arg('hidden') === undefined && asking && !asking.isDestroyed()) asking.focus(); return; }
   quitting = true;
   void (async () => {
+    if (!await mayQuit()) { quitting = false; return; }
+    leaving = true;
     // Give compose windows the chance to save, then let the engine close its files properly.
     const open = BrowserWindow.getAllWindows();
     const closed = Promise.all(open.map(w => new Promise<void>(r => w.once('closed', () => r()))));

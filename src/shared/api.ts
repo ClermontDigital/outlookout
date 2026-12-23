@@ -63,6 +63,11 @@ export interface EngineApi {
   'compose.close': (id: number) => void;
   'compose.discard': (id: number) => void;
 
+  /** What would stay behind if Lookout closed now. Leaves out mail waiting for a time someone chose, and mail that was refused. */
+  'outbox.unsent': () => Promise<T.Unsent[]>;
+  /** Sends that mail now, without the wait in which it can be pulled back. */
+  'outbox.sendNow': () => void;
+
   'attachments.read': (messageId: number, index: number) => Promise<{ name: string; mime: string; data: Uint8Array }>;
   'body.html': (messageId: number, opts: { images?: boolean; dark?: boolean; print?: boolean }) => Promise<string>;
   'body.part': (messageId: number, cid: string) => Promise<{ mime: string; data: Uint8Array } | null>;
@@ -110,6 +115,8 @@ export interface HostApi {
   'host.openMessage': (id: number) => void;
   /** Opens a new, reply or forward window in one step. */
   'host.compose': (input: { mode: T.ComposeMode; sourceId?: number; accountId?: string; mailto?: string; to?: T.Address[] }) => Promise<void>;
+  /** The answer to the question about unsent mail: quit now, or carry on. */
+  'host.quit': (go: boolean) => void;
   /** Closes the window that asked. */
   'host.closeWindow': () => void;
   /** Clipboard actions for ribbon buttons; pages have no clipboard access of their own. */
