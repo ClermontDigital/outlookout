@@ -38,16 +38,18 @@
 /* Small things that turn up in place */
 .mw-line, .mw-infobar, .cw-notice, .mw-engine-banner { animation: m-drop var(--t2) var(--out); }
 .mw-attachment, .cw-files > li, .cw-token { animation: m-pop var(--t2) var(--out); }
+/* What a message already had when it was opened is just there, and "Adding…" only shows if it takes a moment. */
+.cw-files > .there, .cw-token.there { animation: none; } .cw-files > .busy { animation: m-fade var(--t2) linear 250ms backwards; }
 .mw-row:hover > .mw-quick, .cw-drop { animation: m-fade var(--t1) linear; }
 .mw-twist > svg, .mw-group > svg:first-child { transition: rotate var(--t2) var(--out); }
 :is(.mw-line[aria-expanded=true] > .mw-twist, .mw-group[aria-expanded=true]) > svg:first-child { rotate: 90deg; }
 
 /* Colours under the pointer ease in instead of snapping, and buttons give slightly when pressed. Message rows are left
    out on purpose: in a list that is scrolled and arrowed through all day, the highlight has to be instant. */
-.btn, .icon-btn, .rb, .menu-item, .ribbon-tab, .mw-line, .mod-nav, .mw-app-bar > button, .tile, .card, .cal-views button, .options nav button, .backstage > nav button, input, select, textarea {
+.btn, .icon-btn, .rb, .cw-send, .menu-item, .ribbon-tab, .mw-line, .mod-nav, .mw-app-bar > button, .tile, .card, .cal-views button, .options nav button, .backstage > nav button, input, select, textarea {
   transition: background-color var(--t1), border-color var(--t1), color var(--t1), opacity var(--t1), box-shadow var(--t1), scale var(--t1) var(--out);
 }
-:is(.btn, .icon-btn, .rb, .mw-app-bar > button):active:not(:disabled) { scale: .95; }
+:is(.btn, .icon-btn, .rb, .cw-send, .mw-app-bar > button):active:not(:disabled) { scale: .95; }
 
 /* The mark on the current tab slides to the next one. */
 .ribbon-tabs > [role=tablist], .mw-app-bar, .mw-list-tabs { position: relative; anchor-scope: --here; }
