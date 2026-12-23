@@ -33,7 +33,7 @@ class MailList {
   private epoch = 0; private gen = 0; private picks = 0;
   private wanted: number | null = null;
   private held: number | null = null; private stale = false;
-  private refreshing = false; private again = false; private timer = 0;
+  private refreshing = false; private again = false; private retries = 0; private timer = 0;
   private version = 0; private listeners = new Set<() => void>();
 
   subscribe = (l: () => void) => { this.listeners.add(l); return () => { this.listeners.delete(l); }; };
@@ -149,8 +149,8 @@ class MailList {
         else this.cursor = layout.total ? { row: Math.min(old, layout.total - 1) } : null;
       } else if (focused === null && !get().selection.length && layout.total && !q.search && !this.cursor) void this.pick({ row: 0 }, 'only', undefined, true);
       if (anchor && this.anchor === anchor) { const i = anchor.id === focused ? cur : anc; this.anchor = i >= 0 ? { id: anchor.id, index: i } : null; }
-      this.ensure(); this.emit();
-    } catch { /* The engine is restarting; its 'ready' event brings us back here. */ }
+      this.retries = 0; this.ensure(); this.emit();
+    } catch { if (this.retries++ < 5) setTimeout(() => this.changed(), 1000 * this.retries); /* Keep showing the last good list meanwhile. */ }
     finally { this.refreshing = false; if (this.again) { this.again = false; this.changed(); } }
   }
 
