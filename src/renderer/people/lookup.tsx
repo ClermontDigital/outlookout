@@ -77,7 +77,7 @@ const FULL_LIST = 12;
  * there may be another. Nor is a name that shows a different address than its own.
  */
 export async function checkName(name: string, more: (near: Found[]) => void = () => {}): Promise<Checked> {
-  const typed = name.replace(/^["']+|["']+$/g, ''), named = (a: Found) => inFull(a.name) === inFull(typed);
+  const typed = name.replace(/^["']+|["']+$/g, '').replace(/\s+/g, ' ').trim(), named = (a: Found) => inFull(a.name) === inFull(typed);
   const pick = (all: Found[], complete: boolean): Checked => {
     const exact = all.filter(named), who = [...exact, ...all.filter(a => !exact.includes(a))], one = exact.length === 1 || all.length === 1;
     return { who, sure: complete && one && !misleads(who[0]!) ? exact.length ? 'full' : 'part' : null };

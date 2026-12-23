@@ -5,12 +5,19 @@ import type { Contact, Draft } from '../../src/shared/types.ts';
 import { launch } from './app.ts';
 
 // Looking people up in the organisation's directory, wherever people are typed or looked at. The sample company has a few that aren't in the contacts.
+// Who a message then goes to is in recipients.test.ts.
+/** Microsoft seldom tells more than names and addresses. This is what it looks like where it does. */
+const MORE: Record<string, { title: string; department: string; office: string; phone: string }> = Object.fromEntries(([
+  ['adelaide', 'Accounts and Payroll', 'Office', 'Corrigal, upstairs', '(02) 5550 0141'], ['jonah', 'Hydrographic Surveyor', 'Field', 'Port Merrin', '0491 575 789'], ['priya', 'Survey Manager', 'Operations', 'Corrigal, upstairs', '0491 570 158'],
+  ['kit', 'Field Technician', 'Field', 'Corrigal, the shed', '0491 576 398'], ['kit.lambourne', 'Contracts Lawyer', 'Office', 'Port Merrin', '(02) 5550 0153'], ['layla', 'Remote Sensing Analyst', 'Drafting', 'Port Merrin', '0491 576 801'],
+  ['zoltan', 'Acting Regional Manager, Coastal and Estuarine Surveys, Pipelines, Easements and Native Vegetation', 'Coastal Surveys and Environmental Compliance', 'Port Merrin', '0491 577 426'],
+] as const).map(([who, title, department, office, phone]) => [`${who}@harrowfinch.example`, { title, department, office, phone }]));
 let app: ElectronApplication, page: Page;
 const problems: string[] = [];
 const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.outlookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
 const until = async (what: string, fn: () => Promise<unknown>, ms = 30_000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 60))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
 /** What the engine says differently from now on: wait: how long a search takes; can: whether looking people up is allowed; offline: it finds nobody. */
-interface Odd { wait?: number; can?: 'ask' | 'no'; allowing?: boolean; asked: string[] }
+interface Odd { /** Only names and addresses, as is usual. */ basic?: boolean; wait?: number; can?: 'ask' | 'no'; allowing?: boolean; asked: string[] }
 const odd = (how: Omit<Odd, 'asked'> = {}) => app.evaluate((_, how) => { const g = globalThis as { odd?: Odd }; g.odd = { ...how, asked: [] }; }, how);
 const asked = () => app.evaluate(() => (globalThis as { odd?: Odd }).odd!.asked);
 const allow = () => app.evaluate(() => { const o = (globalThis as { odd?: Odd }).odd!; o.can = undefined; o.allowing = false; });
@@ -18,7 +25,7 @@ const allow = () => app.evaluate(() => { const o = (globalThis as { odd?: Odd })
 before(async () => {
   ({ app, page } = await launch()); page.on('pageerror', e => problems.push(e.message));
   await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor(); await call('settings.set', { animations: false });
-  await app.evaluate(({ ipcMain }) => {
+  await app.evaluate(({ ipcMain }, more) => {
     type Handler = (e: unknown, method: string, args: unknown[]) => unknown;
     const g = globalThis as { odd?: Odd }; g.odd = { asked: [] };
     const real = (ipcMain as unknown as { _invokeHandlers: Map<string, Handler> })._invokeHandlers.get('call')!, rest = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -30,9 +37,12 @@ before(async () => {
       if (method === 'accounts.allow') { o.allowing = true; while (o.allowing) await rest(20); if (o.can) throw new Error('Signing in was cancelled.'); return null; }
       if (method === 'accounts.cancelSignIn') { o.allowing = false; return null; }
       if (method.startsWith('directory.') && o.wait) await rest(o.wait);
-      return real(e, method, args);
+      const r = await real(e, method, args), tell = (p: { address: string } | null) => { const m = p && !o.basic && more[p.address]; return m ? { ...p, ...m, company: 'Harrow & Finch Surveyors', phones: [{ label: m.phone.startsWith('(') ? 'Work' : 'Mobile', number: m.phone }] } : p; };
+      if (method === 'directory.person') return tell(r as { address: string } | null);
+      if (method === 'directory.search') { const a = r as { people: { address: string }[] }; return { ...a, people: a.people.map(tell) }; }
+      return r;
     });
-  });
+  }, MORE);
 });
 beforeEach(() => odd());
 afterEach(async () => { for (let i = 0; i < 3 && await page.getByRole('dialog').count(); i++) await page.keyboard.press('Escape'); });
@@ -105,7 +115,10 @@ test('the address book shows everyone at the company, with what they do, and is 
   const book = dialog().getByRole('combobox', { name: 'Address book', exact: true }), rows = dialog().locator('.names [role=option]');
   await rows.first().waitFor(); await book.selectOption({ label: 'Global Address List – harrowfinch.example' });
   await rows.filter({ hasText: 'Adelaide Brisco' }).waitFor(); assert.deepEqual((await dialog().locator('.names-head span').allInnerTexts()).filter(Boolean), ['Name', 'Title', 'Department', 'Office', 'Phone', 'Email']);
-  const search = dialog().getByLabel('Search the Global Address List'); await search.fill('zolt'); await until('one row', async () => (await rows.count()) === 1);
+  const search = dialog().getByLabel('Search the Global Address List');
+  // Nothing but names and addresses, as is usual: then there are no empty columns.
+  await odd({ basic: true }); await search.fill('kit'); await until('two columns', async () => (await dialog().locator('.names-head span').allInnerTexts()).filter(Boolean).join() === 'Name,Email'); await odd();
+  await search.fill('zolt'); await until('one row', async () => (await rows.count()) === 1);
   // A very long title stays within the window.
   const [r, d] = [(await rows.first().boundingBox())!, (await dialog().boundingBox())!]; assert.ok(r.height < 60 && r.x + r.width <= d.x + d.width, JSON.stringify([r, d]));
   await search.focus(); await search.press('ArrowDown'); assert.equal(await rows.first().getAttribute('aria-selected'), 'true');

@@ -221,8 +221,11 @@ onDone: (r: Record<FieldName, Address[]>) => {
     } finally { busy.current = false; }
   };
   /** Whether the message can go as it is. Asks about what looks forgotten. */
+  const asking = useRef(false);
+  useEffect(() => { if (notice && asking.current) { asking.current = false; document.querySelector<HTMLElement>('.cw-token.many')?.focus(); } }, [notice]); // once the name is there to be clicked
   const ready = async (): Promise<boolean> => {
     await arrived();
+    setNotice('');
     const since = Date.now(), all = Object.values(fields).flatMap(r => r.current ?? []), CHECKING = 'Checking names…', slow = setTimeout(() => setStatus(CHECKING), 250);
     await Promise.all(all.map(f => f.commit(true)));
     for (let more; (more = lookingUp());) await more;
@@ -234,7 +237,7 @@ onDone: (r: Record<FieldName, Address[]>) => {
     if (told) {
       // They have been told about those now, so sending again is a yes.
       if (guessed.length) { const known = (l: Token[]) => l.map(t => guessed.includes(t) ? { ...t, guess: undefined } : t); update({ to: known(v.to), cc: known(v.cc), bcc: known(v.bcc) }); }
-      setNotice(told); document.querySelector<HTMLElement>('.cw-token.many')?.focus();
+      asking.current = true; setNotice(told);
       return false;
     }
     if (!people.length) { setNotice('Add at least one person to To, Cc or Bcc, then send again.'); fields.to.current?.focus(); return false; }

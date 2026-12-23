@@ -64,7 +64,7 @@ export function AddressBook({ field = 'to', to = [], cc = [], bcc = [], onDone, 
     return () => { clearTimeout(t); line.stop(); };
   }, [q, source, again, line]);
 
-  const turnTo = (id: string) => { localStorage.setItem(LAST, id); setPlace(id); setRows(null); setTotal(0); setPicked(new Set()); setError(''); setSaid(''); };
+  const turnTo = (id: string) => { if (id === place) return; localStorage.setItem(LAST, id); setPlace(id); setRows(null); setTotal(0); setPicked(new Set()); setError(''); setSaid(''); };
   const chosen = () => (rows ?? []).filter(r => picked.has(r.address)), people = (some: Row[]) => some.flatMap((r): Address[] => r.members ?? [{ name: r.name, address: r.address }]);
   const add = (f: FieldName, some = chosen()) => {
     const all = people(some), now = parseList(lists[f]).filter(a => a.address), fresh = all.filter((c, i) => !now.some(a => same(a, c)) && all.findIndex(a => same(a, c)) === i);
