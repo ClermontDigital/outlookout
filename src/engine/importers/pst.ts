@@ -1,13 +1,13 @@
 import path from 'node:path';
 import type { Row } from '../store/db.ts';
-import { count, Intake, list, type Run } from './intake.ts';
+import { count, guard, Intake, list, type Run } from './intake.ts';
 import type { MailStore } from '../store/mailstore.ts';
 import { DAMAGED, type PstItem } from './pst-items.ts';
 import { streamPst, type StreamItem } from './worker-client.ts';
 
 /** What came of importing one file. */
-export interface Tally { messages: number; events: number; contacts: number; tasks: number; known: number; damaged: number; unreadable: number }
-export const none = (): Tally => ({ messages: 0, events: 0, contacts: 0, tasks: 0, known: 0, damaged: 0, unreadable: 0 });
+export interface Tally { messages: number; events: number; contacts: number; tasks: number; known: number; damaged: number; unreadable: number; /** Files whose own index was damaged, so that nobody can say what else was in them. */ broken: string[] }
+export const none = (): Tally => ({ messages: 0, events: 0, contacts: 0, tasks: 0, known: 0, damaged: 0, unreadable: 0, broken: [] });
 
 export async function importPst(store: MailStore, file: string, run: Run, tally: Tally, source: (file: string, signal: AbortSignal) => AsyncIterable<StreamItem> = streamPst): Promise<void> {
   const { db } = store, account = store.localId(), J = JSON.stringify, changed = { calendar: false, contacts: false, tasks: false };
@@ -35,11 +35,11 @@ export async function importPst(store: MailStore, file: string, run: Run, tally:
       tally.tasks++; changed.tasks = true;
     }
   };
-  let others: PstItem[] = []; const flushOthers = () => { if (others.length) db.tx(() => others.forEach(keep)); others = []; };
+  let others: PstItem[] = []; const flushOthers = () => { if (others.length) guard(() => db.tx(() => others.forEach(keep))); others = []; };
   try {
     for await (const i of source(file, run.signal)) {
       if (i.type === 'scan') { run.progress(0, null, 'Looking through the file'); continue; }
-      if (i.type === 'plan') { total = i.total; run.progress(0, total); continue; }
+      if (i.type === 'plan') { total = i.total; if (i.damaged) tally.broken.push(path.basename(file)); run.progress(0, total); continue; }
       intake ??= new Intake(store, run, path.resolve(file));
       if (i.type === 'folder') { intake.folder(i.path); continue; }
       if (i.type === 'bad') tally.unreadable++;
@@ -56,5 +56,5 @@ export async function importPst(store: MailStore, file: string, run: Run, tally:
 export function describe(t: Tally): string {
   const got = [t.messages && count(t.messages, 'message'), t.events && count(t.events, 'calendar entry', 'calendar entries'), t.contacts && count(t.contacts, 'contact'), t.tasks && count(t.tasks, 'task')].filter(Boolean) as string[];
   return [got.length ? `Imported ${list(got)}.` : t.known ? 'Nothing new was found.' : 'No messages were found.', t.known && `${count(t.known, 'duplicate')} ${t.known === 1 ? 'was' : 'were'} left out.`,
-    t.unreadable && `${count(t.unreadable, 'item')} could not be read.`, t.damaged && `${count(t.damaged, 'item')} came back with parts missing or in doubt${t.messages ? `. Messages like that have the category “${DAMAGED}”` : ''}.`].filter(Boolean).join(' ');
+    t.unreadable && `${count(t.unreadable, 'item')} could not be read.`, t.damaged && `${count(t.damaged, 'item')} came back with parts missing or in doubt${t.messages ? `. Messages like that have the category “${DAMAGED}”` : ''}.`, t.broken.length && `${list(t.broken)} ${t.broken.length === 1 ? 'is' : 'are'} damaged and may have held more than Lookout could find.`].filter(Boolean).join(' ');
 }

@@ -64,10 +64,10 @@ export async function importMbox(store: MailStore, given: string, run: Run, tall
       if (!intake) { if (!m.mark && !(m.raw && looksLikeMail(m.raw))) throw new Error('This is not a mailbox file, or it is one of a kind Lookout does not know.'); intake = new Intake(store, run, path.resolve(given)); }
       const total = Math.max(++done, Math.round(done * info.size / Math.max(1, m.at))); // a guess from the average so far, exact at the end
       if (!m.raw || !looksLikeMail(m.raw)) tally.unreadable++;
-      else try {
-        const stamp = Date.parse(m.mark.replace(/^From \S+ +/, '').replace(/^(\w{3} \w{3} +\d+ [\d:]+) (\d{4})$/, '$1 $2 UTC')), r = await readMail(m.raw, stamp > 0 ? stamp : Math.round(info.mtimeMs));
-        if (!r.deleted) await intake.add(r.folder, r.raw, r.meta);
-      } catch (e) { if (run.signal.aborted || (e as { code?: string }).code) throw e; tally.unreadable++; }
+      else {
+        const stamp = Date.parse(m.mark.replace(/^From \S+ +/, '').replace(/^(\w{3} \w{3} +\d+ [\d:]+) (\d{4})$/, '$1 $2 UTC')), r = await readMail(m.raw, stamp > 0 ? stamp : Math.round(info.mtimeMs)).catch(() => null);
+        if (!r) tally.unreadable++; else if (!r.deleted) await intake.add(r.folder, r.raw, r.meta);
+      }
       run.progress(done, total); run.signal.throwIfAborted();
     }
     await intake?.flush();

@@ -12,6 +12,12 @@ async function* walk(dir: string, folder: string[] = []): AsyncGenerator<Found> 
   for (const e of entries) if (e.isDirectory() && !e.name.startsWith('.') && folder.length < 40) yield* walk(path.join(dir, e.name), [...folder, e.name]);
 }
 
+async function read(file: string) {
+  const info = await stat(file); if (info.size > MAX_MESSAGE) return null;
+  let b: Buffer = await readFile(file); if (b[0] === 0xef && b[1] === 0xbb) b = b.subarray(3); if (b.toString('latin1', 0, 5) === 'From ') b = b.subarray(b.indexOf(10) + 1);
+  return looksLikeMail(b) ? readMail(b, Math.round(info.mtimeMs)) : null;
+}
+
 /** Single message files, or folders full of them. A folder keeps its name and its subfolders. */
 export async function importEml(store: MailStore, paths: string[], run: Run, tally: Tally): Promise<void> {
   const groups: { source: string; name?: string; files: Found[] }[] = [], single: Found[] = [];
@@ -26,13 +32,9 @@ export async function importEml(store: MailStore, paths: string[], run: Run, tal
     const intake = new Intake(store, run, g.source, g.name);
     try {
       for (const { file, folder } of g.files) {
-        try {
-          const info = await stat(file); if (info.size > MAX_MESSAGE) { tally.unreadable++; continue; }
-          let b: Buffer = await readFile(file); if (b[0] === 0xef && b[1] === 0xbb) b = b.subarray(3); if (b.toString('latin1', 0, 5) === 'From ') b = b.subarray(b.indexOf(10) + 1);
-          if (!looksLikeMail(b)) { tally.unreadable++; continue; }
-          const r = await readMail(b, Math.round(info.mtimeMs)); await intake.add([...folder, ...r.folder], r.raw, r.meta);
-        } catch (e) { if (run.signal.aborted || /SQLITE|ENOSPC/.test((e as { code?: string }).code ?? '')) throw e; tally.unreadable++; }
-        finally { run.progress(++done, total); }
+        const r = await read(file).catch(() => null); // one that can't be opened is no reason to stop
+        if (r) await intake.add([...folder, ...r.folder], r.raw, r.meta); else tally.unreadable++;
+        run.progress(++done, total);
         run.signal.throwIfAborted();
       }
       await intake.flush();

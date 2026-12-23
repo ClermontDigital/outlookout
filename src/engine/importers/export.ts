@@ -2,7 +2,7 @@ import { mkdir, open, rename, rm, stat, utimes, writeFile } from 'node:fs/promis
 import path from 'node:path';
 import type { MailStore, MessageRec } from '../store/mailstore.ts';
 import { encodeWords } from './build.ts';
-import { breathe, count, type Run } from './intake.ts';
+import { breathe, count, guard, type Run } from './intake.ts';
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'], two = (n: number) => String(n).padStart(2, '0');
 const FROM = Buffer.from('From '), QUOTE = Buffer.from('>');
@@ -34,7 +34,7 @@ export async function exportFolder(store: MailStore, folderId: number, format: '
   const each = async (use: (m: MessageRec, raw: Buffer, at: { id: number; path: string[] }) => Promise<void>) => {
     for (const at of tree) for (let last = 0; ;) {
       const ids = store.db.all<{ id: number }>('SELECT id FROM messages WHERE folder_id=? AND id>? ORDER BY id LIMIT 100', at.id, last).map(r => r.id); if (!ids.length) break; last = ids.at(-1)!;
-      for (const m of store.messages(ids).sort((a, b) => a.id - b.id)) { run.signal.throwIfAborted(); const raw = store.raw(m.id); if (raw) { await use(m, raw, at); done++; } else missing++; run.progress(++seen, total); }
+      for (const m of store.messages(ids).sort((a, b) => a.id - b.id)) { run.signal.throwIfAborted(); const raw = guard(() => store.raw(m.id)); if (raw) { await use(m, raw, at); done++; } else missing++; run.progress(++seen, total); }
       await breathe();
     }
   };

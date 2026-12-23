@@ -3,7 +3,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { PstReader, type PstItem, type PstPlan } from './importers/pst-items.ts';
 
 export type Work = { kind: 'verify'; file: string } | { kind: 'pst'; path: string; from: number; skip: number[]; shared: Int32Array };
-export type PstMessage = { type: 'scan'; done: number; total: number } | ({ type: 'plan' } & PstPlan) | { type: 'items'; items: PstItem[] } | { type: 'end' } | { type: 'fail'; message: string };
+export type PstMessage = { type: 'scan'; done: number; total: number } | ({ type: 'plan' } & PstPlan) | { type: 'items'; items: PstItem[] } | { type: 'end' } | { type: 'fail'; message: string; code?: string };
 /** Places in the shared memory: the item being read, a sign of life, batches used by the other side, and whether we are waiting for it. */
 export const AT = 0, BEAT = 1, USED = 2, WAITING = 3;
 
@@ -37,7 +37,7 @@ function pst({ path, from, skip, shared }: Extract<Work, { kind: 'pst' }>) {
       batch.push(i); if (batch.length >= 50 || bytes > 8e6 || Date.now() - last > 500) send();
     }
     send(); reader.close(); post({ type: 'end' });
-  } catch (e) { post({ type: 'fail', message: (e as Error).message }); }
+  } catch (e) { post({ type: 'fail', message: (e as Error).message, code: (e as { code?: string }).code }); }
 }
 
 const work = workerData as Work | null;

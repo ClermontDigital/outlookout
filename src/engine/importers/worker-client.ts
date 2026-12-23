@@ -42,7 +42,7 @@ export async function* streamPst(file: string, signal: AbortSignal, opts: { stal
         const m = queue.shift();
         if (!m) { if (gone) break; await new Promise<void>(done => { wake = done; }); continue; }
         if (m.type === 'end') return;
-        if (m.type === 'fail') throw new Error(m.message);
+        if (m.type === 'fail') throw Object.assign(new Error(m.message), { code: m.code });
         if (m.type === 'items') { for (const i of m.items) { yield i; next = i.at + 1; } Atomics.add(shared, USED, 1); Atomics.notify(shared, USED); }
         else if (m.type === 'scan' || !planned) { yield m; planned ||= m.type === 'plan'; }
       }
