@@ -143,7 +143,7 @@ function NameBox({ line }: { line: Line }) {
     <input ref={ref} value={name} aria-label={line.naming === 'new' ? 'New folder name' : 'Folder name'} maxLength={200} onChange={e => setName(e.target.value)} onBlur={() => void finish(true)}
       onKeyDown={e => {
         e.stopPropagation(); if (e.key !== 'Enter' && e.key !== 'Escape') return;
-        const tree = e.currentTarget.closest('[role=tree]'); void finish(e.key === 'Enter');
-        requestAnimationFrame(() => tree?.querySelector<HTMLElement>('[tabindex="0"]')?.focus());
+        const tree = e.currentTarget.closest('[role=tree]');
+        focusAfter(() => void finish(e.key === 'Enter'), () => tree?.querySelector<HTMLElement>('[tabindex="0"]'));
       }} /></div>;
 }
