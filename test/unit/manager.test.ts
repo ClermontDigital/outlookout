@@ -57,14 +57,14 @@ const waiting = (s: MailStore, id: number) => { const o = s.db.get<{ state: stri
 const dateOn = (s: MailStore, id: number) => Date.parse(/^Date: (.*)$/m.exec(s.raw(id)!.toString('latin1'))![1]!);
 
 test('a message for later goes at the chosen time and not before, also after a restart', async t => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'lookout-later-')), at = Date.now() + 2500; let sent: number[] = [];
+  const dir = mkdtempSync(path.join(tmpdir(), 'lookout-later-')), at = Date.now() + 5000; let sent: number[] = [], open = true;
   const over = { send: async () => { sent.push(Date.now()); return { savedToSent: false }; } };
-  const x = setup({ after: () => {} }, over, dir); x.manager.start();
+  const x = setup({ after: () => {} }, over, dir), close = async () => { if (open) { open = false; await x.manager.stop(); x.store.close(); } }; t.after(close); x.manager.start();
   const [early, late] = [await write(x.composer), await write(x.composer)]; await x.composer.send(early.id, at); await x.composer.send(late.id, at + 86_400_000 * 30);
   assert.deepEqual(waiting(x.store, early.id), { state: 'queued', due: at, chosen: at });
   await new Promise(r => setTimeout(r, 1200)); assert.deepEqual(sent, [], 'it waits');
   // Closed while the time goes by: it goes as soon as Lookout runs again, once, and the other one still waits.
-  await x.manager.stop(); x.store.close(); await new Promise(r => setTimeout(r, Math.max(0, at + 200 - Date.now()))); assert.deepEqual(sent, []);
+  await close(); await new Promise(r => setTimeout(r, Math.max(0, at + 200 - Date.now()))); assert.deepEqual(sent, []);
   const y = setup(t, over, dir); y.manager.start(); await until(() => sent.length); await new Promise(r => setTimeout(r, 1300));
   assert.equal(sent.length, 1); assert.ok(sent[0]! >= at); assert.equal(y.store.message(early.id)!.folderId, y.store.role(y.id, 'sent').id);
   assert.deepEqual(waiting(y.store, late.id), { state: 'queued', due: at + 86_400_000 * 30, chosen: at + 86_400_000 * 30 });

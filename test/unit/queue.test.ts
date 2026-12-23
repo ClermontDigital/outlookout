@@ -24,7 +24,8 @@ function open(t: TestContext, dir = temp(t)) {
   const id = s.accounts().find(a => a.kind === 'imap')?.id ?? s.addAccount({ kind: 'imap', email: 'me@example.com', name: 'Me', config: {}, secret: '{}' });
   return { s, id, dir, box: (role: 'inbox' | 'sent' | 'trash' | 'archive' | 'outbox' | 'drafts') => s.role(id, role).id };
 }
-const mail = (folder: number, uid: number): RemoteMessage => ({ remoteId: imapKey(folder, uid), uid, messageId: `<m${uid}@example.com>`, subject: `Letter ${uid}`, from: { name: 'Ann', address: 'ann@example.com' }, to: [{ name: '', address: 'me@example.com' }], received: Date.now() - uid * 1000, size: 100, isRead: false, flag: 0, hasAttachments: false });
+const START = Date.now(); // once, as mail is recognised by the second it came in
+const mail = (folder: number, uid: number): RemoteMessage => ({ remoteId: imapKey(folder, uid), uid, messageId: `<m${uid}@example.com>`, subject: `Letter ${uid}`, from: { name: 'Ann', address: 'ann@example.com' }, to: [{ name: '', address: 'me@example.com' }], received: START - uid * 1000, size: 100, isRead: false, flag: 0, hasAttachments: false });
 const raw = (uid: number, from = 'ann@example.com') => Buffer.from(`From: ${from}\r\nTo: me@example.com\r\nSubject: Letter ${uid}\r\nMessage-ID: <m${uid}@example.com>\r\nDate: Tue, 22 Dec 2026 10:00:00 +1000\r\n\r\nText ${uid}`);
 function running(t: TestContext, over: Partial<Provider> = {}) {
   const x = open(t), sent: string[] = [], fatal: unknown[] = [];
