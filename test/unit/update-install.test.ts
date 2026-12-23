@@ -19,7 +19,7 @@ async function last(t: TestContext, o: { again?: string[]; swap?: string; open?:
   const closing = spawn('/bin/sleep', ['0.5']), code = await new Promise<number | null>(r => spawn('/bin/sh', ['-c', LAST_STEP.replaceAll('/usr/bin/open', open), 'sh', String(closing.pid), app, next, said, o.swap ?? SWAP, o.again ? '1' : '0', app, '--args', ...(o.again ?? [])], { stdio: 'inherit' }).on('exit', r));
   assert.ok(closing.exitCode !== null, 'not before the old one has ended');
   const read = (f: string) => existsSync(f) ? readFileSync(f, 'utf8').trim() : null;
-  return { code, app: read(path.join(app, 'Contents', 'is')), beside: read(path.join(next, 'Contents', 'is')), others: readdirSync(home).length, said: read(said), opened: read(opened)?.split('\n').map(l => l.replace(app, 'APP')) ?? [] };
+  return { code, app: read(path.join(app, 'Contents', 'is')), beside: read(path.join(`${next}.old`, 'Contents', 'is')), others: readdirSync(home).length, said: read(said), opened: read(opened)?.split('\n').map(l => l.replace(app, 'APP')) ?? [] };
 }
 
 test('the last step puts the new version in place, and opens it only when asked', mac, async t => {

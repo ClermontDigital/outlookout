@@ -163,7 +163,7 @@ else {
     }],
     ['ended in the middle of it, the old one is there, works, and clears up', async () => {
       await publish(path.join(work, NEW)); await install(OLD); const c = await start(); await ready(c); void c.call('host.installUpdate').catch(() => {}); await until('the copy beside it', () => left().length); process.kill(c.pid, 'SIGKILL'); await c.close(); await wait(1500);
-      equal(installed(), OLD, 'Installed'); const d = await start(); equal((await d.call<Status>('host.update')).state, 'ready', 'It is still'); await quit(d); await replaced(); await wait(1000); equal(left().filter(f => !f.endsWith('.app')).join(), '', 'Left lying about');
+      equal(installed(), OLD, 'Installed'); const d = await start(); equal((await d.call<Status>('host.update')).state, 'ready', 'It is still'); await quit(d); await replaced(); await wait(1000); equal(left().filter(f => !f.endsWith('.app.old')).join(), '', 'Left lying about');
     }],
     ['while the computer shuts down nothing is touched', async () => {
       await publish(path.join(work, NEW)); await install(OLD); const c = await start(); await ready(c); process.kill(c.pid, 'SIGTERM'); await until('it to close', () => gone(c.pid)); await c.close(); await wait(3000); equal(installed(), OLD, 'Installed'); equal(left().join(), '', 'Left lying about');

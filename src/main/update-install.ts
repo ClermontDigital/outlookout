@@ -62,7 +62,7 @@ const OUTCOME = 'outcome', PREFIX = `.${APP_NAME}-`;
 export const SWAP = "function run(a) { ObjC.bindFunction('renamex_np', ['int', ['char *', 'char *', 'unsigned int']]); return $.renamex_np(a[0], a[1], 2); }";
 /**
  * $1 the process to wait for, $2 the program, $3 its replacement, $4 where to say how it went, $5 the exchange, $6 whether to open it again, and the rest is how.
- * Afterwards $3 is the old version. It stays until the new one has worked for a while.
+ * Afterwards the old version is beside the new one until that has worked for a while. Its name no longer ends in .app, or the system might open it for a link.
  */
 export const LAST_STEP = `
 trap '' HUP INT TERM
@@ -80,7 +80,7 @@ n=0; while used && [ $n -lt 50 ]; do sleep 0.2; n=$((n+1)); done
 if used; then echo busy > "$say"; /bin/rm -rf "$new"; start "$@"; exit; fi
 if ! exchange; then echo refused > "$say"; /bin/rm -rf "$new"; start "$@"; exit; fi
 echo done > "$say"
-start "$@" && exit
+if start "$@"; then /bin/mv "$new" "$new.old"; exit; fi
 exchange && { echo failed > "$say"; /bin/rm -rf "$new"; start "$@"; }
 `;
 
