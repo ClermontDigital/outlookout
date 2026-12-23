@@ -59,7 +59,9 @@ export interface MessageRow {
 /** ids: its messages in this list, newest first. The counts are of those. others: how many more are in other folders. people: whoever is in it, there too, last one first. */
 export interface Conversation {
   id: number; ids: number[]; others: number; people: string[]; open: boolean;
-  unread: number; flagged: number; done: number; attachments: number; important: number; categories: Record<string, number>;
+  unread: number; attachments: number; important: number; categories: Record<string, number>;
+  /** Those with a flag, and those where the follow-up is done. */
+  flagged: number[]; done: number[];
 }
 export type FollowUp = Pick<MessageRow, 'flagStart' | 'flagDue' | 'remindAt'>;
 

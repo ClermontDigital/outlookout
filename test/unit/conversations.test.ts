@@ -38,7 +38,7 @@ function verify(s: MailStore, folders: (number | 'inboxes')[], open: number[] = 
     const query = q(folder, { filter, desc, others, open }), flat = page(s, { ...query, conversations: false }), rows = page(s, query), layout = s.layout(query), of = new Map(s.db.all<{ id: number; t: number }>('SELECT id, ifnull(thread,id) t FROM messages').map(r => [r.id, r.t]));
     const newest = desc ? flat : flat.toReversed(), want = [...Map.groupBy(newest, m => of.get(m.id)!).values()], got = rows.filter(r => !r.within);
     assert.deepEqual((desc ? got : got.toReversed()).map(r => r.conversation?.ids ?? [r.id]), want.map(g => g.map(m => m.id)), `${folder} ${filter} ${desc}`);
-    for (const r of got) if (r.conversation) { const all = want.find(g => g[0]!.id === r.id)!, c = r.conversation; assert.deepEqual([c.unread, c.flagged, c.attachments, c.important], [all.filter(m => !m.isRead).length, all.filter(m => m.flag === 1).length, all.filter(m => m.hasAttachments).length, all.filter(m => m.importance === 2).length]); }
+    for (const r of got) if (r.conversation) { const all = want.find(g => g[0]!.id === r.id)!, c = r.conversation; assert.deepEqual([c.unread, c.flagged.length, c.attachments, c.important], [all.filter(m => !m.isRead).length, all.filter(m => m.flag === 1).length, all.filter(m => m.hasAttachments).length, all.filter(m => m.importance === 2).length]); }
     assert.equal(layout.total, rows.length); assert.equal(layout.conversations, want.length); assert.equal(layout.groups.reduce((n, g) => n + g.count, 0), rows.length); assert.equal(layout.groups.reduce((n, g) => n + g.conversations!, 0), want.length);
     assert.deepEqual(layout.opened, rows.flatMap((r, row) => r.conversation?.open ? [{ row, lines: r.conversation.ids.length + r.conversation.others }] : []));
     let i = 0; for (const g of layout.groups) for (let k = 0; k < g.count; k++, i++) if (!rows[i]!.within) assert.ok(g.key === 'older' || rows[i]!.received >= new Date(new Date().setHours(0, 0, 0, 0)).getTime() - 70 * 86_400_000);
@@ -84,7 +84,7 @@ test('two answers to a message nobody has are together, and so is that message w
   const s = opened(t), a = account(s);
   s.upsert(a.inbox, [reply('x1', 5, ['lost']), reply('x2', 9, ['lost'])]); assert.deepEqual(sets(s), ['x1 x2']);
   s.upsert(a.sent, [mail('lost', 1)]); assert.deepEqual(sets(s), ['lost x1 x2']);
-  assert.deepEqual(page(s, q(a.inbox))[0]!.conversation, { id: s.threads.of(1), ids: [2, 1], others: 1, people: ['Ann'], open: false, unread: 0, flagged: 0, done: 0, attachments: 0, important: 0, categories: {} });
+  assert.deepEqual(page(s, q(a.inbox))[0]!.conversation, { id: s.threads.of(1), ids: [2, 1], others: 1, people: ['Ann'], open: false, unread: 0, flagged: [], done: [], attachments: 0, important: 0, categories: {} });
 });
 
 test('another subject is another conversation, whatever the language of the prefix or the name of the mailing list', t => {

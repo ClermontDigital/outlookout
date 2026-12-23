@@ -123,7 +123,7 @@ export class Conversations {
     const about = new Map(many.map((h, i): [number, T.Conversation] => {
       const { here, other } = members.get(h.t)!, marks: Record<string, number> = {};
       for (const m of here) if (m.categories !== '[]') for (const c of new Set(JSON.parse(m.categories) as string[])) marks[c] = (marks[c] ?? 0) + 1;
-      return [h.t, { id: h.t, ids: here.map(m => m.id), others: other.length, people: who[i]!, unread: count(here, m => !m.is_read), flagged: count(here, m => m.flag === 1), done: count(here, m => m.flag === 2), attachments: count(here, m => m.has_attachments), important: count(here, m => m.importance === 2), categories: marks, open: open.has(h.t) }];
+      return [h.t, { id: h.t, ids: here.map(m => m.id), others: other.length, people: who[i]!, unread: count(here, m => !m.is_read), flagged: here.filter(m => m.flag === 1).map(m => m.id), done: here.filter(m => m.flag === 2).map(m => m.id), attachments: count(here, m => m.has_attachments), important: count(here, m => m.importance === 2), categories: marks, open: open.has(h.t) }];
     }));
     return lines.flatMap((l, i) => 'of' in l ? l.all.flatMap(m => { const r = rows.get(m.id); return r ? { ...r, within: { id: l.of.t, elsewhere: m.f !== l.of.f } } : []; })
       : heads[i]!.flatMap(h => { const r = rows.get(h.id), c = about.get(h.t); return r ? c ? { ...r, conversation: c } : r : []; }));
