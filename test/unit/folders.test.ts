@@ -110,3 +110,12 @@ test('where the server keeps no folders in Deleted Items, the mail goes there an
   assert.deepEqual(ops().map(o => o.kind).filter(k => k === 'folder-delete').length, 3); assert.equal(s.undo(), 'Deleted the folder Jobs'); assert.deepEqual(paths(), ['Jobs', 'Jobs/Bridge', 'Jobs/Bridge/Drawings', 'Safe']);
   assert.deepEqual([...all, late].map(m => s.message(m)!.folderId), [jobs, jobs, safe, bridge, bridge, drawings, drawings]); assert.equal(s.folder(role('trash')).total, 0); assert.equal(s.folder(bridge).favorite, true); assert.ok(rules.list().some(r => r.id === rule.id && r.actions.moveTo === bridge)); s.close();
 });
+
+test('a rule whose folder was deleted leaves mail alone and says so, and works again when the folder is back', async t => {
+  const { s, id, role, jobs, bridge } = start(t), rules = new Rules(s), rule = (moveTo: number, name = 'Bridge') => rules.save({ name, enabled: true, stop: true, conditions: { from: 'ann' }, actions: { moveTo, markRead: true, flag: true } }), arrive = () => s.insert(id, role('inbox'), { ...mail(3000), remoteId: null, isRead: false });
+  const r = rule(bridge), said = () => s.vault.events.filter(e => /“Bridge” doesn’t sort mail/.test(e.text)).length;
+  await s.deleteFolder(jobs); const m = arrive(); assert.deepEqual(rules.apply([m]), [m]); rules.apply([arrive()]); assert.deepEqual([s.message(m)!.folderId, s.message(m)!.isRead, s.message(m)!.flag, said()], [role('inbox'), false, 0, 1]);
+  assert.throws(() => rules.run(r.id, role('inbox')), /has been deleted/); assert.throws(() => rule(bridge, 'Another'), /has been deleted/); rules.save({ ...r, position: 9 }); assert.throws(() => rules.save({ ...rules.save({ ...r, enabled: false }), enabled: true }), /has been deleted/);
+  s.db.run('UPDATE rules SET enabled=1'); s.undo(); assert.deepEqual(rules.apply([m]), []); assert.equal(s.message(m)!.folderId, bridge); s.moveFolder(bridge, null); const n = arrive(); rules.apply([n]); assert.equal(s.message(n)!.folderId, bridge);
+  rule(role('trash'), 'To the bin'); await s.deleteFolder(bridge); await s.deleteFolder(bridge); const o = arrive(); assert.deepEqual(rules.apply([o]), []); assert.equal(s.message(o)!.folderId, role('trash'), 'a rule may still use Deleted Items itself'); s.close();
+});
