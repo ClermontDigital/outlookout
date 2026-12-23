@@ -47,6 +47,15 @@ test('deleting a folder says what is in it, moves all of it to Deleted Items, an
   await until('it to be gone', async () => !(await folder('Jobs'))); assert.equal((await folders()).filter(f => f.parentId === jobs.id).length, 0); await call('rules.delete', rule.id);
 });
 
+test('what will be gone for good is counted when asking, not taken from what the window last heard', async () => {
+  const { id } = await call<Folder>('folders.create', (await folder('Inbox')).accountId, null, 'Short-lived'); await (await line('Short-lived')).waitFor();
+  const hold = (on: boolean) => app.evaluate(({ BrowserWindow }, on) => { const c = BrowserWindow.getAllWindows()[0]!.webContents as Electron.WebContents & { real?: Electron.WebContents['send'] }; c.real ??= c.send; c.send = on ? (channel, ...a) => { if ((a[0] as { type?: string })?.type !== 'folders') c.real!.call(c, channel, ...a); } : c.real; }, on);
+  await hold(true);
+  try { await call('folders.delete', id); const asked = answer(false); await (await line('Deleted Items')).click({ button: 'right' }); await page.getByRole('menuitem', { name: 'Empty folder' }).click(); assert.match(await asked, /\n1 folder and \d+ messages? will be gone for good/); }
+  finally { await hold(false); await call('folders.delete', id); }
+  await until('the folder gone from the pane', async () => !await page.locator(`[data-key="f:${id}"]`).count());
+});
+
 test('a folder is moved with the picker, and by dragging it', async () => {
   const council = await folder('Council'), news = await folder('Newsletters');
   await (await line('Council')).click({ button: 'right' }); await shot('folder-menu'); await page.getByRole('menuitem', { name: 'Move folder' }).click(); const box = page.getByRole('dialog', { name: /Move the folder/ });
