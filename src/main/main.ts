@@ -59,7 +59,7 @@ async function serve(request: Request): Promise<Response> {
     } catch { return new Response('', { status: 404 }); }
   }
   if (url.host === 'mail') {
-    // lookout://mail/<id>?images=1 is the message body; lookout://mail/<id>/<cid> is a picture inside it.
+    // lookout://mail/<id> is the message body (?images=1 allows remote pictures, dark=1, print=1 adds a header); lookout://mail/<id>/<cid> is a picture inside it.
     const [, id, cid] = url.pathname.split('/');
     const messageId = Number(id);
     if (!Number.isSafeInteger(messageId)) return new Response('', { status: 400 });
@@ -69,7 +69,8 @@ async function serve(request: Request): Promise<Response> {
       return new Response(new Uint8Array(part.data), { headers: { 'content-type': part.mime, 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox", 'x-content-type-options': 'nosniff' } });
     }
     const remote = url.searchParams.get('images') === '1';
-    const html = await engine.call('body.html', [messageId, remote]).catch((e: Error) => `<p>${e.message.replace(/[<&]/g, '')}</p>`) as string;
+    const flag = (n: string) => url.searchParams.get(n) === '1';
+    const html = await engine.call('body.html', [messageId, { images: remote, dark: flag('dark'), print: flag('print') }]).catch((e: Error) => `<p>${e.message.replace(/[<&]/g, '')}</p>`) as string;
     return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': mailCsp(remote), 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' } });
   }
   return new Response('', { status: 404 });
@@ -115,6 +116,14 @@ function harden(contents: WebContents) {
   });
   contents.setWindowOpenHandler(({ url }) => { void openLink(url); return { action: 'deny' }; });
   contents.on('update-target-url', (_e, url) => { contents.send('event', { type: 'link-hover', url: url.startsWith('lookout://') ? '' : url } satisfies LookoutEvent); });
+  // A message body has no scripts, so shortcuts pressed while reading it are passed on from here.
+  contents.on('before-input-event', (e, i) => {
+    if (i.type !== 'keyDown' || !contents.focusedFrame?.url.startsWith('lookout://mail/')) return;
+    const mod = mac ? i.meta : i.control, key = i.key.length === 1 ? i.key.toLowerCase() : i.key;
+    if (!(mod && /^([nrfdquezp1-4]|Enter)$/.test(key)) && !(mod && i.shift && key === 'v') && !/^(Delete|Backspace|F9|Insert|Escape)$/.test(key)) return;
+    e.preventDefault();
+    contents.send('event', { type: 'key', key, mod, shift: i.shift, alt: i.alt } satisfies LookoutEvent);
+  });
   contents.on('context-menu', (_e, p) => {
     const items: Electron.MenuItemConstructorOptions[] = [];
     for (const s of p.dictionarySuggestions) items.push({ label: s, click: () => contents.replaceMisspelling(s) });
@@ -227,8 +236,8 @@ const host: Handlers<HostApi> = {
   'host.print': async messageId => {
     const w = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true } });
     try {
-      await w.loadURL(`${APP_ORIGIN}/index.html?view=print&id=${messageId}`).catch(() => {});
-      await new Promise(r => setTimeout(r, 600));
+      // The message is the whole page here, so long ones flow across sheets of paper.
+      await w.loadURL(`lookout://mail/${messageId}?print=1`);
       await new Promise<void>(r => w.webContents.print({}, () => r()));
     } finally { w.destroy(); }
   },

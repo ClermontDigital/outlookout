@@ -28,7 +28,8 @@ export interface EngineApi {
   /** Ids for a contiguous range (shift-click, select all). */
   'messages.ids': (q: T.MessageQuery, offset: number, limit: number) => number[];
   'messages.get': (id: number) => Promise<T.MessageDetail | null>;
-  'messages.setRead': (ids: number[], read: boolean) => void;
+  /** quiet: an automatic change (opened long enough), so Undo skips over it. */
+  'messages.setRead': (ids: number[], read: boolean, quiet?: boolean) => void;
   'messages.setFlag': (ids: number[], flag: T.FlagState) => void;
   'messages.setCategories': (ids: number[], categories: string[]) => void;
   'messages.move': (ids: number[], folderId: number) => void;
@@ -56,7 +57,7 @@ export interface EngineApi {
   'compose.discard': (id: number) => void;
 
   'attachments.read': (messageId: number, index: number) => Promise<{ name: string; mime: string; data: Uint8Array }>;
-  'body.html': (messageId: number, remoteImages: boolean) => Promise<string>;
+  'body.html': (messageId: number, opts: { images?: boolean; dark?: boolean; print?: boolean }) => Promise<string>;
   'body.part': (messageId: number, cid: string) => Promise<{ mime: string; data: Uint8Array } | null>;
 
   'contacts.list': (search?: string) => T.Contact[];
