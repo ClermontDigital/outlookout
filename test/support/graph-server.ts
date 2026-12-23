@@ -25,7 +25,7 @@ interface Entry { id: string; props: Set<string> | null; tracked: boolean }
 interface Token { kind: 'skip' | 'delta'; path: string; entries: Entry[]; at: number; until: number; params: URLSearchParams }
 export interface File { name: string; mime: string; data: Buffer; cid?: string; inline?: boolean }
 export interface Folder extends Feed { id: string; name: string; parent: string | null; known?: string; hidden?: boolean; search?: boolean }
-export interface Msg { key: string; folder: string; moves: number; props: Json; ext: Map<string, string>; raw: Buffer | null; files: File[]; event?: string }
+export interface Msg { key: string; folder: string; moves: number; rev: number; props: Json; ext: Map<string, string>; raw: Buffer | null; files: File[]; /** Attachments that are part of raw. */ inside: File[]; event?: string }
 export interface Ev { key: string; props: Json; every?: number; count?: number; cancelled: Set<number>; changed: Map<number, Json> }
 const dateNo = (d: number) => Number(new Date(d).toISOString().slice(0, 10).replace(/-/g, ''));
 interface Item extends Json { id: string }
@@ -34,7 +34,7 @@ interface Fault { match: RegExp; times: number; act: Reply | 'drop' | 'lose' | (
 class Refusal extends Error { reply: Reply; constructor(status: number, code: string, message = code, headers?: Record<string, string>) { super(message); this.reply = { status, headers, body: { error: { code, message, innerError: { date: new Date().toISOString() } } } }; } }
 const no = (status: number, code: string, message?: string): never => { throw new Refusal(status, code, message); };
 const lost = () => no(404, 'ErrorItemNotFound', 'The specified object was not found in the store.');
-const LISTED = ['id', 'subject', 'from', 'sender', 'toRecipients', 'ccRecipients', 'bccRecipients', 'replyTo', 'receivedDateTime', 'sentDateTime', 'bodyPreview', 'body', 'isRead', 'isDraft', 'flag', 'importance', 'hasAttachments', 'categories', 'internetMessageId', 'conversationId', 'parentFolderId'];
+const LISTED = ['id', 'subject', 'from', 'sender', 'toRecipients', 'ccRecipients', 'bccRecipients', 'replyTo', 'receivedDateTime', 'sentDateTime', 'bodyPreview', 'body', 'isRead', 'isDraft', 'flag', 'importance', 'hasAttachments', 'categories', 'internetMessageId', 'conversationId', 'parentFolderId', 'changeKey', 'lastModifiedDateTime'];
 const KNOWN: [string, string][] = [['inbox', 'Inbox'], ['drafts', 'Drafts'], ['sentitems', 'Sent Items'], ['deleteditems', 'Deleted Items'], ['junkemail', 'Junk Email'], ['outbox', 'Outbox'], ['syncissues', 'Sync Issues'], ['archive', 'Archive'], ['searchfolders', 'Search Folders']];
 const ZONES: Record<string, number> = { UTC: 0, 'AUS Eastern Standard Time': 10, 'Pacific Standard Time': -8 };
 const DAY = 86_400_000, WEEK = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
@@ -96,14 +96,16 @@ export class GraphServer {
   /** A message as if it had just been delivered. */
   add(folder: string, p: Json = {}, raw: Buffer | null = null): string {
     const f = this.folder(folder), key = `k${++this.n}`, when = p.receivedDateTime ?? new Date().toISOString().replace(/\.\d+Z/, 'Z');
-    this.messages.set(key, { key, folder: f.id, moves: 0, raw, files: [], ext: new Map([['Integer 0xe08', '4321']]), props: {
+    this.messages.set(key, { key, folder: f.id, moves: 0, rev: 0, raw, files: [], inside: [], ext: new Map([['Integer 0xe08', '4321']]), props: {
       subject: `Message ${key}`, from: { emailAddress: { name: 'Ann Lee', address: 'ann@fabrikam.com' } }, toRecipients: [{ emailAddress: { name: 'Me', address: this.me } }], ccRecipients: [], bccRecipients: [], replyTo: [], receivedDateTime: when, sentDateTime: when, bodyPreview: `Hello from ${key}`,
       isRead: false, isDraft: false, flag: { flagStatus: 'notFlagged' }, importance: 'normal', hasAttachments: false, categories: [], internetMessageId: `<${key}@fabrikam.com>`, conversationId: `conv-${key}`, ...p } });
     this.note(f, key, null);
     return key;
   }
-  change(key: string, p: Json) { const m = this.messages.get(key)!; Object.assign(m.props, p); this.note(this.folders.get(m.folder)!, key, Object.keys(p)); }
-  move(key: string, to: string) { const m = this.messages.get(key)!, f = this.folder(to); this.note(this.folders.get(m.folder)!, key, null); m.folder = f.id; m.moves++; this.note(f, key, null); }
+  change(key: string, p: Json) { const m = this.messages.get(key)!; m.rev++; Object.assign(m.props, p); this.note(this.folders.get(m.folder)!, key, Object.keys(p)); }
+  move(key: string, to: string) { const m = this.messages.get(key)!, f = this.folder(to); this.note(this.folders.get(m.folder)!, key, null); m.folder = f.id; m.moves++; m.rev++; this.note(f, key, null); }
+  /** Somebody writes in a draft on their phone. Outlook changes it in place, so its id stays. */
+  write(key: string, subject: string, text: string) { const m = this.messages.get(key)!; m.raw = Buffer.from(`From: ${this.me}\r\nTo: ${(m.props.toRecipients ?? []).map((x: any) => x.emailAddress.address).join(', ')}\r\nSubject: ${subject}\r\nMessage-ID: ${m.props.internetMessageId}\r\n\r\n${text}`); this.change(key, { subject, body: { contentType: 'text', content: text }, bodyPreview: text }); }
   remove(key: string) { const m = this.messages.get(key)!; this.messages.delete(key); this.note(this.folders.get(m.folder)!, key, null); }
   in(folder: string) { const f = this.folder(folder); return [...this.messages.values()].filter(m => m.folder === f.id); }
   /** The id Lookout should know a message by. */
@@ -132,7 +134,7 @@ export class GraphServer {
       const data = Buffer.concat(chunks), url = new URL(q.url!, 'http://x'), headers = Object.fromEntries(Object.entries(q.headers).map(([k, v]) => [k, String(v)]));
       if (this.latency) await new Promise(f => setTimeout(f, this.latency));
       if (url.pathname === '/token') return send(this.token(new URLSearchParams(data.toString())));
-      if (url.pathname.startsWith('/upload/')) return send(this.act(q.method!, url.pathname, () => this.upload(url.pathname.slice(8), headers, data), r));
+      if (url.pathname.startsWith('/upload/')) return send(this.act(q.method!, url.pathname, () => this.upload(q.method!, url.pathname.slice(8), headers, data), r));
       if (this.active > 4) return send(new Refusal(429, 'ApplicationThrottled', 'Application is over its MailboxConcurrency limit.', { 'Retry-After': '1' }).reply);
       if (headers.authorization !== `Bearer ${this.access}`) return send({ status: 401, body: { error: { code: 'InvalidAuthenticationToken', message: 'Access token has expired or is not yet valid.' } } });
       if (data.length > 4 * 2 ** 20) return send(new Refusal(413, 'RequestEntityTooLarge').reply);
@@ -210,7 +212,7 @@ export class GraphServer {
     for (const k of query.keys()) if (k.startsWith('$') && !['$select', '$top', '$expand', '$filter', '$orderby', '$skiptoken', '$deltatoken', '$skip'].includes(k)) no(400, 'BadRequest', `Unknown option ${k}`);
     switch (s[0]) {
       case 'mailFolders': return this.mailFolders(method, path, s.slice(1), query, headers, body);
-      case 'messages': return this.mail(method, s.slice(1), query, headers, body, null);
+      case 'messages': return this.mail(method, path, s.slice(1), query, headers, body, null);
       case 'sendMail': { if (!Buffer.isBuffer(body)) no(400, 'BadRequest'); const m = await this.create(body, this.folder('drafts').id); this.dispatch(m); return { status: 202 }; }
       case 'mailboxSettings': return s[1] === 'timeZone' ? { status: 200, body: { value: this.zone } } : no(404, 'NotFound');
       case 'calendarView': case 'events': return this.diary(method, path, s, query, headers, body);
@@ -233,7 +235,7 @@ export class GraphServer {
   }
   private view(m: Msg, q: URLSearchParams, headers: Record<string, string>, only: Set<string> | null = null): Json {
     const name = (x: Msg) => /IdType="ImmutableId"/.test(headers.prefer ?? '') ? this.id(x.key) : `AAM-${x.key}-${x.moves}=`, wanted = q.get('$select')?.split(',') ?? LISTED, out: Json = { '@odata.etag': `W/"${this.seq}"`, id: name(m) };
-    for (const k of wanted) { if (!LISTED.includes(k)) no(400, 'BadRequest', `Could not find a property named '${k}' on type 'Microsoft.OutlookServices.Message'.`); if (k !== 'id' && (!only || only.has(k))) out[k] = k === 'parentFolderId' ? m.folder : m.props[k]; }
+    for (const k of wanted) { if (!LISTED.includes(k)) no(400, 'BadRequest', `Could not find a property named '${k}' on type 'Microsoft.OutlookServices.Message'.`); if (k !== 'id' && (!only || only.has(k))) out[k] = k === 'parentFolderId' ? m.folder : k === 'changeKey' ? `CQAAABYA-${m.key}-${m.rev}` : k === 'lastModifiedDateTime' ? new Date().toISOString() : m.props[k]; }
     const expand = q.get('$expand');
     if (expand && !only) {
       if (/^microsoft\.graph\.eventMessage\/event/.test(expand)) { if (m.event) out.event = { id: `AAk-${m.event}=` }; return out; }
@@ -250,7 +252,7 @@ export class GraphServer {
     if (o && !/^receivedDateTime desc$/i.test(o)) no(400, 'ErrorInvalidUrlQuery', o);
     return list.sort((a, b) => Date.parse(b.props.receivedDateTime) - Date.parse(a.props.receivedDateTime));
   }
-  private async mail(method: string, s: string[], q: URLSearchParams, headers: Record<string, string>, body: any, folder: Folder | null): Promise<Reply> {
+  private async mail(method: string, path: string, s: string[], q: URLSearchParams, headers: Record<string, string>, body: any, folder: Folder | null): Promise<Reply> {
     if (!s.length) {
       if (method === 'GET') return this.page(q, this.filter(q, [...this.messages.values()].filter(m => !folder || m.folder === folder.id)).map(m => this.view(m, q, headers)), folder ? `/me/mailFolders/${folder.id}/messages` : '/me/messages');
       if (method !== 'POST' || body === undefined) no(400, 'BadRequest');
@@ -262,7 +264,7 @@ export class GraphServer {
       if (method === 'DELETE') { this.move(m.key, 'deleteditems'); return { status: 204 }; } // the less convenient of the two ways this is said to work
       if (method !== 'PATCH') no(405, 'Request_BadRequest');
       for (const p of body.singleValueExtendedProperties ?? []) { if (this.noAnswered) no(400, 'ErrorInvalidRequest', 'The property can only be set on a draft.'); m.ext.set(tag(p.id), String(p.value)); }
-      const p = Object.fromEntries(Object.entries(body as Json).filter(([k]) => k !== 'singleValueExtendedProperties'));
+      const p = Object.fromEntries(Object.entries(body as Json).filter(([k]) => k !== 'singleValueExtendedProperties')); m.rev++;
       for (const k of Object.keys(p)) if (!['isRead', 'flag', 'importance', 'categories'].includes(k) && !(m.props.isDraft && ['subject', 'body', 'toRecipients', 'ccRecipients', 'bccRecipients'].includes(k))) no(400, 'ErrorInvalidPropertySet', k);
       if (p.flag) p.flag = flag(m.props.flag, p.flag);
       if (Object.keys(p).length) this.change(m.key, p); else this.note(home, m.key, null);
@@ -272,10 +274,11 @@ export class GraphServer {
     if (method === 'POST' && s[1] === 'move') { const to = this.mailFolder(body?.destinationId ?? no(400, 'BadRequest')); this.move(m.key, to.id); return { status: 201, body: this.view(m, q, headers) }; }
     if (method === 'POST' && s[1] === 'permanentDelete') { if (this.noPermanentDelete) no(400, 'BadRequest', "Resource not found for the segment 'permanentDelete'."); this.remove(m.key); return { status: 204 }; }
     if (method === 'POST' && s[1] === 'send') { if (!m.props.isDraft) no(400, 'ErrorInvalidRequest', 'Only drafts can be sent.'); this.dispatch(m); return { status: 202 }; }
+    if (method === 'GET' && s[1] === 'attachments' && !s[2]) return this.page(q, [...m.inside, ...m.files].map((f, i) => { const all: Json = { name: f.name, contentType: f.mime, size: f.data.length + 200, isInline: f.inline === true, lastModifiedDateTime: m.props.receivedDateTime }; return { '@odata.type': '#microsoft.graph.fileAttachment', id: `AAk-${m.key}-a${i}=`, ...Object.fromEntries((q.get('$select')?.split(',') ?? Object.keys(all)).filter(k => k !== 'id').map(k => [k, k in all ? all[k] : no(400, 'BadRequest', `Could not find a property named '${k}'`)])) }; }), path);
     if (method === 'POST' && s[1] === 'attachments' && !s[2]) {
       if (body?.['@odata.type'] !== '#microsoft.graph.fileAttachment') no(400, 'BadRequest');
       const data = Buffer.from(body.contentBytes, 'base64'); if (data.length > 3 * 2 ** 20) no(413, 'ErrorAttachmentSizeLimitExceeded');
-      m.files.push({ name: body.name, mime: body.contentType, data, cid: body.contentId, inline: body.isInline }); m.props.hasAttachments = true; this.note(home, m.key, null);
+      m.files.push({ name: body.name, mime: body.contentType, data, cid: body.contentId, inline: body.isInline }); m.props.hasAttachments = true; m.rev++; this.note(home, m.key, null);
       return { status: 201, body: { id: randomUUID() } };
     }
     if (method === 'POST' && s[1] === 'attachments' && s[2] === 'createUploadSession') {
@@ -287,25 +290,28 @@ export class GraphServer {
     }
     return no(400, 'BadRequest', `Resource not found for the segment '${s[1]}'.`);
   }
-  private upload(id: string, headers: Record<string, string>, data: Buffer): Reply {
+  private upload(method: string, id: string, headers: Record<string, string>, data: Buffer): Reply {
     const u = this.uploads.get(id), r = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(headers['content-range'] ?? '');
     if (headers.authorization) return new Refusal(401, 'InvalidAudience', 'Do not send an Authorization header here.').reply;
     if (!u) return new Refusal(404, 'ErrorItemNotFound').reply;
+    if (method === 'DELETE') { this.uploads.delete(id); return { status: 204 }; }
+    if (method !== 'PUT') return new Refusal(405, 'Request_BadRequest').reply; // asking how far it got is only described for OneDrive
     if (!r || Number(r[1]) !== u.at || Number(r[2]) - Number(r[1]) + 1 !== data.length || Number(r[3]) !== u.size || data.length > 4 * 2 ** 20) return new Refusal(400, 'invalidRange').reply;
     u.got.push(data); u.at += data.length;
     if (u.at < u.size) return { status: 200, body: { expirationDateTime: new Date(Date.now() + DAY).toISOString(), nextExpectedRanges: [`${u.at}`] } };
     const m = this.messages.get(u.msg); if (!m) return new Refusal(404, 'ErrorItemNotFound').reply;
-    m.files.push({ ...u.file, data: Buffer.concat(u.got) }); m.props.hasAttachments = true; this.uploads.delete(id);
+    m.files.push({ ...u.file, data: Buffer.concat(u.got) }); m.props.hasAttachments = true; m.rev++; this.uploads.delete(id);
     return { status: 201, headers: { Location: `${this.url}/x` } };
   }
   private async create(body: Buffer | Json, folder: string): Promise<Msg> {
     const now = new Date().toISOString().replace(/\.\d+Z/, 'Z');
-    let p: Json, raw: Buffer | null = null, files: File[] = [];
+    let p: Json, raw: Buffer | null = null, files: File[] = [], inside: File[] = [];
     const ext = new Map<string, string>();
     if (Buffer.isBuffer(body)) {
       raw = body;
       const m = await simpleParser(raw, { skipImageLinks: true }), refs = [m.references ?? []].flat();
-      p = { subject: m.subject ?? '', from: recipients(m.from)[0] ?? null, toRecipients: recipients(m.to), ccRecipients: recipients(m.cc), bccRecipients: recipients(m.bcc), replyTo: recipients(m.replyTo), bodyPreview: (m.text ?? '').slice(0, 255), internetMessageId: m.messageId ?? `<${randomUUID()}@contoso.com>`, conversationId: `conv-${refs[0] ?? m.messageId}`, hasAttachments: m.attachments.some(a => !a.related), receivedDateTime: now };
+      p = { subject: m.subject ?? '', from: recipients(m.from)[0] ?? null, toRecipients: recipients(m.to), ccRecipients: recipients(m.cc), bccRecipients: recipients(m.bcc), replyTo: recipients(m.replyTo), body: m.html ? { contentType: 'html', content: m.html } : { contentType: 'text', content: m.text ?? '' }, bodyPreview: (m.text ?? '').slice(0, 255), internetMessageId: m.messageId ?? `<${randomUUID()}@contoso.com>`, conversationId: `conv-${refs[0] ?? m.messageId}`, hasAttachments: m.attachments.some(a => !a.related), receivedDateTime: now };
+      inside = m.attachments.map(a => ({ name: a.filename ?? '', mime: a.contentType, data: a.content, cid: a.cid, inline: a.related }));
     } else {
       const { singleValueExtendedProperties: props = [], attachments = [], ...rest } = body;
       if (rest.flag) rest.flag = flag({}, rest.flag);
@@ -317,7 +323,7 @@ export class GraphServer {
     const flags = Number(ext.get('Integer 0xe07') ?? 8);
     const key = this.add(folder, { ...p, isDraft: Boolean(flags & 8), isRead: ext.has('Integer 0xe07') ? Boolean(flags & 1) : true }, raw), m = this.messages.get(key)!;
     for (const [k, v] of ext) m.ext.set(k, v);
-    m.files = files; m.ext.set('Integer 0xe08', String(raw?.length ?? 1000));
+    m.files = files; m.inside = inside; m.ext.set('Integer 0xe08', String(raw?.length ?? 1000));
     return m;
   }
   /** Off it goes, and a moment later it turns up in Sent Items. */
@@ -331,7 +337,7 @@ export class GraphServer {
     if (m.raw && !m.files.length) return m.raw;
     const people = (k: string) => (m.props[k] ?? []).map((r: any) => r.emailAddress), body = m.props.body, c = new MailComposer({
       from: m.props.from?.emailAddress, to: people('toRecipients'), cc: people('ccRecipients'), subject: m.props.subject, messageId: m.props.internetMessageId, date: new Date(m.props.receivedDateTime), ...(body?.contentType === 'html' ? { html: body.content } : { text: body?.content ?? `${m.props.bodyPreview}\nThe full text of ${m.key}.` }),
-      attachments: m.files.map(f => ({ filename: f.name, contentType: f.mime, content: f.data, cid: f.cid })),
+      attachments: [...m.inside, ...m.files].map(f => ({ filename: f.name, contentType: f.mime, content: f.data, cid: f.cid })),
     });
     return m.raw = await c.compile().build();
   }
@@ -361,7 +367,7 @@ export class GraphServer {
       const known = (id: string) => { const m = this.messages.get(id); return m?.folder === f.id ? m : null; }, imm = /IdType="ImmutableId"/.test(headers.prefer ?? '');
       return this.delta(path, q, headers, f, { allowed: ['$select', '$expand', '$top', '$orderby', '$filter', 'changeType'], list: () => this.in(f.id).sort((a, b) => Date.parse(b.props.receivedDateTime) - Date.parse(a.props.receivedDateTime)).map(m => m.key), show: (id, props, p) => { const m = known(id); return m && this.view(m, p, headers, props); }, name: id => imm ? this.id(id) : `AAM-${id}-0=` });
     }
-    if (s[1] === 'messages') return this.mail(method, s.slice(2), q, headers, body, f);
+    if (s[1] === 'messages') return this.mail(method, path, s.slice(2), q, headers, body, f);
     return no(400, 'BadRequest', path);
   }
 
@@ -522,7 +528,7 @@ export class Connected {
   /** Send waiting changes as the manager does. */
   async flush() {
     for (let op = this.store.nextOp(this.account); op; op = this.store.nextOp(this.account)) {
-      try { await this.provider.execute(op); } catch (e) { if (!(e instanceof MailError) || !['gone', 'rejected'].includes(e.kind)) throw e; if (e.kind === 'rejected') this.refused.push(`${op.kind}: ${e.message}`); }
+      try { await this.provider.execute(op); } catch (e) { if (!(e instanceof MailError) || !['gone', 'rejected'].includes(e.kind)) throw e; if (e.kind === 'rejected') { this.refused.push(`${op.kind}: ${e.message}`); if (op.kind === 'move') this.store.undoMove(op); this.store.opDone(op.id); for (const f of [op.payload.from, op.payload.to]) if (typeof f === 'number') this.store.setFolderState(f, { cursor: null, modseq: null, complete: false }); } }
       this.store.opDone(op.id);
     }
   }

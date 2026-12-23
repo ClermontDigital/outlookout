@@ -68,7 +68,7 @@ for (const [name, size] of [['small', 1000], ['large', 5 * MB]] as const) {
   test(`a ${name} message, lost answer and then no connection: says it isn't sure, and checks before trying again`, async t => {
     const c = await connect(t), { server } = c; await c.sync();
     const raw = await mail([{ name: 'f.bin', mime: 'application/octet-stream', data: randomBytes(size) }]);
-    server.fail(last, 'lose'); server.fail(/^GET /, 'drop', Infinity);
+    server.fail(last, 'lose'); server.fail(/^GET (?!.*\/attachments)/, 'drop', Infinity);
     await assert.rejects(c.provider.send(raw, envelope), uncertain); assert.equal(server.delivered.length, 1);
     server.faults = []; c.reopen();
     assert.deepEqual(await c.provider.send(raw, envelope), { savedToSent: true }); assert.equal(server.delivered.length, 1);
@@ -93,15 +93,79 @@ test('an upload that breaks off is not a doubtful send, and leaves no draft behi
   assert.deepEqual([server.delivered.length, server.in('drafts').length, server.in('sentitems').length], [1, 0, 1]);
 });
 
+test('an answer lost while attachments go up: none is left out, none goes twice, and the message goes', async t => {
+  const small = (n: number) => ({ name: `${n}.bin`, mime: 'application/octet-stream', data: randomBytes(2.5 * MB) }), big = { name: 'big.bin', mime: 'application/octet-stream', data: randomBytes(9 * MB) };
+  const cases: [string, Files, RegExp, 'lose' | 'drop', number][] = [
+    ['a small one', [small(1), small(2)], /POST .*\/attachments$/, 'lose', 1], ['a small one that never got there', [small(1), small(2)], /POST .*\/attachments$/, 'drop', 1],
+    ['the first piece', [big], /PUT \/upload/, 'lose', 1], ['a piece that never got there', [big], /PUT \/upload/, 'drop', 1], ['every other piece', [big, small(1)], /PUT \/upload/, 'lose', 5], ['the start of a large one', [big], /createUploadSession/, 'lose', 1],
+  ];
+  for (const [what, files, match, how, times] of cases) {
+    const c = await connect(t), { server } = c; await c.sync();
+    server.fail(match, how, times);
+    assert.deepEqual(await c.provider.send(await mail(files), envelope), { savedToSent: true }, what);
+    assert.deepEqual(server.delivered.map(d => d.files.map(f => f.name).sort()), [files.map(f => f.name).sort()], what);
+    for (const f of files) assert.ok(server.delivered[0]!.files.find(x => x.name === f.name)!.data.equals(f.data), `${what}: ${f.name} is whole`);
+  }
+});
+
+test('the last piece of a large attachment, its answer lost: not sent without it, nor with it twice', async t => {
+  const c = await connect(t), { server } = c; await c.sync();
+  const files = [{ name: 'big.bin', mime: 'application/octet-stream', data: randomBytes(5 * MB) }];
+  server.fail(/PUT \/upload/, r => r.status === 201 ? { status: 502, body: { error: { code: 'BadGateway' } } } : r, 2);
+  assert.deepEqual(await c.provider.send(await mail(files), envelope), { savedToSent: true });
+  assert.deepEqual(server.delivered.map(d => d.files.map(f => f.name)), [['big.bin']]);
+});
+
+test('the connection goes while attachments are on their way: the next try goes on from there', async t => {
+  const names = ['1.bin', '2.bin', '3.bin'], files = names.map(name => ({ name, mime: 'application/octet-stream', data: randomBytes(3.5 * MB) }));
+  for (const again of [false, true]) {
+    const c = await connect(t), { server } = c; await c.sync();
+    const raw = await mail(files); let done = 0;
+    server.fail(/POST .*createUploadSession/, r => { if (++done === 2) { server.fail(/./, 'drop', Infinity); server.fail(/upload/, 'drop', Infinity); } return r; }, 2);
+    // It is in the Outbox, as it would be.
+    const id = c.store.insert(c.account, c.store.role(c.account, 'outbox').id, { subject: 'Plans', from: me, to: [], received: Date.now(), size: raw.length, isRead: true, flag: 0, hasAttachments: true });
+    c.store.saveBodies([{ id, raw }]); c.store.db.run("INSERT INTO outbox(message_id,account_id,state,send_after,envelope) VALUES(?,?,'queued',0,'{}')", id, c.account);
+    await assert.rejects(c.provider.send(raw, envelope), (e: any) => e.kind === 'offline' && !e.uncertain);
+    server.faults = []; if (again) c.reopen();
+    assert.equal(server.in('drafts').length, 1);
+    await c.sync(); await c.sync(true); assert.equal(c.in('drafts').length, 0, 'half a message is nobody\'s draft');
+    server.requests = [];
+    assert.deepEqual(await c.provider.send(raw, envelope), { savedToSent: true });
+    assert.deepEqual(server.delivered.map(d => d.files.map(f => f.name)), [names]);
+    assert.equal(server.seen(/POST \/me\/messages$/).length, 0); assert.equal(server.seen(/createUploadSession/).length, 2, 'the first one was there already');
+    assert.equal(server.in('drafts').length, 0);
+  }
+});
+
+test('sending is cancelled when half of a large message is there: that half goes too', async t => {
+  const c = await connect(t), { server } = c; await c.sync();
+  const raw = await mail([{ name: 'f.bin', mime: 'application/octet-stream', data: randomBytes(5 * MB) }]);
+  server.fail(/PUT \/upload/, 'drop', Infinity); server.fail(/DELETE/, 'drop', Infinity);
+  await assert.rejects(c.provider.send(raw, envelope)); server.faults = [];
+  assert.equal(server.in('drafts').length, 1);
+  await c.sync(); assert.equal(server.in('drafts').length, 0); assert.equal(server.delivered.length, 0);
+});
+
+test('a draft whose upload was interrupted half way gets the rest of its attachments', async t => {
+  const c = await connect(t), { server } = c; await c.sync();
+  const names = ['1.bin', '2.bin'], raw = await mail(names.map(name => ({ name, mime: 'application/octet-stream', data: randomBytes(2.5 * MB) }))), id = draftIn(c, raw);
+  c.store.queue(c.account, 'draft', id, null, { base: [] });
+  server.fail(/POST .*\/attachments$/, 'lose', 1); server.fail(/GET .*attachments\?\$select=name$/, r => { server.fail(/./, 'drop', Infinity); return r; }, 1);
+  await assert.rejects(c.flush()); server.faults = []; c.reopen();
+  await c.sync(); await c.sync();
+  assert.deepEqual(server.in('drafts').map(m => [...m.inside, ...m.files].map(f => f.name).sort()), [names]);
+  assert.deepEqual(c.in('drafts').map(m => m.id), [id]);
+});
+
 test('drafts go up once, are replaced when edited, and leave nothing in Deleted Items', async t => {
   const c = await connect(t), { server } = c; await c.sync();
-  const one = await mail([], { subject: 'v1' }), id = draftIn(c, one), queue = () => { const m = c.store.message(id)!; c.store.queue(c.account, 'draft', id, m.remoteId, { from: m.folderId, uid: null }); };
+  const one = await mail([], { subject: 'v1' }), id = draftIn(c, one), queue = (base: string[] = []) => { const m = c.store.message(id)!; c.store.queue(c.account, 'draft', id, m.remoteId, { from: m.folderId, uid: null, base }); }, hash = () => c.store.message(id)!.content!.hash;
   queue(); server.fail(/POST \/me\/messages$/, 'lose'); await assert.rejects(c.flush()); await c.flush();
   assert.equal(server.in('drafts').length, 1, 'found the one it had made'); assert.equal(c.store.message(id)!.remoteId, server.id(server.in('drafts')[0]!.key));
-  const two = await mail([{ name: 'big.bin', mime: 'application/octet-stream', data: randomBytes(4 * MB) }], { subject: 'v2' }); c.store.saveBodies([{ id, raw: two }]); queue(); await c.sync();
+  const was = hash(), two = await mail([{ name: 'big.bin', mime: 'application/octet-stream', data: randomBytes(4 * MB) }], { subject: 'v2' }); c.store.saveBodies([{ id, raw: two }]); queue([was]); await c.sync();
   assert.deepEqual(server.in('drafts').map(m => [m.props.subject, m.files.length, m.props.isDraft]), [['v2', 1, true]]); assert.equal(server.in('deleteditems').length, 0);
   assert.deepEqual([c.in('drafts').length, c.in('drafts')[0]!.id], [1, id]);
-  c.store.queue(c.account, 'draft-delete', null, c.store.message(id)!.remoteId, {}); c.store.db.run('DELETE FROM messages WHERE id=?', id); await c.sync();
+  c.store.queue(c.account, 'draft-delete', null, c.store.message(id)!.remoteId, { base: [hash()] }); c.store.db.run('DELETE FROM messages WHERE id=?', id); await c.sync();
   assert.equal(server.messages.size, 0); assert.equal(c.store.stats().messages, 0);
 });
 
@@ -120,7 +184,7 @@ test('mail filed from elsewhere arrives as real mail, not as a draft', async t =
   const raw = await mail([{ name: 'doc.pdf', mime: 'application/pdf', data: randomBytes(4 * MB) }, { name: 'n.txt', mime: 'text/plain', data: Buffer.from('n') }], { date: Date.UTC(2019, 4, 1), from: { name: 'Old Friend', address: 'old@friend.net' } }), received = Date.UTC(2019, 4, 1, 1);
   const folder = c.folder('Imported').id, id = c.store.insert(c.account, folder, { subject: 'Plans', from: { name: 'Old Friend', address: 'old@friend.net' }, to: [], messageId: (await parseMail(raw)).messageId, received, size: raw.length, isRead: false, flag: 1, flagDue: new Date(2027, 2, 9).getTime(), hasAttachments: true, categories: ['Red'] });
   c.store.saveBodies([{ id, raw }]); c.store.queue(c.account, 'append', id, null, { to: folder });
-  server.fail(/POST .*createUploadSession/, 'drop', 3); await assert.rejects(c.flush()); server.faults = []; await c.sync();
+  server.fail(/POST .*createUploadSession/, 'drop', Infinity); await assert.rejects(c.flush()); server.faults = []; await c.sync();
   const [m, ...more] = server.in(to.id); assert.equal(more.length, 0);
   assert.deepEqual([m!.props.isDraft, m!.props.isRead, m!.props.receivedDateTime, m!.props.flag.flagStatus, m!.props.from.emailAddress.address, m!.props.categories, m!.files.map(f => f.name).sort()], [false, false, '2019-05-01T01:00:00Z', 'flagged', 'old@friend.net', ['Red'], ['doc.pdf', 'n.txt']]);
   assert.equal(m!.props.flag.dueDateTime.dateTime.slice(0, 13), '2027-03-08T14', 'with the day it is due');

@@ -55,7 +55,7 @@ test('a message moved on another device keeps its downloaded content', t => {
 });
 
 test('an IMAP folder renumbered by the server is matched up again without duplicates', t => {
-  const s = new MailStore(temp(t)), a = graph(s), at = (n: number, uid: number) => mail(n, { uid, remoteId: imapKey(a.inbox, uid) });
+  const s = new MailStore(temp(t)), a = graph(s), start = Date.now(), at = (n: number, uid: number) => mail(n, { uid, remoteId: imapKey(a.inbox, uid), received: start - n * 60_000 });
   s.upsert(a.inbox, [at(1, 10), at(2, 11), at(3, 12)]);
   const before = s.ids(q(a.inbox), 0, 9); s.saveBodies([{ id: before[0]!, raw: raw(1) }]);
   s.forgetRemoteIds(a.inbox); s.upsert(a.inbox, [at(1, 501), at(2, 502)]); s.dropUnmatched(a.inbox);

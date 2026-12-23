@@ -192,6 +192,18 @@ test('a pasted picture is stored as an attachment, shown again on reopening, and
   await call(main, 'compose.discard', id); await again.close({ runBeforeUnload: false });
 });
 
+test('a draft that is only looked at stays exactly as it was saved', async () => {
+  const { w, id } = await open({ mode: 'reply', sourceId: (await firstMail()).id }), source = () => call<string>(main, 'messages.source', id).catch(() => '');
+  await text(w).pressSequentially('Half a thought'); await paste(w, {}, [{ name: 'image.png', type: 'image/png', b64: PNG }]); await text(w).locator('img[data-cid]').first().waitFor();
+  await closeWindow(w); await gone(w); await until('the draft to be written', async () => /Half a thought/.test(await source()));
+  const before = await source(), again = await reopen(id);
+  await until('the picture', async () => text(again).locator('img').first().evaluate(i => (i as HTMLImageElement).naturalWidth === 10).catch(() => false));
+  await text(again).click(); await again.keyboard.press('ArrowRight');
+  await closeWindow(again); await gone(again); await new Promise(r => setTimeout(r, 700));
+  assert.equal(await source(), before);
+  await call(main, 'compose.discard', id);
+});
+
 /** What the next file dialog answers, in place of a person choosing something in it. */
 const choose = (...filePaths: string[]) => app.evaluate(({ dialog }, filePaths) => { const real = dialog.showOpenDialog; Object.assign(dialog, { showOpenDialog: async () => { Object.assign(dialog, { showOpenDialog: real }); return { canceled: false, filePaths }; } }); }, filePaths);
 

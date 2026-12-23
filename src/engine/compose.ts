@@ -1,7 +1,7 @@
 import type { Address, ComposeMode, Draft, DraftAttachment } from '../shared/types.ts';
 import { fileName } from '../shared/unsafe.ts';
 import { buildMail, esc, innerHtml, newMessageId, parseMail, previewOf, type Parsed, type Part } from './mime.ts';
-import { ContentDamaged, ContentMissing } from './store/content.ts';
+import { ContentDamaged, ContentMissing, sha256 } from './store/content.ts';
 import type { Row } from './store/db.ts';
 import type { MailStore } from './store/mailstore.ts';
 import type { Envelope } from './provider.ts';
@@ -9,7 +9,12 @@ import { withoutBcc } from './sync/smtp.ts';
 
 const MOST = 150 * 2 ** 20;
 
-type Data = Pick<Draft, 'mode' | 'sourceId' | 'to' | 'cc' | 'bcc' | 'subject' | 'html' | 'importance' | 'readReceipt'> & { savedAt: number };
+/**
+ * What a working copy was opened from. as: what it looked like then. from: the stored versions it goes back to, so that the
+ * server's copy is only replaced while it is still one of those. newer: it was changed on another device since.
+ */
+interface Base { as: string; from: string[]; remoteId: string | null; newer?: boolean }
+type Data = Pick<Draft, 'mode' | 'sourceId' | 'to' | 'cc' | 'bcc' | 'subject' | 'html' | 'importance' | 'readReceipt'> & { savedAt: number; base?: Base | null };
 export type CreateInput = { mode: ComposeMode; sourceId?: number; accountId?: string; mailto?: string; to?: Address[]; attach?: number[] };
 
 /** Drafts are saved like any other mail: on disk before the call returns, and in the Drafts folder from the first save. */
@@ -23,7 +28,9 @@ export class Composer {
   /** Drafts still in their working form. After a normal start these are left from windows that were open when the app stopped. */
   unfinished(): number[] { return this.store.db.all<{ id: number }>('SELECT message_id id FROM drafts WHERE message_id NOT IN (SELECT message_id FROM outbox)').map(r => r.id).filter(id => !this.live.has(id)); }
   /** Everything that decides what the finished message looks like. */
-  private stamp(id: number) { return JSON.stringify([this.data(id), this.store.db.all('SELECT id FROM draft_files WHERE message_id=? ORDER BY id', id), this.store.message(id)?.accountId]); }
+  private stamp(id: number) { return JSON.stringify([{ ...this.data(id), base: undefined }, this.store.db.all('SELECT id FROM draft_files WHERE message_id=? ORDER BY id', id), this.store.message(id)?.accountId]); }
+  /** The same whenever it was saved, to see whether anything was changed since it was opened. */
+  private looks(id: number) { return sha256(Buffer.from(JSON.stringify([{ ...this.data(id), base: undefined, savedAt: 0 }, this.store.db.all('SELECT name, cid, content_hash FROM draft_files WHERE message_id=? ORDER BY id', id), this.store.message(id)?.accountId]))); }
   private content(f: Row): Buffer {
     try { return this.store.content.get({ hash: f.content_hash, shard: f.content_shard }); }
     catch (e) { if (e instanceof ContentDamaged || e instanceof ContentMissing) throw new Error(`The attached file ${f.name ?? ''} can't be read at the moment. Try again shortly, or attach it again.`); throw e; }
@@ -93,7 +100,16 @@ export class Composer {
     const parts = this.store.db.all<Row>('SELECT * FROM draft_files WHERE message_id=? ORDER BY id', id).map(f => { let data: Buffer<ArrayBufferLike> = Buffer.alloc(0); try { data = this.content(f); } catch { /* the rest of the draft can still be read */ } return { name: f.name as string, mime: f.mime as string, size: f.size as number, cid: f.cid as string | null, inline: Boolean(f.cid), data: data as Buffer<ArrayBuffer> }; });
     return { html: d.html, text: '', parts, calendar: null, subject: d.subject, from: { name: '', address: '' }, to: d.to, cc: d.cc, bcc: d.bcc, replyTo: [], date: d.savedAt, messageId: null, inReplyTo: null, references: [], importance: d.importance, header: () => null };
   }
-  private draft(id: number, d: Data): Draft { return { id, accountId: this.store.message(id)!.accountId, ...d, attachments: this.files(id) }; }
+  private draft(id: number, { base: _, ...d }: Data): Draft { return { id, accountId: this.store.message(id)!.accountId, ...d, attachments: this.files(id) }; }
+  /** Have the server's copy of a draft taken down, unless it was changed on another device. */
+  private takeDown(id: number, why: 'sent' | 'moved' | 'discarded', base = this.data(id)?.base) {
+    const { store } = this, m = store.message(id)!;
+    if (m.remoteId) store.queue(m.accountId, 'draft-delete', null, m.remoteId, { from: m.folderId, fromRemote: store.folder(m.folderId).remoteId, uid: m.uid, base: base?.from ?? this.versions(id), subject: m.subject, why });
+  }
+  private versions(id: number): string[] {
+    const waiting = this.store.db.all<{ p: string }>("SELECT payload p FROM ops WHERE message_id=? AND kind='draft'", id).flatMap(o => (JSON.parse(o.p).base ?? []) as string[]);
+    return [...new Set([this.store.message(id)?.content?.hash, ...waiting].filter(h => h !== undefined))];
+  }
 
   async load(id: number): Promise<Draft> {
     const { store } = this, m = store.message(id);
@@ -109,6 +125,8 @@ export class Composer {
       store.db.tx(() => {
         store.db.run('INSERT INTO drafts VALUES(?,?)', id, JSON.stringify(d));
         p.parts.forEach((f, i) => store.db.run('INSERT INTO draft_files(message_id,name,mime,size,cid,content_hash,content_shard) VALUES(?,?,?,?,?,?,?)', id, f.name, f.mime, f.size, f.inline ? f.cid : null, refs[i]!.hash, refs[i]!.shard));
+        d!.base = { as: this.looks(id), from: this.versions(id), remoteId: m.remoteId };
+        store.db.run('UPDATE drafts SET data=? WHERE message_id=?', JSON.stringify(d), id);
       });
     }
     return this.draft(id, d);
@@ -118,20 +136,27 @@ export class Composer {
     const { store } = this, m = store.message(input.id), old = this.data(input.id);
     if (!m || !old) throw new Error('This draft no longer exists.');
     this.live.add(input.id);
-    const d: Data = { mode: old.mode, sourceId: old.sourceId, to: input.to, cc: input.cc, bcc: input.bcc, subject: input.subject, html: input.html, importance: input.importance, readReceipt: input.readReceipt, savedAt: Date.now() };
-    const account = store.account(input.accountId), files = this.files(input.id);
+    const d: Data = { mode: old.mode, sourceId: old.sourceId, to: input.to, cc: input.cc, bcc: input.bcc, subject: input.subject, html: input.html, importance: input.importance, readReceipt: input.readReceipt, savedAt: Date.now(), base: old.base };
+    const account = store.account(input.accountId);
     store.db.tx(() => {
       store.db.run('UPDATE drafts SET data=? WHERE message_id=?', JSON.stringify(d), input.id);
       if (account.id !== m.accountId) {
         // The From account changed, so the draft belongs in that account's Drafts folder now.
-        if (m.remoteId) store.queue(m.accountId, 'draft-delete', null, m.remoteId, { from: m.folderId, fromRemote: store.folder(m.folderId).remoteId, uid: m.uid });
+        this.takeDown(input.id, 'moved');
+        store.db.run("UPDATE drafts SET data=json_remove(data,'$.base') WHERE message_id=?", input.id);
         store.db.run('UPDATE messages SET account_id=?, folder_id=?, remote_id=NULL, uid=NULL WHERE id=?', account.id, store.role(account.id, 'drafts').id, input.id);
       }
-      store.db.run('UPDATE messages SET subject=?, from_name=?, from_addr=?, to_text=?, recipients=?, received=?, preview=?, importance=?, has_attachments=?, size=?, index_state=0 WHERE id=?', d.subject, account.name, account.email,
-        d.to.map(a => a.name || a.address).join('; '), JSON.stringify({ to: d.to, cc: d.cc, bcc: d.bcc, replyTo: [] }), d.savedAt, previewOf({ html: d.html } as Parsed), d.importance, Number(files.some(f => !f.cid)), d.html.length + files.reduce((n, f) => n + f.size, 0), input.id);
+      this.list(input.id, d, account);
     });
     store.onChange({ messages: [m.folderId, store.message(input.id)!.folderId] });
     return this.draft(input.id, d);
+  }
+
+  /** What the list of messages shows of it. */
+  private list(id: number, d: Data, account: { name: string; email: string }) {
+    const files = this.files(id);
+    this.store.db.run('UPDATE messages SET subject=?, from_name=?, from_addr=?, to_text=?, recipients=?, received=?, preview=?, importance=?, has_attachments=?, size=?, index_state=0 WHERE id=?', d.subject, account.name, account.email,
+      d.to.map(a => a.name || a.address).join('; '), JSON.stringify({ to: d.to, cc: d.cc, bcc: d.bcc, replyTo: [] }), d.savedAt, previewOf({ html: d.html } as Parsed), d.importance, Number(files.some(f => !f.cid)), d.html.length + files.reduce((n, f) => n + f.size, 0), id);
   }
 
   attach(id: number, files: { name: string; mime: string; data: Uint8Array; cid?: string }[]): Draft {
@@ -176,19 +201,39 @@ export class Composer {
     this.live.delete(id);
     const { store } = this, d = this.data(id), m = store.message(id);
     if (!d || !m || store.db.get('SELECT 1 FROM outbox WHERE message_id=?', id)) return;
+    if (this.unchanged(id, d)) return;
     // Opened and closed without typing anything: there is nothing to keep.
     const untouched = !d.savedAt || (!d.to.length && !d.cc.length && !d.bcc.length && !d.subject && !this.files(id).length && !previewOf({ html: unsigned(d.html) } as Parsed));
     if (untouched) { this.discard(id); return; }
     const before = this.stamp(id), raw = await this.build(id, d, false), p = await parseMail(raw);
     if (this.live.has(id) || this.stamp(id) !== before || store.db.get('SELECT 1 FROM outbox WHERE message_id=?', id)) return;
-    this.settle(id, raw, p.messageId, () => { if (store.account(m.accountId).kind !== 'local') store.queue(m.accountId, 'draft', id, m.remoteId, { from: m.folderId, fromRemote: store.folder(m.folderId).remoteId, uid: m.uid }); });
+    if (d.base?.newer) this.list(id, d, store.account(m.accountId)); // until now it showed what came from the other device
+    this.settle(id, raw, p.messageId, () => { const { remoteId, uid } = store.message(id)!; if (store.account(m.accountId).kind !== 'local') store.queue(m.accountId, 'draft', id, remoteId, { from: m.folderId, fromRemote: store.folder(m.folderId).remoteId, uid, base: d.base?.from ?? [] }); });
     store.onChange({ messages: [m.folderId] });
+  }
+  /** Opened and closed as it was: what is saved already stays, here and on the server. False if there is something to save after all. */
+  private unchanged(id: number, d: Data): boolean {
+    const { store } = this, m = store.message(id)!;
+    if (!d.base || d.base.as !== this.looks(id)) return false;
+    const local = store.account(m.accountId).kind === 'local', waiting = store.db.get("SELECT 1 FROM ops WHERE message_id=? AND kind='draft'", id);
+    // Sent or deleted on another device while it was open here.
+    const gone = !m.remoteId && !waiting && d.base.remoteId && store.db.get('SELECT 1 FROM departed WHERE account_id=? AND remote_id=? UNION ALL SELECT 1 FROM messages WHERE account_id=? AND remote_id=?', m.accountId, d.base.remoteId, m.accountId, d.base.remoteId);
+    if (gone) { this.discard(id); return true; }
+    if (!m.remoteId && !waiting && !local) return false;
+    const files = store.db.all<Row>('SELECT content_hash h, content_shard s FROM draft_files WHERE message_id=?', id);
+    store.db.tx(() => {
+      store.db.run('DELETE FROM drafts WHERE message_id=?', id); store.db.run('DELETE FROM draft_files WHERE message_id=?', id);
+      if (d.base!.newer) store.db.run('UPDATE messages SET body_state=0, index_state=0 WHERE id=? AND remote_id IS NOT NULL', id);
+    });
+    store.dropContent(files.map(f => ({ hash: f.h, shard: f.s })));
+    store.onChange({ messages: [m.folderId], body: id });
+    return true;
   }
   discard(id: number) {
     const { store } = this, m = store.message(id);
     if (!m || store.db.get("SELECT 1 FROM outbox WHERE message_id=? AND state='sending'", id)) return;
     const files = store.db.all<Row>('SELECT content_hash h, content_shard s FROM draft_files WHERE message_id=?', id);
-    store.db.tx(() => { if (m.remoteId) store.queue(m.accountId, 'draft-delete', null, m.remoteId, { from: m.folderId, fromRemote: store.folder(m.folderId).remoteId, uid: m.uid }); store.db.run('DELETE FROM messages WHERE id=?', id); });
+    store.db.tx(() => { this.takeDown(id, 'discarded'); store.db.run('DELETE FROM messages WHERE id=?', id); });
     store.dropContent([...files.map(f => ({ hash: f.h as string, shard: f.s as number })), ...(m.content ? [m.content] : [])]);
     store.onChange({ messages: [m.folderId], folders: true });
   }
@@ -217,7 +262,7 @@ export class Composer {
     const sendAfter = at ?? Date.now() + store.settings().undoSendSeconds * 1000, outbox = store.role(m.accountId, 'outbox');
     const envelope: Envelope = { from: account.email, to: [...new Set(everyone.map(a => a.address))], ...(at === undefined ? {} : { sendAt: at }) };
     this.settle(id, raw, p.messageId, () => {
-      if (m.remoteId) store.queue(m.accountId, 'draft-delete', null, m.remoteId, { from: m.folderId, fromRemote: store.folder(m.folderId).remoteId, uid: m.uid });
+      this.takeDown(id, 'sent', d.base);
       store.db.run('UPDATE messages SET folder_id=?, remote_id=NULL, uid=NULL, is_draft=0, is_read=1, received=?, thread_key=? WHERE id=?', outbox.id, Date.now(), p.references[0] ?? p.inReplyTo ?? p.messageId, id);
       store.db.run('INSERT INTO outbox(message_id,account_id,state,send_after,envelope) VALUES(?,?,?,?,?)', id, m.accountId, 'queued', sendAfter, JSON.stringify({ ...envelope, mode: d.mode, sourceId: d.sourceId }));
     });

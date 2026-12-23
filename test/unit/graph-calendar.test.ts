@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { MailError } from '../../src/engine/provider.ts';
 import { Pim } from '../../src/engine/store/pim.ts';
 import { dayOf } from '../../src/engine/sync/graph-pim.ts';
@@ -123,6 +124,30 @@ for (const named of [true, false]) test(`contacts, ${named ? 'main folder found 
   pim.deleteContact(made.id); await c.sync(); assert.equal(main.size, 0); assert.deepEqual(c.refused, []);
 });
 
+test('a day set in another part of the world is the same day here', () => {
+  const zones = ['America/Los_Angeles', 'America/New_York', 'Europe/London', 'Asia/Kolkata', 'Asia/Singapore', 'Australia/Sydney', 'Pacific/Auckland', 'Pacific/Chatham', 'Pacific/Honolulu'];
+  // Midnight on 25 December and on 25 June, in each of these places.
+  const script = `const { dayOf } = await import('${new URL('../../src/engine/sync/graph-pim.ts', import.meta.url).href}');
+    const midnight = (zone, day) => { for (let t = Date.parse(day + 'T00:00Z') - 14 * 3600000; ; t += 900000) if (new Intl.DateTimeFormat('sv', { timeZone: zone, dateStyle: 'short', timeStyle: 'short' }).format(t) === day + ' 00:00') return t; };
+    const out = []; for (const day of ['2026-12-25', '2027-06-25']) for (const zone of ${JSON.stringify(zones)}) { const d = new Date(dayOf({ dateTime: new Date(midnight(zone, day)).toISOString().slice(0, 19) + '.0000000', timeZone: 'UTC' })), got = new Intl.DateTimeFormat('sv').format(d); if (got !== day || d.getHours()) out.push([zone, day, got]); }
+    console.log(JSON.stringify(out));`;
+  for (const here of zones) assert.deepEqual(JSON.parse(execFileSync(process.execPath, ['--no-warnings', '--input-type=module', '-e', script], { env: { ...process.env, TZ: here } }).toString()), [], here);
+});
+
+test('contacts: one moved to another list elsewhere stays, one deleted goes', async t => {
+  const c = await connect(t), { server } = c, pim = new Pim(c.store), names = () => pim.contacts().map(p => p.name).sort(); server.contacts.set('friends', { log: [], items: new Map() });
+  server.putItem('contacts', 'contacts-main', { displayName: 'Zed', emailAddresses: [] });
+  const k = server.putItem('contacts', 'friends', { displayName: 'Ann', emailAddresses: [{ address: 'ann@x.co' }] }); await c.sync(); assert.deepEqual(names(), ['Ann', 'Zed']);
+  const move = (from: string, to: string) => { const x = { ...server.contacts.get(from)!.items.get(k)! }; server.dropItem('contacts', k); server.putItem('contacts', to, x, k); };
+  move('friends', 'contacts-main'); await c.sync(); assert.deepEqual(names(), ['Ann', 'Zed']);
+  move('contacts-main', 'friends'); await c.sync(); assert.deepEqual(names(), ['Ann', 'Zed']);
+  // Also when everything has to be read again, and when the answer about it is late.
+  move('friends', 'contacts-main'); server.forgetTokens(); await c.sync(); assert.deepEqual(names(), ['Ann', 'Zed']);
+  move('contacts-main', 'friends'); server.fail(/GET \/me\/contacts\/AAk/, { status: 500, body: { error: { code: 'generalException' } } }, 9); await assert.rejects(c.sync()); server.faults = [];
+  assert.deepEqual(names(), ['Ann', 'Zed']); await c.sync(); assert.deepEqual(names(), ['Ann', 'Zed']);
+  server.dropItem('contacts', k); await c.sync(); assert.deepEqual(names(), ['Zed']);
+});
+
 test('tasks: lists, due dates, notes and completion in both directions', async t => {
   const c = await connect(t), { server } = c, pim = new Pim(c.store), list = server.lists.get('list-main')!; server.lists.set('home', { log: [], items: new Map(), name: 'Home', known: 'none' });
   const d = new Date(day(2)), k = server.putItem('lists', 'home', { title: 'Paint', status: 'notStarted', importance: 'high', body: { contentType: 'text', content: 'Blue' }, dueDateTime: { dateTime: new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())).toISOString().slice(0, 19), timeZone: 'UTC' } });
@@ -134,6 +159,13 @@ test('tasks: lists, due dates, notes and completion in both directions', async t
   pim.saveTask({ ...pim.tasks().find(x => x.id === made.id)!, notes: 'a < b\nc', done: true, due: null }); await c.sync();
   assert.deepEqual([s().status, s().dueDateTime, s().body.content], ['completed', null, 'a &#60; b<br>c']); assert.equal(pim.tasks().find(x => x.id === made.id)!.notes, 'a < b\nc');
   pim.deleteTask(made.id); await c.sync(); assert.equal(list.items.size, 0); assert.equal(pim.tasks().length, 1); assert.deepEqual(c.refused, []);
+});
+
+test('tasks: one that turns up in another list is not taken for deleted', async t => {
+  const c = await connect(t), { server } = c, pim = new Pim(c.store); server.lists.set('home', { log: [], items: new Map(), name: 'Home', known: 'none' });
+  const k = server.putItem('lists', 'home', { title: 'Paint', status: 'notStarted' }); await c.sync();
+  const x = { ...server.lists.get('home')!.items.get(k)! }; server.dropItem('lists', k); server.putItem('lists', 'list-main', x, k); await c.sync(); assert.deepEqual(pim.tasks().map(p => p.subject), ['Paint']);
+  server.dropItem('lists', k); await c.sync(); assert.deepEqual(pim.tasks(), []);
 });
 
 test('no licence for calendar, contacts or To Do: mail still works', async t => {

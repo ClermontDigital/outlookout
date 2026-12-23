@@ -249,6 +249,9 @@ export class MailStore {
     for (const [k, col] of [['remoteId', 'remote_id'], ['uidvalidity', 'uidvalidity'], ['modseq', 'modseq'], ['cursor', 'cursor'], ['complete', 'complete'], ['syncedAt', 'synced_at']] as const)
       if (s[k] !== undefined) this.db.run(`UPDATE folders SET ${col}=? WHERE id=?`, typeof s[k] === 'boolean' ? Number(s[k]) : s[k] as Param, id);
   }
+  /** Folders somebody looked at, the latest first. That one may well still be on screen. */
+  viewed: { id: number; at: number }[] = [];
+  view(id: number) { this.viewed = [{ id, at: Date.now() }, ...this.viewed.filter(v => v.id !== id)].slice(0, 20); }
   /** Make local folders match the server's list. Built-in folders created offline are matched up by role. */
   syncFolders(accountId: string, remote: RemoteFolder[]) {
     let changed = false;
@@ -398,19 +401,22 @@ export class MailStore {
         // Moved or deleted here moments ago and the server hasn't caught up: don't bring it back.
         if (this.db.get("SELECT 1 FROM ops WHERE account_id=? AND remote_key=? AND kind IN ('move','delete','draft-delete')", f.accountId, m.remoteId)) continue;
         let id = this.db.get<{ id: number }>('SELECT id FROM messages WHERE account_id=? AND remote_id=?', f.accountId, m.remoteId)?.id;
-        // Something this computer filed here before the server gave it an id. Senders choose the Message-ID, so that alone proves nothing.
-        id ??= m.messageId ? this.db.get<{ id: number }>('SELECT id FROM messages WHERE folder_id=? AND remote_id IS NULL AND message_id=? AND lower(from_addr)=lower(?) AND subject=? AND id NOT IN (SELECT message_id FROM outbox)', folderId, m.messageId, m.from.address, m.subject)?.id : undefined;
+        // Something this computer filed here before the server gave it an id. Senders choose the Message-ID, and copies through a mailing list share it, so that alone proves nothing.
+        id ??= m.messageId ? this.db.get<{ id: number }>('SELECT id FROM messages WHERE folder_id=? AND remote_id IS NULL AND message_id=? AND lower(from_addr)=lower(?) AND subject=? AND (received/1000=? OR (is_draft=1 AND ?)) AND id NOT IN (SELECT message_id FROM outbox)', folderId, m.messageId, m.from.address, m.subject, Math.floor(m.received / 1000), Number(m.isDraft ?? 0))?.id : undefined;
         const rec = people(m);
+        // Sent from another device while it is open here: what is being written here stays a draft of its own.
+        if (id !== undefined && !m.isDraft && f.role !== 'drafts' && this.db.get('SELECT 1 FROM drafts WHERE message_id=?', id)) { this.lost(f.accountId, id, m.remoteId); id = undefined; }
         if (id !== undefined) {
           if (this.db.get('SELECT 1 FROM messages WHERE id=? AND folder_id<>?', id, folderId)) elsewhere.push(id);
           if (this.db.get('SELECT 1 FROM ops WHERE message_id=?', id)) { this.db.run('UPDATE messages SET remote_id=COALESCE(remote_id,?), uid=COALESCE(uid,?) WHERE id=?', m.remoteId, m.uid ?? null, id); continue; }
+          // A draft edited or sent elsewhere has new content behind the same id. One that is open here keeps its own until it is closed.
+          this.db.run('UPDATE messages SET body_state=0, index_state=0 WHERE id=? AND (? OR is_draft=1) AND NOT EXISTS(SELECT 1 FROM drafts WHERE message_id=?)', id, Number(m.isDraft ?? 0), id);
+          this.db.run("UPDATE drafts SET data=json_set(data,'$.base.newer',json('true')) WHERE message_id=? AND json_extract(data,'$.base.as') IS NOT NULL", id);
           this.db.run(`UPDATE messages SET folder_id=?, remote_id=?, uid=?, was_there=0, message_id=COALESCE(?,message_id), subject=?, from_name=?, from_addr=?, to_text=?, recipients=?, received=?, size=?,
             preview=CASE WHEN ?='' THEN preview ELSE ? END, is_read=?, flag=?, is_answered=MAX(is_answered,?), is_forwarded=MAX(is_forwarded,?), is_draft=?, importance=?, has_attachments=?, categories=COALESCE(?,categories), flag_start=?, flag_due=?, remind_at=? WHERE id=?`,
             folderId, m.remoteId, m.uid ?? null, m.messageId ?? null, m.subject, unturned(m.from.name), m.from.address, names(m.to), JSON.stringify(rec), m.received, m.size, m.preview ?? '', m.preview ?? '',
             Number(m.isRead), m.flag, Number(m.isAnswered ?? 0), Number(m.isForwarded ?? 0), Number(m.isDraft ?? 0), m.importance ?? 1, Number(m.hasAttachments), m.categories ? JSON.stringify(m.categories) : null,
             ...dates(m.flag, followUp(this.db.get<Row>('SELECT flag_start, flag_due, remind_at FROM messages WHERE id=?', id)!), m), id);
-          // A draft edited elsewhere has new content behind the same id.
-          if (m.isDraft) this.db.run('UPDATE messages SET body_state=0, index_state=0 WHERE id=? AND NOT EXISTS(SELECT 1 FROM drafts WHERE message_id=?)', id, id);
           continue;
         }
         const gone = this.db.get<Row>('SELECT content_hash h, content_shard s FROM departed WHERE account_id=? AND remote_id=?', f.accountId, m.remoteId);
@@ -454,18 +460,24 @@ export class MailStore {
     const f = this.folder(folderId), left: Stored[] = []; let n = 0;
     this.db.tx(() => {
       for (const rid of remoteIds) {
-        const m = this.db.get<Row>('SELECT id, folder_id, content_hash, content_shard FROM messages WHERE account_id=? AND remote_id=?', f.accountId, rid);
+        const m = this.db.get<Row>('SELECT id, folder_id, is_draft, content_hash, content_shard FROM messages WHERE account_id=? AND remote_id=?', f.accountId, rid);
         if (!m || m.folder_id !== folderId || this.db.get('SELECT 1 FROM ops WHERE message_id=?', m.id)) continue;
         n++;
         // Being written or sent here at this moment: only the server's copy is gone, and what is here is saved to it again.
-        if (this.db.get('SELECT 1 FROM drafts WHERE message_id=? UNION ALL SELECT 1 FROM outbox WHERE message_id=?', m.id, m.id)) { this.db.run('UPDATE messages SET remote_id=NULL, uid=NULL WHERE id=?', m.id); continue; }
-        this.db.run('INSERT OR REPLACE INTO departed VALUES(?,?,?,?,?)', f.accountId, rid, m.content_hash, m.content_shard, Date.now());
+        if (this.db.get('SELECT 1 FROM drafts WHERE message_id=? UNION ALL SELECT 1 FROM outbox WHERE message_id=?', m.id, m.id)) { this.lost(f.accountId, m.id, rid); continue; }
+        // What turns up again of a draft is likely to say something else by then.
+        this.db.run('INSERT OR REPLACE INTO departed VALUES(?,?,?,?,?)', f.accountId, rid, m.is_draft ? null : m.content_hash, m.is_draft ? null : m.content_shard, Date.now());
         this.db.run('DELETE FROM messages WHERE id=?', m.id);
         if (m.content_hash) left.push({ hash: m.content_hash, shard: m.content_shard });
       }
     });
     this.label(left.filter(r => !this.db.get('SELECT 1 FROM messages WHERE content_hash=? AND content_shard=?', r.hash, r.shard)).map(ref => ({ ref, origin: { gone: true } })));
     if (n) this.onChange({ messages: [folderId], folders: true });
+  }
+  /** The server's copy of a draft that is open here, or of mail being sent, isn't there any more. */
+  private lost(accountId: string, id: number, remoteId: string) {
+    this.db.run('UPDATE messages SET remote_id=NULL, uid=NULL WHERE id=?', id);
+    this.db.run('INSERT OR REPLACE INTO departed VALUES(?,?,NULL,NULL,?)', accountId, remoteId, Date.now());
   }
   /** All server ids known in a folder. IMAP callers use the uid. */
   remoteIds(folderId: number): { remoteId: string; uid: number | null; isRead: boolean; flag: number }[] {
