@@ -29,7 +29,8 @@ try {
   await look('black'); await shot('mail-dark');
   await look('clermont-digital'); await shot('mail-clermont');
   await look('forest', 'classic'); await shot('mail-classic');
-  await look('colorful'); await go('Calendar'); await shot('calendar');
+  await look('colorful'); await go('Calendar');
+  await page.locator('.cal-view').evaluate(el => { el.scrollTop = 7.75 * 48; }); await shot('calendar'); // the working day, whatever the time is now
   await go('Mail');
   const id = Number((await page.locator('[role=option]').nth(pick).getAttribute('id'))!.replace(/\D/g, ''));
   const [reply] = await Promise.all([app.waitForEvent('window'), call('host.compose', { mode: 'reply', sourceId: id })]);
