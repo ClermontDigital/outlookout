@@ -38,7 +38,7 @@ async function start() {
       return g.off && method === 'messages.get' && r?.invite ? { ...r, invite: { ...r.invite, since: 'cancelled' } } : r;
     });
   });
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1440, 900));
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('view=main'))!.setContentSize(1440, 900));
   await page.locator('.ribbon').first().waitFor();
   home = (await call<Account[]>('accounts.list'))[0]!.id;
 }
@@ -118,7 +118,7 @@ test('the calendar has its own search, and Ctrl+E stays in it', async () => {
   const box = page.getByLabel('Search the calendar', { exact: true }); await page.keyboard.press(`${key}+e`);
   assert.ok(await box.evaluate(e => e === document.activeElement)); await page.locator('.mod.calendar').waitFor();
   for (const words of ['blue folder', 'UPPER quarterly']) { await box.fill(words); await until(words, async () => await chip('').count() === 1 && await chip('Quarterly review').count()); }
-  const resize = (w: number, h: number) => app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0]!.setContentSize(w!, h!), [w, h]);
+  const resize = (w: number, h: number) => app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('view=main'))!.setContentSize(w!, h!), [w, h]);
   await resize(820, 520); await until('the small window', () => page.evaluate(() => innerWidth === 820));
   assert.deepEqual(await page.locator('.cal-title').evaluate(e => [...e.querySelectorAll<HTMLElement>('span, button')].filter(x => x.offsetParent && (x.scrollWidth > x.clientWidth || x.offsetHeight > 30)).map(x => x.textContent)), [], 'nothing is cut off in the smallest window');
   await resize(1440, 900);

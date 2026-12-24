@@ -50,7 +50,7 @@ before(async () => {
   ({ app, page } = await launch()); page.setDefaultTimeout(60_000); page.on('pageerror', e => problems.push(e.message));
   page.on('console', m => { if (m.type() === 'error' && !/^Loading the image '.*Content Security Policy/.test(m.text())) problems.push(m.text()); });
   await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 60_000 });
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1440, 900)); await set({ markReadSeconds: -1, undoSendSeconds: 0 });
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('view=main'))!.setContentSize(1440, 900)); await set({ markReadSeconds: -1, undoSendSeconds: 0 });
   await bring(['a1', 'Ann', 1], ['b1', 'Bob', 2], ['s4', 'Sue', 0], ['s3', 'Sue', 3], ['a2', 'Ben', 4], ['b2', 'Dana', 5], ['a3', 'Cleo', 6], ['s2', 'Sue', 5], ['b3', 'Bob', 7], ['a4', 'Ben', 8], ['s1', 'Sue', 9]);
   await page.getByRole('tab', { name: 'View' }).click(); await page.getByRole('button', { name: 'Show as Conversations' }).click();
 });
@@ -150,7 +150,7 @@ test('mail that arrives joins its conversation, and leaves what is selected alon
 });
 
 test('a message that is asked for by name is shown, also inside a conversation; sorting and searching show single messages', async () => {
-  await line('Inbox').click(); await until('another folder', async () => !(await shown()).includes('s1')); await app.evaluate(({ BrowserWindow }, id) => BrowserWindow.getAllWindows()[0]!.webContents.send('event', { type: 'show', what: 'message', id }), id.a2!);
+  await line('Inbox').click(); await until('another folder', async () => !(await shown()).includes('s1')); await app.evaluate(({ BrowserWindow }, id) => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('view=main'))!.webContents.send('event', { type: 'show', what: 'message', id }), id.a2!);
   await shows('s1 +a4*4 -a4 -a3 >-a2 -a1 b3*3 s2 s3 s4'); await reads('a2');
   // Turning it off and on keeps the message that is being read.
   const tick = page.getByRole('button', { name: 'Show as Conversations' }); await tick.click(); await shows('s1 a4 b3 a3 s2 b2 >a2 s3 b1 a1 s4'); assert.match((await status())!, /Items: 11/); await tick.click(); await shows('s1 +a4*4 -a4 -a3 >-a2 -a1 b3*3 s2 s3 s4');

@@ -25,7 +25,7 @@ async function show(subject: string, html: string) {
   return d.id;
 }
 /** A key as the system sends it: only then does it pass through the main process, which catches those pressed inside a message. */
-const systemKey = (key: string, ...modifiers: 'shift'[]) => app.evaluate(({ BrowserWindow }, [keyCode, modifiers]) => { const c = BrowserWindow.getAllWindows()[0]!.webContents; for (const type of ['keyDown', 'keyUp'] as const) c.sendInputEvent({ type, keyCode, modifiers }); }, [key, modifiers] as const);
+const systemKey = (key: string, ...modifiers: 'shift'[]) => app.evaluate(({ BrowserWindow }, [keyCode, modifiers]) => { const c = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('view=main'))!.webContents; for (const type of ['keyDown', 'keyUp'] as const) c.sendInputEvent({ type, keyCode, modifiers }); }, [key, modifiers] as const);
 
 before(async () => {
   ({ app, page } = await launch()); page.setDefaultTimeout(60_000);
@@ -60,7 +60,7 @@ test('F6 goes round every area, and Shift+F6 goes back the same way', async () =
 
 test('the space bar reads on: down the message, then to the next one, and back again', async () => {
   await line('All Inboxes').click(); await row(3).click();
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1200, 520));
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('view=main'))!.setContentSize(1200, 520));
   try {
     const long = await show('Long read', Array.from({ length: 60 }, (_, i) => `<p>Paragraph ${i + 1}</p>`).join('')), start = await textTop();
     const others = await page.locator('.mw-row').count(); assert.ok(others > 1, 'there is a next message to go on to');
@@ -84,7 +84,7 @@ test('the space bar reads on: down the message, then to the next one, and back a
     // On a button it presses the button.
     await page.locator('.mw-msg-side .mw-slim').focus(); const before = await textTop(); await page.keyboard.press('Space'); await page.locator('.menu').waitFor(); assert.equal(await textTop(), before); await page.keyboard.press('Escape');
     await call('compose.discard', long);
-  } finally { await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1440, 900)); }
+  } finally { await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('view=main'))!.setContentSize(1440, 900)); }
 });
 
 test('F4 finds words in the open message', async () => {

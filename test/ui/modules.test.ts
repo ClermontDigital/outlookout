@@ -11,7 +11,7 @@ const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) 
 const until = async (what: string, fn: () => Promise<unknown>, ms = 30_000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 40))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
 const module = async (name: 'Calendar' | 'People' | 'Tasks') => { await page.getByRole('navigation', { name: 'Apps' }).getByRole('button', { name }).click(); await page.locator(`.mod.${name.toLowerCase()}`).waitFor(); };
 const view = (name: string) => page.locator('.cal-views').getByRole('radio', { name, exact: true }).click();
-const size = (width: number, height: number) => app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0]!.setContentSize(w!, h!), [width, height]);
+const size = (width: number, height: number) => app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('view=main'))!.setContentSize(w!, h!), [width, height]);
 const chip = (text: string) => page.locator('[data-event]:not(.floating)', { hasText: text });
 const cell = (day: number, minute: number) => page.locator('.tg-slot').nth(minute / 30).locator('[data-cell]').nth(day);
 const point = async (l: Locator, fx = .5, fy = .5) => { await l.scrollIntoViewIfNeeded(); const r = (await l.boundingBox())!; return [r.x + r.width * fx, r.y + r.height * fy] as const; };

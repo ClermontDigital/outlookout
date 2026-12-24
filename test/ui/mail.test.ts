@@ -19,7 +19,7 @@ const picked = () => page.locator('.mw-row.mw-sel').evaluateAll(e => e.map(x => 
 const idAt = async (i: number) => Number((await row(i).getAttribute('id'))!.slice(2));
 const inList = () => page.evaluate(() => document.activeElement?.classList.contains('mw-list-scroll'));
 const set = (patch: object) => call('settings.set', patch);
-const size = (w: number, h: number) => app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0]!.setContentSize(w!, h!), [w, h]);
+const size = (w: number, h: number) => app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('view=main'))!.setContentSize(w!, h!), [w, h]);
 /** Do something that opens a window, wait for it to show `ready`, look at it, then close it. */
 async function opens(act: () => Promise<unknown>, ready: string, look: (w: Page) => Promise<unknown> = async () => {}) {
   const [w] = await Promise.all([app.waitForEvent('window', { timeout: 60_000 }), act()]);
@@ -206,7 +206,7 @@ test('a message body is shut off from the app, and shortcuts still work inside i
   await until('the text', async () => (await page.frameLocator('.mw-msg-body iframe').locator('body').innerText()).length > 20);
   await body.click({ position: { x: 200, y: 120 } });
   // Test keys skip the main process, where shortcuts inside a message are caught, so this one is sent as the system would.
-  await opens(() => app.evaluate(({ BrowserWindow }, mod) => { const c = BrowserWindow.getAllWindows()[0]!.webContents; for (const type of ['keyDown', 'keyUp'] as const) c.sendInputEvent({ type, keyCode: 'R', modifiers: [mod] }); }, MOD === 'Meta' ? 'meta' as const : 'control' as const), '.cw-page');
+  await opens(() => app.evaluate(({ BrowserWindow }, mod) => { const c = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('view=main'))!.webContents; for (const type of ['keyDown', 'keyUp'] as const) c.sendInputEvent({ type, keyCode: 'R', modifiers: [mod] }); }, MOD === 'Meta' ? 'meta' as const : 'control' as const), '.cw-page');
 });
 
 test('mail can be dragged to a folder, and a folder made on the way', async () => {

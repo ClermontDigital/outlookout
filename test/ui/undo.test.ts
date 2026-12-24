@@ -20,7 +20,7 @@ const said = () => app.evaluate(() => (globalThis as unknown as { said: string }
 before(async () => {
   ({ app, page } = await launch()); page.setDefaultTimeout(60_000);
   await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 60_000 });
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1440, 900)); await call('settings.set', { markReadSeconds: 0 });
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('view=main'))!.setContentSize(1440, 900)); await call('settings.set', { markReadSeconds: 0 });
 });
 beforeEach(async () => { await page.locator('.mw-list-scroll').focus(); await page.keyboard.press('Home'); await until('the first message', async () => await row(0).count() && await row(3).count()); await page.waitForTimeout(300); });
 

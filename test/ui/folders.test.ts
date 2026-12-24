@@ -32,7 +32,7 @@ const shot = async (name: string) => { if (process.env.OUTLOOKOUT_SHOTS) await p
 
 before(async () => {
   ({ app, page, data } = await launch()); page.setDefaultTimeout(60_000); page.on('pageerror', e => problems.push(e.message));
-  await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 60_000 }); await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1440, 900));
+  await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 60_000 }); await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('view=main'))!.setContentSize(1440, 900));
 });
 after(async () => { await app?.close(); if (data) rmSync(data, { recursive: true, force: true }); });
 
@@ -51,7 +51,7 @@ test('deleting a folder says what is in it, moves all of it to Deleted Items, an
 
 test('what will be gone for good is counted when asking, not taken from what the window last heard', async () => {
   const { id } = await call<Folder>('folders.create', (await folder('Inbox')).accountId, null, 'Short-lived'); await (await line('Short-lived')).waitFor();
-  const hold = (on: boolean) => app.evaluate(({ BrowserWindow }, on) => { const c = BrowserWindow.getAllWindows()[0]!.webContents as Electron.WebContents & { real?: Electron.WebContents['send'] }; c.real ??= c.send; c.send = on ? (channel, ...a) => { if ((a[0] as { type?: string })?.type !== 'folders') c.real!.call(c, channel, ...a); } : c.real; }, on);
+  const hold = (on: boolean) => app.evaluate(({ BrowserWindow }, on) => { const c = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('view=main'))!.webContents as Electron.WebContents & { real?: Electron.WebContents['send'] }; c.real ??= c.send; c.send = on ? (channel, ...a) => { if ((a[0] as { type?: string })?.type !== 'folders') c.real!.call(c, channel, ...a); } : c.real; }, on);
   await hold(true);
   try { await call('folders.delete', id); const asked = answer(false); await (await line('Deleted Items')).click({ button: 'right' }); await page.getByRole('menuitem', { name: 'Empty folder' }).click(); assert.match(await asked, /\n1 folder and \d+ messages? will be gone for good/); }
   finally { await hold(false); await call('folders.delete', id); }

@@ -345,7 +345,7 @@ for (const whose of ['shared', 'own'] as const) test(`a draft the server won’t
   await until(() => c.s.vault.events.some(e => /^A draft \(“Second”\) could not be saved to .*, so it is only on this computer\./.test(e.text)), 'to be told'); for (let n = 0; n < 2; n++) { const at = Date.now(); await c.call('sync.now'); await until(async () => ((await c.account(a.email)).status.lastSync ?? 0) >= at, 'another round'); }
   const detail = await c.call<MessageDetail>('messages.get', d.id); assert.match(detail.onlyHere!, whose === 'own' ? /larger than your organisation/ : /files of 3 MB or more be kept in a shared mailbox\. You can still send it\./); assert.deepEqual([detail.subject, detail.attachments.map(f => f.name)], ['Second', [BIG.name]]);
   assert.deepEqual(drafts().map(m => m.subject).sort(), ['First', 'Second'], 'what the server has is an earlier version'); assert.deepEqual(await unsaved(), { mail: 0, kept: 1, changes: 0 });
-  const last = await c.call<Draft>('compose.load', d.id); assert.equal(last.subject, 'Second'); await c.call('compose.send', d.id); await until(() => c.server.delivered.length === 1 && box.in('drafts').length === 0 && drafts().length === 0, 'it to go, and the earlier version with it', 20_000);
+  const last = await c.call<Draft>('compose.load', d.id); assert.equal(last.subject, 'Second'); await c.call('compose.send', d.id); await until(() => c.server.delivered.length === 1 && box.in('drafts').length === 0 && drafts().length === 0, 'it to go, and the earlier version with it', 60_000); // it waits for the server's copy first, and then for the next round
 });
 
 test('removing it touches nothing else, and removing the account that opens it takes it along', async t => {

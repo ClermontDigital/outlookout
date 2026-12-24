@@ -10,8 +10,8 @@ const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) 
 const until = async (what: string, fn: () => Promise<unknown>, ms = 30_000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 40))) if (await fn()) return; assert.fail(`timed out waiting for ${what}`); };
 /** What main says about each of its windows, by the view it shows. */
 const windows = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map(w => ({ view: new URL(w.webContents.getURL()).searchParams.get('view'), zoom: Math.round(w.webContents.getZoomFactor() * 100), min: w.getMinimumSize() })));
-/** Ctrl or Cmd with this key, as the system sends it: these are caught in the main process. */
-const press = (keyCode: string) => app.evaluate(({ BrowserWindow }, keyCode) => { const c = BrowserWindow.getAllWindows()[0]!.webContents; for (const type of ['keyDown', 'keyUp'] as const) c.sendInputEvent({ type, keyCode, modifiers: [process.platform === 'darwin' ? 'meta' : 'control'] }); }, keyCode);
+/** Ctrl or Cmd with this key in the main window, as the system sends it: these are caught in the main process. The first window in the list can be one that is still closing. */
+const press = (keyCode: string) => app.evaluate(({ BrowserWindow }, keyCode) => { const c = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('view=main'))!.webContents; for (const type of ['keyDown', 'keyUp'] as const) c.sendInputEvent({ type, keyCode, modifiers: [process.platform === 'darwin' ? 'meta' : 'control'] }); }, keyCode);
 const shrink = (view: string) => app.evaluate(({ BrowserWindow }, view) => { const w = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes(`view=${view}`))!; w.setSize(...w.getMinimumSize() as [number, number]); }, view);
 const setSize = async (textSize: number) => { await call('settings.set', { textSize }); await until(`${textSize}%`, async () => (await windows()).every(w => w.zoom === textSize)); };
 

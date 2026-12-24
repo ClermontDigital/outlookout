@@ -28,7 +28,7 @@ const instead = (method: string, reply: unknown) => app.evaluate(async ({ ipcMai
 
 before(async () => {
   ({ app, page, data } = await launch()); page.setDefaultTimeout(60_000); page.on('pageerror', e => problems.push(e.message));
-  await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 60_000 }); await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1440, 900));
+  await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 60_000 }); await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('view=main'))!.setContentSize(1440, 900));
 });
 after(async () => { await app?.close(); if (data) rmSync(data, { recursive: true, force: true }); });
 
