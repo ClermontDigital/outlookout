@@ -114,6 +114,13 @@ test('Tab leaves the text, so nobody is stuck in it; in a list or a table it wor
   await text('inside').locator('td').first().click(); await page.keyboard.press('Tab'); await page.keyboard.type('ext 12'); assert.equal((await text('inside').locator('td').nth(1).innerText()).trim(), 'ext 12'); await ok(); await gone(); assert.doesNotMatch((await state(work)).inside, /\t/);
 });
 
+test('links to a phone number or a chat stay when the text is changed, and no picture gets in, wherever it is from', async () => {
+  await call('replies.set', work.id, reply({ inside: '<p>Call <a href="tel:+61299990000">me</a>, <a href="sip:dana@contoso.com">chat</a> or <a href="javascript:alert(1)">no</a></p><img src="https://contoso.com/logo.png" alt="Contoso"><p>Bye</p>' })); await open(work);
+  await text('inside').getByText('Bye').click(); await page.keyboard.press('End'); await page.keyboard.type('!');
+  await text('inside').evaluate(el => { const c = new DataTransfer(); c.setData('text/html', '<i>pasted</i><img src="https://tracker.example/x.gif"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA8">'); el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: c, bubbles: true, cancelable: true })); });
+  await ok(); await gone(); const { inside } = await state(work); assert.match(inside, /Bye!.*pasted/s); assert.match(inside, /<a href="tel:\+61299990000">me<\/a>/); assert.match(inside, /<a href="sip:dana@contoso\.com">chat<\/a>/); assert.doesNotMatch(inside, /javascript/); assert.deepEqual([...inside.matchAll(/<img[^>]*src="([^"]*)"/g)].map(m => m[1]), ['https://contoso.com/logo.png'], 'the one that was there stays, and no other');
+});
+
 test('nobody gets an empty reply by accident', async () => {
   await call('replies.set', work.id, reply({ status: 'off', inside: '<p>Hello</p>', outside: '', outsiders: 'all' })); await open(work); const d = dialog(), q = page.getByRole('dialog', { name: 'Send a reply without any text?' });
   await d.getByRole('radio', { name: 'Send automatic replies', exact: true }).check(); await ok(); await q.waitFor(); await q.getByRole('button', { name: 'Write something' }).click(); await until('the place to write', async () => await focused() === 'Reply to people outside my organisation'); assert.equal((await state(work)).status, 'off');

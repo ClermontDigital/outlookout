@@ -9,7 +9,8 @@ const STYLES = /^(color|background-color|direction|display|float|clear|width|hei
 /** Ids the engine and this editor use to find parts of a draft. Any other id is dropped. */
 export const QUOTE = 'outlookout-quote', SIGNATURE = 'outlookout-signature', BODY = 'outlookout-body';
 const IDS = new Set([QUOTE, SIGNATURE, BODY]);
-const LINK = /^(https?:\/\/|mailto:)/i;
+/** Phone numbers and chats are for whoever gets the mail. Outlookout itself opens nothing but web pages and new messages, whatever is clicked: see openLink in main.ts. */
+const LINK = /^(https?:\/\/|mailto:|tel:|sips?:)/i;
 const PICTURE = /^(https?:\/\/|cid:|data:image\/(png|jpe?g|gif|webp|bmp);base64,)/i;
 export const BLANK = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 
@@ -43,7 +44,9 @@ purify.addHook('afterSanitizeAttributes', el => {
   else if (/^cid:/i.test(src)) { el.setAttribute('data-cid', src.slice(4)); el.setAttribute('src', BLANK); }
 });
 
-const CONFIG = { ALLOWED_TAGS: TAGS, ALLOWED_ATTR: ATTRS, ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false, ALLOW_UNKNOWN_PROTOCOLS: false };
+const CONFIG = { ALLOWED_TAGS: TAGS, ALLOWED_ATTR: ATTRS, ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false, ALLOW_UNKNOWN_PROTOCOLS: false,
+  // DOMPurify's own, without the ones we don't use, and with sip. It looks at every attribute, so what isn't an address has to pass; LINK and PICTURE look at those that are.
+  ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel|sips?|cid):|[^a-z]|[a-z+.-]+(?:[^a-z+.:-]|$))/i };
 
 /** Safe html as a string. Pictures held elsewhere come out as placeholders carrying data-cid or data-remote. */
 export const clean = (html: string): string => purify.sanitize(inlineStyleSheets(html), CONFIG);

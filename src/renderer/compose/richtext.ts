@@ -33,7 +33,7 @@ export function tidyUrl(raw: string): string | null {
   if (!url) return null;
   if (/^[^\s@/:]+@[^\s@/:]+\.[^\s@]+$/.test(url)) url = `mailto:${url}`;
   else if (!/^[a-z][a-z0-9+.-]*:/i.test(url)) url = `https://${url}`;
-  if (!/^(https?|mailto):/i.test(url)) return null;
+  if (!/^(https?|mailto|tel|sips?):/i.test(url)) return null;
   try { return new URL(url).href; } catch { return null; }
 }
 
@@ -85,7 +85,7 @@ export class RichText {
     for (const p of this.root.querySelectorAll(':scope > p')) if (!p.attributes.length && !p.textContent) { const d = document.createElement('div'); d.append(...p.childNodes); p.replaceWith(d); }
     const first = this.root.firstElementChild;
     if (!this.root.hasChildNodes() || first?.id === QUOTE || first?.id === SIGNATURE) this.root.insertAdjacentHTML('afterbegin', EMPTY);
-    for (const a of this.root.querySelectorAll('a')) a.title = `${a.href}\n${isMac ? 'Cmd' : 'Ctrl'}+click to follow the link`;
+    for (const a of this.root.querySelectorAll('a')) if (!/^(tel|sips?):/i.test(a.href)) a.title = `${a.href}\n${isMac ? 'Cmd' : 'Ctrl'}+click to follow the link`;
     this.storeEmbedded(this.root);
     void this.pictures.show(this.root);
   }
@@ -280,7 +280,7 @@ export class RichText {
       } else this.autoLink();
     }
   }
-  /** Tab indents a list, moves through a table, or types a tab. Shift+Tab elsewhere leaves the text. */
+  /** Tab indents a list, moves through a table, or types a tab. Shift+Tab elsewhere leaves the text, and in a dialog so does Tab. */
   private tab(e: KeyboardEvent) {
     const at = this.at(), cell = at?.closest('td, th'), item = at?.closest('li');
     if (item && this.root.contains(item)) { e.preventDefault(); this.exec(e.shiftKey ? 'outdent' : 'indent'); }

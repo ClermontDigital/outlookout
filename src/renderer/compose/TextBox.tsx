@@ -26,12 +26,12 @@ export function TextBox({ html, label, pictures, disabled, onChange }: { html: s
     }
   };
   useEffect(() => {
-    const el = box.current!, inText = () => [...el.querySelectorAll<HTMLImageElement>('img[src^="data:"]:not([data-remote])')];
+    const el = box.current!, inText = () => [...el.querySelectorAll('img')], from = (i: HTMLImageElement) => i.dataset.remote ?? i.dataset.cid ?? i.src;
     el.style.fontFamily = settings.replyFont; el.style.fontSize = `${settings.replySize}pt`;
     const askLink = () => setLink({ text: rt.current.linkText(), href: rt.current.link()?.getAttribute('href') ?? '' });
-    const r = rt.current = new RichText(el, new Pictures(0), { change: () => { if (!pictures) for (const i of inText()) if (!had.has(i.src)) i.remove(); changed.current(el); }, format: setF, files: l => void addPictures(l), embed: () => {}, askLink }, true);
+    const r = rt.current = new RichText(el, new Pictures(0), { change: () => { if (!pictures) for (const i of inText()) if (!had.has(from(i))) i.remove(); changed.current(el); }, format: setF, files: l => void addPictures(l), embed: () => {}, askLink }, true);
     r.load(html);
-    const had = new Set(inText().map(i => i.src)); // pasted ones go again; those that were there stay
+    const had = new Set(inText().map(from)); // pasted ones go again, also those on the web; those that were there stay
     setF(x => ({ ...x, font: fontName(el.style.fontFamily), size: Math.round(parseFloat(getComputedStyle(el).fontSize) * 1.5) / 2 }));
     return () => r.destroy();
   }, []);
