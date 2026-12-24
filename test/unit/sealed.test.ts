@@ -213,7 +213,7 @@ test('starting over keeps everything that was there, and it can be opened again 
 });
 
 test('on Windows a lost note of the safe is made up for, and a computer that can\'t read back a key is not trusted with one', async t => {
-  const dir = temp(t); const box = safe('windows', { spare: async () => 'how to open it' }); const { key } = await new KeyRing(dir, box).open(true); writeFileSync(path.join(dir, 'index.db'), '');
+  const dir = temp(t); let noted = ''; const box = safe('windows', { spare: async () => noted || null }); const { key } = await new KeyRing(dir, box).open(true); writeFileSync(path.join(dir, 'index.db'), ''); noted = 'how to open it'; await new KeyRing(dir, box).open(true); // the app writes it down only after the key was made
   const lost: Safe = { ...safe('after a reset'), decryptWith: async (x, spare) => { assert.equal(spare, 'how to open it'); return Buffer.from(x.slice(8), 'base64').toString(); } }; assert.equal((await new KeyRing(dir, lost).open(true)).key!.check, key!.check);
   const other = temp(t), liar = safe(); liar.decrypt = async () => new Key().toString(); const r = new KeyRing(other, liar); assert.equal((await r.open(true)).key, null); assert.match(r.why!, /read back|damaged/);
 });

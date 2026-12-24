@@ -32,12 +32,12 @@ const answers = (app: ElectronApplication) => app.evaluate(({ dialog }) => { dia
 test('a mailbox from before is encrypted at the second start, and stays the same for whoever uses it', async () => {
   const data = before(), dir = path.join(data, 'Mail'); let { app, page } = await open(data); await until(async () => await mail(page) === 40);
   assert.equal((await status(page)).state, 'next'); assert.ok(existsSync(path.join(dir, 'key.json'))); await app.close(); assert.ok(legible(dir).length);
-  ({ app, page } = await open(data)); await until(async () => (await status(page)).state === 'on'); assert.equal(await mail(page), 40); assert.deepEqual(legible(dir), []);
-  const key = await call<string>(page, 'key.show'); for (const f of files(data)) assert.ok(!readFileSync(f).includes(key), f);
+  ({ app, page } = await open(data)); await until(async () => (await status(page)).state === 'on'); assert.equal(await mail(page), 40);
+  const key = await call<string>(page, 'key.show');
   // Nobody else has these messages, so the person is asked to keep the key.
   const bar = page.getByText('Save your recovery key.'); await bar.waitFor(); await page.keyboard.press('Escape'); await page.getByRole('button', { name: 'Show recovery key' }).click();
   await page.locator('.recovery-key').getByText(key.slice(0, 4)).first().waitFor(); const file = path.join(data, 'kept.txt'); await app.evaluate(({ dialog }, filePath) => { dialog.showSaveDialog = (async () => ({ canceled: false, filePath })) as never; }, file);
-  await page.getByRole('button', { name: 'Save to a file…' }).click(); await until(async () => existsSync(file)); assert.ok(readFileSync(file, 'utf8').includes(key)); await bar.waitFor({ state: 'detached' }); assert.ok((await status(page)).kept); await app.close(); assert.deepEqual(legible(dir), []);
+  await page.getByRole('button', { name: 'Save to a file…' }).click(); await until(async () => existsSync(file)); assert.ok(readFileSync(file, 'utf8').includes(key)); await bar.waitFor({ state: 'detached' }); assert.ok((await status(page)).kept); await app.close(); assert.deepEqual(legible(dir), []); for (const f of files(data)) if (f !== file) assert.ok(!readFileSync(f).includes(key), f);
 });
 
 test('mail that this computer can\'t open waits for the recovery key, and nothing happens to it meanwhile', async () => {

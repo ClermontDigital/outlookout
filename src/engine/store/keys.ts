@@ -133,6 +133,7 @@ export class KeyRing {
       const note = { ...n, proved: n.proved || fresh || undefined }; if (note.proved !== n.proved) this.save(note); this.note = note; this.key = key;
       // The app has another safe now than when this was locked, so it is locked again with that one.
       if (spare) await this.keep(key, { made: n.made, kept: n.kept, proved: note.proved }).catch(e => { console.error('the key could not be locked again', (e as Error).message); this.save(note); });
+      else await this.refresh().catch(() => {}); // it may not have been written down yet when the key was made
       return { key, use: needed || empty || !!note.proved };
     }
     if (needed) throw new Locked(notes.length ? (trouble as Error)?.message ?? '' : 'The file with the key is gone.');
