@@ -1,5 +1,5 @@
 import { isPersonal, isShared } from '../shared/accounts.ts';
-import { answering, written } from '../shared/replies.ts';
+import { answering, switchedOn, written } from '../shared/replies.ts';
 import type { Account, AutomaticReplies, OutlookoutEvent } from '../shared/types.ts';
 import { ago } from './clock.ts';
 import { MailError } from './provider.ts';
@@ -45,12 +45,15 @@ function check(r: AutomaticReplies) {
   if (r.end <= r.start) throw new Error('The end has to be after the start.');
   if (r.end <= Date.now()) throw new Error('That time range is already over. Choose a later end.');
 }
-function explain(e: unknown, saving: boolean): unknown {
+/** saving: what somebody asked for, and what was there. Nothing is tried again by itself: when it finally got through, it might no longer be what they want. */
+function explain(e: unknown, saving?: { asked: AutomaticReplies; was: AutomaticReplies | null }): unknown {
   if (!(e instanceof MailError)) return e;
-  const code = (e as { code?: string }).code ?? '', say = (text: string) => new MailError(e.kind, text, e.retryAfter);
+  const { code = '', status = 0 } = e as { code?: string; status?: number }, say = (text: string) => new MailError(e.kind, text, e.retryAfter);
   if (/OofDuration/i.test(code)) return say('Microsoft 365 didn\'t accept that time range. The end has to be after the start and still to come. If it is, check that the clock on this computer is right.');
   if (/OofSettings/i.test(code)) return say('Microsoft 365 doesn\'t send a reply without any text. Write something first.');
-  return say(`${saving ? 'Your automatic replies couldn\'t be saved.' : 'Your automatic replies can\'t be shown right now.'} ${e.message}`);
+  // Without an answer, or with a fault halfway, it may have got there after all. Then nothing is said about whether they are on, nor when that was never known.
+  const now = Date.now(), want = switchedOn(saving?.asked, now), sure = !!saving?.was && e.kind !== 'offline' && ![500, 502, 504].includes(status) && want !== switchedOn(saving!.was, now);
+  return say(`${saving ? `Your automatic replies couldn't be saved${sure ? `, so they ${want ? 'aren\'t' : 'are still'} on` : ''}.` : 'Your automatic replies can\'t be shown right now.'} ${e.message.replace(/Trying again shortly\.$/, 'Try again in a moment.')}`);
 }
 
 /** Automatic replies (out of office). The server sends them, whether or not Outlookout is open. Here is what it was last known to do. */
@@ -125,7 +128,7 @@ export class Replies {
     if (this.here(a)) return this.known(id) ?? NONE;
     if (!this.asks(a)) throw new Error('Automatic replies can\'t be set here for this account.');
     await this.line.get(id)?.catch(() => {});
-    try { return await this.fetch(a); } catch (e) { throw explain(e, false); }
+    try { return await this.fetch(a); } catch (e) { throw explain(e); }
   }
   /** Resolves to what the server has made of it, once it has. One change at a time, so the last one asked for is the one that stays. */
   set(id: string, r: AutomaticReplies): Promise<AutomaticReplies> {
@@ -154,6 +157,6 @@ export class Replies {
         if (r.status !== 'scheduled' || r.start! > Date.now() || r.end! <= Date.now() + 2 * MINUTE || (e as { status?: number }).status !== 400) throw e;
         return await send({ ...r, start: Date.now() + MINUTE });
       }
-    } catch (e) { turn(); this.asked.delete(id); throw explain(e, true); } // it may have got there all the same, so find out soon
+    } catch (e) { turn(); this.asked.delete(id); throw explain(e, { asked, was }); } // it may have got there all the same, so find out soon
   }
 }

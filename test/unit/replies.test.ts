@@ -116,7 +116,7 @@ test('a time range that has begun can be changed, whether or not Microsoft takes
 test('what Microsoft refuses is said, and nothing is pretended', async t => {
   const x = await setup(t);
   await assert.rejects(x.replies.set(x.id, { ...ON, inside: '' }), /doesn't send a reply without any text/);
-  x.server.settings = 'read'; assert.equal((await x.replies.get(x.id)).status, 'off', 'version 0.1 could already read them'); await assert.rejects(x.replies.set(x.id, ON), /couldn't be saved\. Microsoft 365 didn't allow that/);
+  x.server.settings = 'read'; assert.equal((await x.replies.get(x.id)).status, 'off', 'version 0.1 could already read them'); await assert.rejects(x.replies.set(x.id, ON), /couldn't be saved, so they aren't on\. Microsoft 365 didn't allow that/);
   x.server.settings = 'none'; await assert.rejects(x.replies.get(x.id), /can't be shown right now/);
   assert.deepEqual([x.replies.known(x.id)!.status, x.replies.on(), x.server.replies.status], ['off', [], 'disabled']);
 });
@@ -125,6 +125,15 @@ test('offline it says so, keeps what was known, and saves nothing for later', as
   const x = await setup(t); await x.replies.set(x.id, ON); x.offline(true);
   await assert.rejects(x.replies.set(x.id, { ...ON, status: 'off' }), /couldn't be saved\. Can't reach Microsoft 365/); await assert.rejects(x.replies.get(x.id), /can't be shown right now\. Can't reach/);
   assert.deepEqual(x.replies.on(), [x.id]); x.offline(false); await x.replies.look(); assert.deepEqual([x.server.replies.status, x.sent().length], ['alwaysEnabled', 1]);
+});
+
+test('a change that failed is not tried again by itself, so nobody is told that it is', async t => {
+  const x = await setup(t), busy = async (what: Promise<unknown>) => { const e = await what.then(() => assert.fail('it should have failed'), (e: Error) => e.message); assert.doesNotMatch(e, /trying again/i); assert.match(e, /Microsoft 365 is busy\. Try again in a moment\.$/); return e; };
+  x.server.throttle(/^PATCH/, 300); assert.match(await busy(x.replies.set(x.id, ON)), /couldn't be saved\. Microsoft/, 'what there was is not known yet');
+  x.reopen(); await x.replies.get(x.id); x.server.throttle(/^PATCH/, 300); assert.match(await busy(x.replies.set(x.id, ON)), /couldn't be saved, so they aren't on\./); assert.deepEqual([x.server.replies.status, x.replies.on()], ['disabled', []]);
+  x.reopen(); await x.replies.set(x.id, ON); x.server.throttle(/^PATCH/, 300); assert.match(await busy(x.replies.set(x.id, { ...ON, status: 'off' })), /couldn't be saved, so they are still on\./); assert.equal(x.server.replies.status, 'alwaysEnabled');
+  x.reopen(); x.server.throttle(/^PATCH/, 300); assert.match(await busy(x.replies.set(x.id, { ...ON, inside: '<p>Until May</p>' })), /couldn't be saved\. Microsoft/);
+  x.reopen(); x.server.throttle(/^GET/, 300); assert.match(await busy(x.replies.get(x.id)), /can't be shown right now/); assert.equal(x.sent().length, 5, 'and nothing was sent again');
 });
 
 test('when the connection drops after the change got there, the truth is found out by itself', async t => {
