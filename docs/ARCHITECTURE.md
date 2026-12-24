@@ -99,10 +99,12 @@ A mailbox opened with someone's own sign-in is an account of its own, with its o
 
 - **It never waits in your way.** Contacts and recent addresses come at once, and people from the directory follow below them. A field asks one question at a time, and only the newest answer counts (`newest.ts`).
 - **It's kept in memory only**, for ten minutes, and never on disk. Two accounts of one organisation are asked once.
-- **Silence or a reason.** While you type, a directory that can't be reached or isn't allowed simply finds nobody. In the Address Book, where you chose it, you're told why.
-- **It only asks for `User.ReadBasic.All`**, which may leave out titles, offices and phone numbers. Whatever comes is shown, and columns nobody has anything in are left out.
+- **Silence or a reason.** While you type, a directory that can't be reached or isn't allowed simply finds nobody. In the Address Book, where you chose it, you're told why. Only a 403 from Microsoft counts as not allowed.
+- **It only asks for `User.ReadBasic.All`**, which covers names, mail addresses, sign-in names and photos. Most organisations will show no titles, departments, offices or phone numbers. If Microsoft sends them they're shown, and columns nobody has anything in are left out.
+- **It isn't quite Outlook's list.** Microsoft's `/users` has no distribution lists and no mail contacts, and doesn't say who is hidden from Outlook's list, so those people show up here.
 - **What it says is other people's text.** Characters that hide or turn text around are taken out, long lines are cut, and a name that looks like another address is never chosen for you.
-- **A name without an address** is looked up when you leave the field or send, like Outlook's Check Names (`lookup.tsx`): one match is taken, and with several you choose.
+- **A message only goes to somebody you typed in full, or saw and chose.** A name without an address is looked up when you leave the field or send, like Outlook's Check Names (`lookup.tsx`). A person with exactly that name is taken. Somebody who only fits part of it is filled in, and if you haven't had time to see that, sending stops once to show you. With several, or when a directory couldn't be reached or had more people than it sent, you choose.
+- **The suggestions keep to what you see.** The highlight stays on a person, not on a place in the list, and Enter takes nobody from a list that belongs to what you typed before.
 
 ## Automatic replies
 

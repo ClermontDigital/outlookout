@@ -36,7 +36,7 @@ You need an account in a Microsoft Entra organisation with at least the *Applica
    | `Contacts.ReadWrite` | Shows and changes contacts |
    | `Tasks.ReadWrite` | Shows and changes To Do tasks |
    | `MailboxSettings.ReadWrite` | Reads the mailbox's time zone, so all-day events fall on the right day, and shows and changes automatic replies |
-   | `User.ReadBasic.All` | Looks people up in your organisation: their name and address, as in Outlook's address book. Not asked for at personal addresses, which have no organisation |
+   | `User.ReadBasic.All` | Looks people up in your organisation, as in Outlook's Global Address List. It covers names, mail addresses, sign-in names and photos, and usually nothing else: see [Who you can look up](#who-you-can-look-up). Not asked for at personal addresses, which have no organisation |
    | `offline_access` | Stays signed in |
    | `openid`, `profile`, `email` | Finds the name and address of the person signing in |
 
@@ -95,6 +95,15 @@ The ID stays the same, and nobody has to sign in again because of the update. Un
 None of these permissions needs an administrator by its nature. But each organisation decides what its people may approve for themselves, and Microsoft's recommended setting, which is the default for new organisations, doesn't let them approve apps that read mail, calendars, contacts or tasks. A few well-known mail apps, such as Apple Mail and Thunderbird, are [exempted by name](https://learn.microsoft.com/entra/identity/enterprise-apps/manage-app-consent-policies). Outlookout isn't one of them.
 
 Using IMAP doesn't avoid this: Microsoft restricts that permission in the same way. Personal Outlook.com accounts have no administrator, so their owners approve Outlookout themselves.
+
+## Who you can look up
+
+Type part of a name in To, Cc or Bcc, in a meeting, in **People** or in the **Address Book**, and Outlookout also looks in your organisation's directory. It's called *Global Address List*, as in Outlook, but it isn't quite the same list:
+
+- **Names and addresses only, as a rule.** `User.ReadBasic.All` doesn't cover titles, departments, offices or phone numbers. The permission that does needs an administrator, so Outlookout doesn't ask for it. Outlookout doesn't show photos.
+- **No distribution lists and no mail contacts.** Type their address in full, or add them to your own contacts.
+- **People hidden from Outlook's list can show up here.** Microsoft doesn't tell Outlookout who is hidden.
+- **A name typed without an address** is only taken as it is when one person has exactly that name. If it only fits part of someone's name, you see who was filled in before anything is sent. If it could be several people, or a directory couldn't be reached, you choose.
 
 ## Shared mailboxes
 
@@ -156,7 +165,7 @@ These depend on behaviour Microsoft doesn't fully document, so try them with a t
 11. Open a draft in Outlookout, change it in Outlook on the web, then change it in Outlookout as well and close it. Both versions should be in Drafts, with Outlookout's marked *From this computer*. Then edit a draft in Outlookout alone: there should be only one.
 12. Move a contact to another contact folder in Outlook, and check that it's still in Outlookout.
 13. Turn automatic replies on in Outlookout with a time range, look at them in Outlook on the web, and turn them off there. Compare the start and end: in [Microsoft's own example](https://learn.microsoft.com/graph/api/user-update-mailboxsettings), 18:00 UTC is sent and the answer says 02:00 UTC. Outlookout shows what the answer says, so if the times differ from the ones you chose, that is where it comes from.
-14. Look up a colleague you've never written to.
+14. Look up a colleague you've never written to, and compare the address with the one in Outlook. Try part of a name that several people share as well: you should be asked who you mean.
 15. Open a shared mailbox you have full access to. Its folders and mail should appear, and its calendar. Leave Outlookout open for an hour and check that mail arriving in it still shows up, and that a new event made by someone else does too.
 16. Read, flag, move and delete a message in the shared mailbox, and look at it in Outlook on the web. Then empty its Deleted Items.
 17. Answer from the shared mailbox. The answer should come from its address, arrive once, and appear once in the Sent Items of the shared mailbox. Do it again with an attachment larger than 3 MB: that one should come from the same address, and never be in your own Drafts for longer than sending takes.
