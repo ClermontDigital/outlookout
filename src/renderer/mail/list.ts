@@ -132,9 +132,11 @@ class MailList {
     const q = { ...asked, conversations, others, open }; this.asked.set(q, asked);
     return q;
   }
-  private with(change: Partial<MessageQuery>) { const q = { ...this.q, ...change }; this.asked.set(q, this.asked.get(this.q)!); return q; }
+  private with(change: Partial<MessageQuery>) { const q = { ...this.q, ...change }; this.asked.set(q, this.asked.get(this.q) ?? this.q); return q; }
+  /** Whether the engine can leave the message being read in this list. What was found by a search waits instead, until something else is selected. */
+  private get keeps() { return !this.q.search?.trim(); }
   /** The list on screen, for asking more about it. The message being read is still in it, whatever the engine thinks. */
-  private get live() { const keep = this.held ?? undefined; return !this.q.conversations || this.layout?.conversations === undefined || keep === this.q.keep ? this.q : this.with({ keep }); }
+  private get live() { const keep = this.keeps ? this.held ?? undefined : undefined; return keep === this.q.keep ? this.q : this.with({ keep }); }
   /** The list as it should be by now. */
   private get next() { return !this.q.conversations || String(this.want) === String(this.q.open) ? this.live : { ...this.live, open: this.want }; }
   /** Show a different folder, search, filter or order. */
@@ -287,12 +289,15 @@ class MailList {
       if (!conversations || !others || !folderIds.some(f => mine.has(accountOf(f)))) return;
       slow = true;
     }
-    if (this.held !== null && this.held === this.reading) { this.stale = true; return; }
+    if (!this.keeps && this.held !== null && this.held === this.reading) { this.stale = true; return; }
     if (this.timer && (slow || !this.slow)) return;
     clearTimeout(this.timer); this.slow = slow;
     this.timer = window.setTimeout(() => { this.timer = 0; void this.refresh(); }, slow ? 600 : this.refreshing ? 250 : 30);
   }
-  release() { this.held = null; if (this.stale) { this.stale = false; void this.refresh(); } }
+  /** Something else is being read, so the message from before can go. */
+  release() { this.held = null; if (this.stale || this.live !== this.q) { this.stale = false; void this.refresh(); } }
+  /** New mail is shown at once, also where that takes the message being read out of the list. */
+  arrived() { if (!this.keeps) this.release(); }
 
   async refresh() {
     // A list on its way is not asked for again, or during a big sync it would never arrive.
@@ -301,7 +306,7 @@ class MailList {
     this.refreshing = true;
     const epoch = this.epoch, was = this.q, q = this.next, before = this.geo;
     if (q !== was && q.conversations) this.asked.set(q, this.asked.get(was)!);
-    let ok = false;
+    let ok = false, late = false;
     try {
       let focused = get().focused, head = this.onHead, anchor = this.anchor;
       const elsewhere = () => get().focused !== focused || this.onHead !== head;
@@ -340,6 +345,8 @@ class MailList {
       if (epoch !== this.epoch) return;
       // Another list took its place meanwhile, and may have been read before this change.
       if (was !== this.q) { this.again = true; return; }
+      // A message was read meanwhile, and isn't in this answer any more. It would be gone for a moment, so ask once more.
+      if (this.held !== null && this.live.keep !== q.keep) { late = true; return; }
       this.gen++; this.q = q; ok = true; this.layout = layout; this.error = ''; this.put(pages); this.measure();
       if (shift) { this.top += shift; this.jump++; }
       this.clamp();
@@ -359,8 +366,8 @@ class MailList {
     } finally {
       this.refreshing = false;
       // Another conversation was opened or closed meanwhile, or a message was read that would have gone from the list.
-      if (ok && this.next !== this.q) { this.again = false; void this.refresh(); }
-      else if (this.again) { this.again = false; this.changed(); }
+      if ((ok || late) && this.next !== this.q) { this.again = false; void this.refresh(); }
+      else if (this.again || late) { this.again = false; this.changed(); }
     }
   }
   /** A key on a conversation that is still opening is about its messages, as it would have been a moment later. Until they are here nothing is selected, so that no other key can touch the wrong thing. */
@@ -452,7 +459,7 @@ class MailList {
     const many = this.q.conversations; let row = this.row(to.row) ?? (many ? (await call('messages.page', this.live, to.row, 1).catch(() => []))[0] : undefined);
     // The list has moved since: it's the message that counts, not the place where it was.
     if (many && known !== undefined && row?.id !== known) row = this.rows.get(known);
-    const id = known ?? row?.id ?? (many ? undefined : (await call('messages.ids', this.q, to.row, 1).catch(() => []))[0]);
+    const id = known ?? row?.id ?? (many ? undefined : (await call('messages.ids', this.live, to.row, 1).catch(() => []))[0]);
     if (my !== this.picks || id === undefined) return;
     const s = get().selection, of = row?.conversation?.ids ?? [id], head = !row?.within;
     let selection = [...of];
@@ -525,7 +532,7 @@ class MailList {
           continue;
         }
         let id = this.row(i)?.id ?? ids.get(i);
-        if (id === undefined) { const from = d > 0 ? i : Math.max(0, i - 499); (await call('messages.ids', this.q, from, 500)).forEach((x, k) => ids.set(from + k, x)); if (my !== this.picks) return undefined; id = ids.get(i); }
+        if (id === undefined) { const from = d > 0 ? i : Math.max(0, i - 499); (await call('messages.ids', live, from, 500)).forEach((x, k) => ids.set(from + k, x)); if (my !== this.picks) return undefined; id = ids.get(i); }
         if (id !== undefined && !out.has(id)) return { row: i, id };
       }
     }
@@ -579,7 +586,7 @@ export function useMailList() { useSyncExternalStore(list.subscribe, list.snapsh
 
 on('messages', e => list.changed(e.folderIds));
 on('conversations', e => { if (list.q.conversations) list.changed(e.folderIds, true); });
-on('new-mail', () => list.release());
+on('new-mail', () => list.arrived());
 on('engine', e => { if (e.state === 'ready') list.changed(); });
 export const setQuery = (patch: Partial<MessageQuery>) => set(s => ({ query: { ...s.query, ...patch } }));
 export const openFolder = (folder: MessageQuery['folder']) => set(s => ({ module: 'mail', query: { ...s.query, folder, filter: 'all', search: undefined, scope: undefined, everywhere: undefined } }));

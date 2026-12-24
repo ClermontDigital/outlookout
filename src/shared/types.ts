@@ -107,7 +107,7 @@ export interface MessageQuery {
   others?: boolean;
   /** The conversations that are open: each has a row for every message below its own. */
   open?: number[];
-  /** A message that stays in the list of conversations though it no longer fits the filter, because it is being read. */
+  /** A message that stays in a list of unread ones or of conversations though it no longer fits the filter, because it is being read. Not for a search. */
   keep?: number;
 }
 
