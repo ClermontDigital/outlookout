@@ -167,8 +167,9 @@ class Runner {
         if (kind === 'retry' && op.attempts < (e instanceof MailError ? 300 : 40)) { store.opRetry(op.id, (e as Error).message, (e as MailError).retryAfter ?? Math.min(2000 * 2 ** Math.min(op.attempts, 12), 600_000)); return; }
         // The server won't have it. Drop the change, say so, and re-read those folders so what's shown is the truth.
         console.error('change refused', op.kind, (e as Error).message);
-        store.vault.note('problem', `${WHAT[op.kind.split('-')[0]!] ?? 'A change'} could not be saved to ${store.account(this.id).email}. ${e instanceof MailError ? e.message : 'The server did not accept it.'}`);
-        if (op.kind === 'move') store.undoMove(op);
+        const why = e instanceof MailError ? e.message : 'The server did not accept it.', whole = ['draft', 'append'].includes(op.kind) && op.messageId ? store.message(op.messageId) : null;
+        store.vault.note('problem', `${WHAT[op.kind.split('-')[0]!] ?? 'A change'}${whole?.subject ? ` (“${whole.subject}”)` : ''} could not be saved to ${store.account(this.id).email}${whole ? ', so it is only on this computer' : ''}. ${why}`);
+        if (op.kind === 'move') store.undoMove(op); else store.refused(op, why);
         store.opDone(op.id);
         for (const f of [op.payload.from, op.payload.to, op.messageId ? store.message(op.messageId)?.folderId : null]) if (typeof f === 'number') store.setFolderState(f, { cursor: null, modseq: null, complete: false });
         this.wantFull = true;

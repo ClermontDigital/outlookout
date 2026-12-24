@@ -63,6 +63,10 @@ const marks = (n: number) => Array(n).fill('?').join(',');
 const chunk = <X>(a: X[], n = 500) => Array.from({ length: Math.ceil(a.length / n) }, (_, i) => a.slice(i * n, i * n + n));
 const tick = () => new Promise<void>(r => setImmediate(r));
 const CHOSEN = "COALESCE(json_extract(envelope,'$.sendAt'),0)";
+/** No server has it, and none ever had. */
+const NOWHERE = 'm.remote_id IS NULL AND m.was_there=0';
+/** A message the server refused: why, and where an earlier version of it is. */
+export interface Refused { why: string; older?: { remoteId: string; from: number; fromRemote: string | null; uid: number | null; base?: string[] } }
 const messages = (n: number) => n === 1 ? '1 message' : `${n.toLocaleString()} messages`;
 const UNREAD = '(This message could not be read completely)';
 const ROLE_NAMES: [T.FolderRole, string][] = [['inbox', 'Inbox'], ['drafts', 'Drafts'], ['sent', 'Sent Items'], ['trash', 'Deleted Items'], ['junk', 'Junk Email'], ['outbox', 'Outbox'], ['archive', 'Archive']];
@@ -243,7 +247,7 @@ export class MailStore {
       this.dropContent(rows.filter(r => r.h).map(r => ({ hash: r.h, shard: r.s })));
       await tick();
     }
-    this.db.tx(() => { this.db.run('DELETE FROM accounts WHERE id=?', id); this.db.run('DELETE FROM departed WHERE account_id=?', id); this.db.run('DELETE FROM kv WHERE key LIKE ? OR key=?', `graph:${id}:%`, `flat-trash:${id}`); this.setKv('forget', '1'); });
+    this.db.tx(() => { this.db.run('DELETE FROM accounts WHERE id=?', id); this.db.run('DELETE FROM departed WHERE account_id=?', id); this.db.run('DELETE FROM kv WHERE key LIKE ? OR key=?', `graph:${id}:%`, `flat-trash:${id}`); this.db.run("DELETE FROM kv WHERE key LIKE 'refused:%' AND CAST(substr(key,9) AS INTEGER) NOT IN (SELECT id FROM messages)"); this.setKv('forget', '1'); });
     if (email) this.vault.forget(email);
     this.saveProfile();
     this.onChange({ calendar: true, contacts: true, tasks: true });
@@ -645,6 +649,7 @@ export class MailStore {
   }
   setRemoteId(messageId: number, remoteId: string | null, uid: number | null = null) {
     this.db.run('UPDATE messages SET remote_id=?, uid=?, was_there=0 WHERE id=?', remoteId, uid, messageId);
+    if (remoteId && this.kv(`refused:${messageId}`)) this.setKv(`refused:${messageId}`, null);
     // Its label still says the server has never had it.
     if (remoteId && this.db.get("SELECT 1 FROM ops WHERE message_id=? AND kind='append'", messageId)) { this.arrivedThere.add(messageId); this.relabelling ??= setTimeout(() => this.relabelArrived(), 200); }
   }
@@ -1228,11 +1233,34 @@ export class MailStore {
     return o && isDue(o.next_at) ? { id: o.id, accountId: o.account_id, kind: o.kind, messageId: o.message_id, remoteKey: o.remote_key, payload: JSON.parse(o.payload), attempts: o.attempts, created: o.created } : null;
   }
   pendingOps(accountId: string): number { return this.db.get<{ n: number }>('SELECT COUNT(*) n FROM ops WHERE account_id=?', accountId)!.n; }
-  /** What only this computer knows about an account and the shared mailboxes it opens. */
-  unsaved(accountId: string) {
-    const count = (table: 'ops' | 'outbox') => this.db.get<{ n: number }>(`SELECT COUNT(*) n FROM ${table} WHERE account_id IN (SELECT id FROM accounts WHERE id=? OR json_extract(config,'$.sharedFrom')=?)`, accountId, accountId)!.n;
-    return { mail: count('outbox'), changes: count('ops') };
+  /**
+   * What only this computer has of an account and the shared mailboxes it opens. mail: not sent yet. kept: drafts and other messages
+   * that no server has, or not in their latest version. changes: anything else done here. writing: drafts being written, with something in them.
+   */
+  unsaved(accountId: string, writing: number[] = []) {
+    const mine = "account_id IN (SELECT id FROM accounts WHERE id=? OR json_extract(config,'$.sharedFrom')=?)", ids = (sql: string) => this.db.all<{ id: number | null }>(sql, accountId, accountId).map(r => r.id);
+    const mail = ids(`SELECT message_id id FROM outbox WHERE ${mine}`), open = new Set<number | null>(writing), working = new Set(ids(`SELECT id FROM messages WHERE ${mine} AND id IN (SELECT message_id FROM drafts)`));
+    const kept = ids(`SELECT id FROM messages m WHERE ${mine} AND account_id IN (SELECT id FROM accounts WHERE kind<>'local') AND id NOT IN (SELECT message_id FROM outbox) AND (${NOWHERE} OR id IN (SELECT message_id FROM drafts))`).filter(id => open.has(id) || !working.has(id));
+    const told = new Set([...mail, ...kept]), changes = ids(`SELECT message_id id FROM ops WHERE ${mine}`).filter(id => id === null || !told.has(id)).length;
+    return { mail: mail.length, kept: kept.length, changes };
   }
+  /**
+   * The server won't have a message. What it has of a draft, if anything, is an earlier version. That is somebody's work too, and stays
+   * there next to this one until this one is sent or saved after all.
+   */
+  refused(op: Op, why: string) {
+    const m = op.messageId === null ? null : this.message(op.messageId); if (!m || m.accountId !== op.accountId || !['draft', 'append'].includes(op.kind)) return;
+    if (this.db.get("SELECT 1 FROM ops WHERE message_id=? AND id>? AND kind IN ('draft','append')", m.id, op.id)) return; // the later one says how it ends
+    const old = op.kind === 'draft' ? op.remoteKey ?? m.remoteId : null, { from, fromRemote, uid, base } = op.payload;
+    this.db.tx(() => {
+      if (old && m.isDraft) this.db.run('UPDATE messages SET remote_id=NULL, uid=NULL, was_there=0 WHERE id=?', m.id);
+      this.setKv(`refused:${m.id}`, JSON.stringify({ why, ...(old && { older: { remoteId: old, from, fromRemote, uid, base } }) } satisfies Refused));
+    });
+    this.onChange({ messages: [m.folderId], body: m.id });
+  }
+  refusal(id: number): Refused | null { return JSON.parse(this.kv(`refused:${id}`) ?? 'null'); }
+  /** Why a message is nowhere but here, if the server was asked to take it. */
+  onlyHere(id: number): string | undefined { const r = this.refusal(id); return r && this.db.get(`SELECT 1 FROM messages m WHERE id=? AND ${NOWHERE} AND id NOT IN (SELECT message_id FROM outbox) AND id NOT IN (SELECT message_id FROM ops WHERE message_id IS NOT NULL AND kind IN ('move','append','draft'))`, id) ? r.why : undefined; }
   opDone(id: number) { this.db.run('DELETE FROM ops WHERE id=?', id); }
   /** counts: false when it only had to wait for its turn, which says nothing about whether it will work. */
   opRetry(id: number, error: string, inMs: number, counts = true) { this.db.run('UPDATE ops SET attempts=attempts+?, error=?, next_at=? WHERE id=?', Number(counts), error, Date.now() + Math.min(inMs, LONGEST), id); }

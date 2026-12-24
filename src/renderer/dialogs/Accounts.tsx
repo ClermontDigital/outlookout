@@ -23,12 +23,12 @@ function statusText(a: Account) {
 /** Asks first, and says what goes and what doesn't. Resolves to true once it is gone. */
 export async function removeAccount(a: Account, begin = () => {}): Promise<boolean> {
   const shared = isShared(a), along = get().accounts.filter(x => x.config.sharedFrom === a.id), what = accountLabel(a), names = along.map(x => x.name);
-  const { mail, changes } = await call('accounts.unsaved', a.id).catch(() => ({ mail: 0, changes: 0 }));
-  const lost = [mail && `${plural(mail, 'message')} that ${mail > 1 ? 'haven’t' : 'hasn’t'} been sent`, changes && `${plural(changes, 'change')} that ${changes > 1 ? 'haven’t' : 'hasn’t'} reached the server`].filter(Boolean).join(' and ');
+  const { mail, kept, changes } = await call('accounts.unsaved', a.id).catch(() => ({ mail: 0, kept: 0, changes: 0 }));
+  const parts = [mail && `${plural(mail, 'message')} that ${mail > 1 ? 'haven’t' : 'hasn’t'} been sent yet`, kept && `${plural(kept, 'draft or message', 'drafts or messages')} kept only on this computer`, changes && `${plural(changes, 'change')} that ${changes > 1 ? 'haven’t' : 'hasn’t'} reached the server yet`].filter(Boolean), lost = parts.length > 2 ? `${parts[0]}, ${parts[1]} and ${parts[2]}` : parts.join(' and ');
   const text = onlyHere(a) ? 'Mail kept only on this computer will be deleted, including anything you imported. Export it first if you want to keep it.'
     : shared ? `${a.email} is only closed on this computer. The mailbox and everything in it stay where they are, for you and for everyone else who uses it.`
     : `Its mail, calendar and contacts will be removed from this computer. Everything on the mail server stays there, so you can add the account again later.${names.length ? ` ${names.length > 1 ? `The shared mailboxes ${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : `The shared mailbox ${names[0]}`} can’t be opened without it, so ${names.length > 1 ? 'they close' : 'it closes'} too.` : ''}`;
-  if (await ask({ title: `${shared ? 'Close' : 'Remove'} ${what}?`, text: lost ? `${text} You would lose ${lost} yet.` : text, buttons: [{ id: 'no', label: 'Cancel' }, { id: 'yes', label: shared ? 'Close mailbox' : 'Remove', danger: true }] }) !== 'yes') return false;
+  if (await ask({ title: `${shared ? 'Close' : 'Remove'} ${what}?`, text: lost ? `${text} You would lose ${lost}.` : text, buttons: [{ id: 'no', label: 'Cancel' }, { id: 'yes', label: shared ? 'Close mailbox' : 'Remove', danger: true }] }) !== 'yes') return false;
   begin();
   if (!await attempt(call('accounts.remove', a.id).then(() => true))) return false;
   toast(shared ? `${what} is closed.` : `${what} was removed from this computer.`); return true;

@@ -75,6 +75,8 @@ export interface MessageDetail extends MessageRow {
   /** ready: body can be shown at outlookout://mail/<id>. pending: being downloaded, wait for a body-ready event. */
   body: 'ready' | 'pending' | 'unavailable';
   bodyError?: string;
+  /** Why this message is nowhere but on this computer, if the server wouldn't have it. */
+  onlyHere?: string;
   hasRemoteImages: boolean;
   invite: (InviteInfo & InviteState) | null;
   /** Set for messages waiting in the Outbox. */

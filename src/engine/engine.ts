@@ -336,7 +336,7 @@ export function createEngine(o: EngineOptions) {
       await Promise.all(all.map(x => manager.remove(x))); for (const k of graphs.keys()) if (all.includes(k.split(' ')[0]!)) graphs.delete(k);
       directory.forget(id); await store.removeAccount(id); void forget().catch(fatal);
     },
-    'accounts.unsaved': async id => { await composer.queued(); return store.unsaved(id); },
+    'accounts.unsaved': async id => { await composer.queued(); return store.unsaved(id, composer.unsaved()); },
 
     'folders.list': () => store.folders().map(({ id, accountId, parentId, name, role, total, unread, favorite, position }) => ({ id, accountId, parentId, name, role, total, unread, favorite, position, ...(role === 'trash' && store.flatTrash(accountId) ? { flat: true } : {}) })),
     'folders.create': (a, p, n) => store.createFolder(a, p, n), 'folders.rename': (id, n) => store.renameFolder(id, n), 'folders.move': (id, p) => store.moveFolder(id, p), 'folders.delete': id => store.deleteFolder(id),
@@ -360,7 +360,7 @@ export function createEngine(o: EngineOptions) {
       const trying = m.bodyState !== 1 && m.remoteId !== null && manager.fetchSoon(m.accountId, id), why = error ?? store.db.get<Row>('SELECT body_error e FROM messages WHERE id=?', id)?.e ?? undefined;
       const { remoteId: _r, uid: _u, messageId: _m, bodyState: _b, content: _c, ...row } = m;
       return { ...row, toList: r.to, ccList: r.cc, bccList: r.bcc, replyTo: r.replyTo, attachments: [], hasRemoteImages: false, invite: null, ...p,
-        body: p ? 'ready' : error || m.bodyState === 2 || why && !trying ? 'unavailable' : 'pending', bodyError: why,
+        body: p ? 'ready' : error || m.bodyState === 2 || why && !trying ? 'unavailable' : 'pending', bodyError: why, onlyHere: store.onlyHere(id),
         outbox: ob ? { state: ob.state, error: ob.error ?? undefined, sendAfter: ob.send_after, sendAt: row.sendAt } : undefined } satisfies MessageDetail;
     },
     'messages.setRead': (ids, v, quiet) => store.setRead(ids, v, !quiet), 'messages.setFlag': (ids, f, when) => store.setFlag(ids, f, when), 'messages.setCategories': (ids, c) => store.setCategoriesOf(ids, c), 'messages.categorize': (ids, n) => store.categorize(ids, n),

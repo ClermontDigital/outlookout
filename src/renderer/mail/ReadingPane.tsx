@@ -186,6 +186,7 @@ export function Message({ id, row, onGone }: { id: number; row?: MessageRow; onG
       {m.flag === 2 && <Bar icon="checkmark">Follow-up completed. <button type="button" className="mw-link" onClick={() => act.setFlag(t, 0)}>Clear</button></Bar>}
       {junk && <Bar icon="shield">This message is in Junk Email, so pictures are blocked. <button type="button" className="mw-link" onClick={() => void act.junk(t, false)}>It's not junk</button></Bar>}
       {d?.outbox && <Outbox m={d} />}
+      {d?.onlyHere && <Bar icon="warning">{m.isDraft ? 'This draft' : 'This message'} couldn’t be saved on the server, so it’s only on this computer. {d.onlyHere}</Bar>}
       {d?.hasRemoteImages && !pictures && <Bar icon="image"><button type="button" className="mw-link" onClick={showPictures}>Click here to download pictures.</button> To protect your privacy, Outlookout didn't download the pictures in this message. {!junk && <button type="button" className="mw-link" onClick={() => void saveSettings({ remoteImages: 'always' })}>Always download pictures</button>}</Bar>}
       {d?.invite && d.invite.method !== 'REPLY' && <Invite m={d} />}
       {d && <Attachments m={d} />}

@@ -28,6 +28,12 @@ export class Composer {
 
   /** Drafts still in their working form. After a normal start these are left from windows that were open when the app stopped. */
   unfinished(): number[] { return this.store.db.all<{ id: number }>('SELECT message_id id FROM drafts WHERE message_id NOT IN (SELECT message_id FROM outbox)').map(r => r.id).filter(id => !this.live.has(id)); }
+  /** Those that say something no server has yet, whether they are open or not. */
+  unsaved(): number[] {
+    return this.store.db.all<{ id: number }>('SELECT message_id id FROM drafts WHERE message_id NOT IN (SELECT message_id FROM outbox)').map(r => r.id).filter(id => { const d = this.data(id)!; return !this.blank(id, d) && !(this.store.message(id)?.remoteId && d.base?.as === this.looks(id)); });
+  }
+  /** Nothing was typed in it. */
+  private blank(id: number, d: Data) { return !d.savedAt || (!d.to.length && !d.cc.length && !d.bcc.length && !d.subject && !this.files(id).length && !previewOf({ html: unsigned(d.html) } as Parsed)); }
   /** Everything that decides what the finished message looks like. */
   private stamp(id: number) { return JSON.stringify([{ ...this.data(id), base: undefined }, this.store.db.all('SELECT id FROM draft_files WHERE message_id=? ORDER BY id', id), this.store.message(id)?.accountId]); }
   /** The same whenever it was saved, to see whether anything was changed since it was opened. */
@@ -102,10 +108,17 @@ export class Composer {
     return { html: d.html, text: '', parts, calendar: null, subject: d.subject, from: { name: '', address: '' }, to: d.to, cc: d.cc, bcc: d.bcc, replyTo: [], date: d.savedAt, messageId: null, inReplyTo: null, references: [], importance: d.importance, header: () => null };
   }
   private draft(id: number, { base: _, ...d }: Data): Draft { return { id, accountId: this.store.message(id)!.accountId, ...d, attachments: this.files(id) }; }
+  /** Where the server has a draft, or an earlier version from before it refused a later one, and what those say. */
+  private there(id: number, from: string[]) {
+    const { store } = this, m = store.message(id)!, older = m.remoteId ? undefined : store.refusal(id)?.older;
+    return older ? { remoteId: older.remoteId, at: { from: older.from, fromRemote: older.fromRemote, uid: older.uid, base: [...new Set([...from, ...older.base ?? []])] } } : { remoteId: m.remoteId, at: { from: m.folderId, fromRemote: store.folder(m.folderId).remoteId, uid: m.uid, base: from } };
+  }
   /** Have the server's copy of a draft taken down, unless it was changed on another device. */
   private takeDown(id: number, why: 'sent' | 'moved' | 'discarded', base = this.data(id)?.base) {
-    const { store } = this, m = store.message(id)!;
-    if (m.remoteId) store.queue(m.accountId, 'draft-delete', null, m.remoteId, { from: m.folderId, fromRemote: store.folder(m.folderId).remoteId, uid: m.uid, base: base?.from ?? this.versions(id), subject: m.subject, why });
+    const { store } = this, m = store.message(id)!, { remoteId, at } = this.there(id, base?.from ?? this.versions(id));
+    store.setKv(`refused:${id}`, null);
+    // An earlier version is a draft of its own in the list. Nobody asked to throw that away too.
+    if (remoteId && (m.remoteId || why !== 'discarded')) store.queue(m.accountId, 'draft-delete', null, remoteId, { ...at, subject: m.subject, why });
   }
   private versions(id: number): string[] {
     const waiting = this.store.db.all<{ p: string }>("SELECT payload p FROM ops WHERE message_id=? AND kind='draft'", id).flatMap(o => (JSON.parse(o.p).base ?? []) as string[]);
@@ -205,12 +218,11 @@ export class Composer {
     if (!d || !m || store.db.get('SELECT 1 FROM outbox WHERE message_id=?', id)) return;
     if (this.unchanged(id, d)) return;
     // Opened and closed without typing anything: there is nothing to keep.
-    const untouched = !d.savedAt || (!d.to.length && !d.cc.length && !d.bcc.length && !d.subject && !this.files(id).length && !previewOf({ html: unsigned(d.html) } as Parsed));
-    if (untouched) { this.discard(id); return; }
+    if (this.blank(id, d)) { this.discard(id); return; }
     const before = this.stamp(id), raw = await this.build(id, d, false), p = await parseMail(raw);
     if (this.live.has(id) || this.stamp(id) !== before || store.db.get('SELECT 1 FROM outbox WHERE message_id=?', id)) return;
     if (d.base?.newer) this.list(id, d, store.account(m.accountId)); // until now it showed what came from the other device
-    this.settle(id, raw, p.messageId, () => { const { remoteId, uid } = store.message(id)!; if (store.account(m.accountId).kind !== 'local') store.queue(m.accountId, 'draft', id, remoteId, { from: m.folderId, fromRemote: store.folder(m.folderId).remoteId, uid, base: d.base?.from ?? [] }); });
+    this.settle(id, raw, p.messageId, () => { const { remoteId, at } = this.there(id, d.base?.from ?? []); if (store.account(m.accountId).kind !== 'local') store.queue(m.accountId, 'draft', id, remoteId, at); });
     store.onChange({ messages: [m.folderId] });
   }
   /** Opened and closed as it was: what is saved already stays, here and on the server. False if there is something to save after all. */

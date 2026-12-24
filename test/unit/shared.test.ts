@@ -276,6 +276,19 @@ test('two mailboxes renew the one sign-in once, and signing in again brings both
   await until(async () => (await c.call<Account[]>('accounts.list')).filter(x => x.kind === 'graph').every(x => x.status.state === 'idle'), 'both to be back');
 });
 
+for (const whose of ['shared', 'own'] as const) test(`a draft the server won’t have (${whose} mailbox) stays here in its latest version, says so, counts as something to lose, and can be sent`, async t => {
+  const c = await start(t), x = c.server.share(INFO), a = whose === 'own' ? await c.account('me@contoso.com') : await c.call<Account>('accounts.addShared', c.me, INFO), box = whose === 'own' ? c.server : x.box; await until(async () => (await c.account(a.email)).status.state === 'idle', 'the mailbox');
+  const d = await c.call<Draft>('compose.create', { mode: 'new', accountId: a.id, to: [ANN] }), unsaved = () => c.call('accounts.unsaved', c.me), drafts = () => c.s.page({ folder: c.s.role(a.id, 'drafts').id, filter: 'all', sort: 'date', desc: true }, 0, 9);
+  assert.deepEqual(await unsaved(), { mail: 0, kept: 0, changes: 0 }, 'nothing has been written yet'); await c.call('compose.save', { ...d, subject: 'First', html: '<p>one</p>' }); assert.deepEqual(await unsaved(), { mail: 0, kept: 1, changes: 0 });
+  await c.call('compose.close', d.id); await until(() => box.in('drafts').length === 1 && !c.s.nextOp(a.id), 'the first version'); assert.deepEqual(await unsaved(), { mail: 0, kept: 0, changes: 0 });
+  if (whose === 'own') c.server.fail(/POST \/me\/messages$/, { status: 413, body: { error: { code: 'ErrorMessageSizeExceeded' } } });
+  const again = await c.call<Draft>('compose.load', d.id); await c.call('compose.attach', d.id, [BIG]); await c.call('compose.save', { ...again, subject: 'Second', html: '<p>two</p>' }); assert.deepEqual(await unsaved(), { mail: 0, kept: 1, changes: 0 }); await c.call('compose.close', d.id);
+  await until(() => c.s.vault.events.some(e => /^A draft \(“Second”\) could not be saved to .*, so it is only on this computer\./.test(e.text)), 'to be told'); for (let n = 0; n < 2; n++) { const at = Date.now(); await c.call('sync.now'); await until(async () => ((await c.account(a.email)).status.lastSync ?? 0) >= at, 'another round'); }
+  const detail = await c.call<MessageDetail>('messages.get', d.id); assert.match(detail.onlyHere!, whose === 'own' ? /larger than your organisation/ : /files of 3 MB or more be kept in a shared mailbox\. You can still send it\./); assert.deepEqual([detail.subject, detail.attachments.map(f => f.name)], ['Second', [BIG.name]]);
+  assert.deepEqual(drafts().map(m => m.subject).sort(), ['First', 'Second'], 'what the server has is an earlier version'); assert.deepEqual(await unsaved(), { mail: 0, kept: 1, changes: 0 });
+  const last = await c.call<Draft>('compose.load', d.id); assert.equal(last.subject, 'Second'); await c.call('compose.send', d.id); await until(() => c.server.delivered.length === 1 && box.in('drafts').length === 0 && drafts().length === 0, 'it to go, and the earlier version with it', 20_000);
+});
+
 test('removing it touches nothing else, and removing the account that opens it takes it along', async t => {
   const c = await start(t), { box } = c.server.share(INFO); box.add('inbox'); c.server.add('inbox'); let a = await c.call<Account>('accounts.addShared', c.me, INFO); await until(() => c.subjects(a.id, 'inbox').length && c.subjects(c.me, 'inbox').length, 'the mail');
   await c.call('accounts.remove', a.id); assert.equal(await c.account(), undefined); assert.equal(c.subjects(c.me, 'inbox').length, 1); assert.equal(box.messages.size, 1);

@@ -19,8 +19,8 @@ export interface EngineApi {
   'accounts.addShared': (accountId: string, email: string, name?: string) => Promise<T.Account>;
   'accounts.update': (id: string, patch: { name?: string; position?: number }) => void;
   'accounts.remove': (id: string) => Promise<void>;
-  /** What would be lost by removing it now, along with the shared mailboxes it opens: mail that hasn't been sent, and changes the server hasn't had yet. */
-  'accounts.unsaved': (id: string) => { mail: number; changes: number };
+  /** What would be lost by removing it now, along with the shared mailboxes it opens: mail that hasn't been sent, drafts and messages that no server has (or not in their latest version), and other changes the server hasn't had yet. */
+  'accounts.unsaved': (id: string) => { mail: number; kept: number; changes: number };
 
   'folders.list': () => T.Folder[];
   'folders.create': (accountId: string, parentId: number | null, name: string) => T.Folder;
