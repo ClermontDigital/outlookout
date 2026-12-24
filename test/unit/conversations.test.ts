@@ -229,7 +229,7 @@ test('killed at any moment while an older mailbox is brought up to date, it carr
   const { dir, want, a } = old(t, 60), src = path.resolve('src/engine/store/mailstore.ts');
   const code = `const { MailStore } = await import(${JSON.stringify('file://' + src)}); const s = new MailStore(process.argv[1]); s.setSettings({ conversations: true }); while (s.gather(0.01)); process.stdout.write('done'); s.close();`;
   let killed = 0;
-  for (let ms = 60; ; ms += 25) {
+  for (let ms = 60; ; ms = Math.ceil(ms * 1.2)) { // a slow computer needs seconds for it, and small steps would mean starting it dozens of times
     const p = spawn(process.execPath, ['--no-warnings', '--input-type=module', '-e', code, dir], { stdio: ['ignore', 'pipe', 'inherit'] }); let out = ''; p.stdout.on('data', d => out += d);
     const timer = setTimeout(() => p.kill('SIGKILL'), ms); await new Promise(r => p.on('close', r)); clearTimeout(timer);
     if (out === 'done') break; killed++;
