@@ -40,4 +40,4 @@ export function bytesOf(file: string, key = KEY): Buffer {
 }
 export const flip = (file: string, at: number, bytes = 1, by = 0xff) => { const fd = openSync(file, 'r+'), b = Buffer.alloc(bytes); readSync(fd, b, 0, bytes, at); for (let i = 0; i < bytes; i++) b[i]! ^= by; writeSync(fd, b, 0, bytes, at); closeSync(fd); };
 /** Change one byte inside one stored message. */
-export function hurt(file: string, hash: string) { const d = new Look(file), piece = Buffer.from(d.prepare('SELECT data FROM blobs WHERE hash=?').get(hash)!.data as Uint8Array).subarray(40, 80); d.close(); const at = bytesOf(file).indexOf(piece); if (at < 0) throw new Error('that message is somewhere else'); flip(file, at + 5); }
+export function hurt(file: string, hash: string, key = KEY) { const d = new Look(file, key), piece = Buffer.from(d.prepare('SELECT data FROM blobs WHERE hash=?').get(hash)!.data as Uint8Array).subarray(40, 80); d.close(); const at = bytesOf(file, key).indexOf(piece); if (at < 0) throw new Error('that message is somewhere else'); flip(file, at + 5); }
