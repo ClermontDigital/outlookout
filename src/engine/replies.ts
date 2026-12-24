@@ -45,6 +45,7 @@ function check(r: AutomaticReplies) {
   if (r.end <= r.start) throw new Error('The end has to be after the start.');
   if (r.end <= Date.now()) throw new Error('That time range is already over. Choose a later end.');
 }
+const refused = (e: unknown) => e instanceof MailError && e.kind === 'rejected';
 /** saving: what somebody asked for, and what was there. Nothing is tried again by itself: when it finally got through, it might no longer be what they want. */
 function explain(e: unknown, saving?: { asked: AutomaticReplies; was: AutomaticReplies | null }): unknown {
   if (!(e instanceof MailError)) return e;
@@ -87,6 +88,11 @@ export class Replies {
     this.o.store.setKv(this.key(id), text); this.kept.set(id, r);
     this.told.delete(id); this.follow();
   }
+  /** The server doesn't let us see them any more. What was true until now can end without us hearing, so nothing is claimed about it, and the bar goes. */
+  private lose(id: string) {
+    if (!this.known(id)) return;
+    this.o.store.setKv(this.key(id), null); this.kept.set(id, null); this.told.delete(id); this.o.emit({ type: 'replies', accountId: id, on: false });
+  }
   /** Tells the windows whose replies have begun or ended by the clock, and comes back when that happens next. */
   follow() {
     if (this.o.signal.aborted) return;
@@ -118,7 +124,8 @@ export class Replies {
       if (this.turns.get(a.id) === turn) { this.asked.set(a.id, { at: Date.now(), wait: EVERY, failed: 0 }); this.keep(a.id, r); }
       return r;
     } catch (e) {
-      this.asked.set(a.id, { at: Date.now(), wait: e instanceof MailError && e.kind === 'rejected' ? REFUSED : Math.min(2 * MINUTE * 2 ** failed, 2 * EVERY), failed: failed + 1 });
+      const no = refused(e); if (no && this.turns.get(a.id) === turn) this.lose(a.id);
+      this.asked.set(a.id, { at: Date.now(), wait: no ? REFUSED : Math.min(2 * MINUTE * 2 ** failed, 2 * EVERY), failed: failed + 1 });
       throw e;
     }
   }
@@ -159,6 +166,10 @@ export class Replies {
         if (r.status !== 'scheduled' || r.start! > Date.now() || r.end! <= Date.now() + 2 * MINUTE || (e as { status?: number }).status !== 400) throw e;
         return await send({ ...r, start: Date.now() + MINUTE });
       }
-    } catch (e) { turn(); this.asked.delete(id); throw explain(e, { asked, was }); } // it may have got there all the same, so find out soon
+    } catch (e) {
+      turn(); this.asked.delete(id); // it may have got there all the same, so find out soon
+      if (refused(e)) void this.look(id).catch(this.o.onFatal); // perhaps nothing is allowed any more, and then the bar shouldn't stay
+      throw explain(e, { asked, was });
+    }
   }
 }

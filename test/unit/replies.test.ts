@@ -118,7 +118,7 @@ test('what Microsoft refuses is said, and nothing is pretended', async t => {
   await assert.rejects(x.replies.set(x.id, { ...ON, inside: '' }), /doesn't send a reply without any text/);
   x.server.settings = 'read'; assert.equal((await x.replies.get(x.id)).status, 'off', 'version 0.1 could already read them'); await assert.rejects(x.replies.set(x.id, ON), /couldn't be saved, so they aren't on\. Microsoft 365 didn't allow that/);
   x.server.settings = 'none'; await assert.rejects(x.replies.get(x.id), /can't be shown right now/);
-  assert.deepEqual([x.replies.known(x.id)!.status, x.replies.on(), x.server.replies.status], ['off', [], 'disabled']);
+  assert.deepEqual([x.replies.known(x.id), x.replies.on(), x.server.replies.status], [null, [], 'disabled']);
 });
 
 test('offline it says so, keeps what was known, and saves nothing for later', async t => {
@@ -151,7 +151,7 @@ test('after a failed save the server is asked at the next look, not a quarter of
 
 test('one change at a time: the next is not sent before the last has its answer', async t => {
   const x = await setup(t), inner = x.replies as unknown as { o: { graph: (id: string) => GraphHttp } }, graph = inner.o.graph, order: string[] = []; let n = 0;
-  inner.o.graph = id => { const g = graph(id), send = g.call.bind(g); g.call = async (...a: Parameters<typeof send>) => { const k = ++n; order.push(`sent ${k}`); try { return await send(...a); } finally { await new Promise(r => setTimeout(r, 30)); order.push(`answered ${k}`); } }; return g; };
+  inner.o.graph = id => { const g = graph(id), send = g.call.bind(g); g.call = async (...a: Parameters<typeof send>) => { if (a[0] !== 'PATCH') return send(...a); const k = ++n; order.push(`sent ${k}`); try { return await send(...a); } finally { await new Promise(r => setTimeout(r, 30)); order.push(`answered ${k}`); } }; return g; };
   x.server.fail(/^PATCH/, { status: 403, body: { error: { code: 'ErrorAccessDenied' } } }); // the first fails, which holds up nobody
   const all = await Promise.allSettled([x.replies.set(x.id, ON), x.replies.set(x.id, { ...ON, inside: '<p>Two</p>' }), x.replies.set(x.id, { ...ON, inside: '<p>Three</p>' })]);
   assert.deepEqual(order, ['sent 1', 'answered 1', 'sent 2', 'answered 2', 'sent 3', 'answered 3']); assert.deepEqual(all.map(r => r.status), ['rejected', 'fulfilled', 'fulfilled']); assert.equal(x.replies.known(x.id)!.inside, '<p>Three</p>');
@@ -161,6 +161,19 @@ test('a server that refuses is left alone for six hours, unless somebody asks', 
   const x = await setup(t); t.mock.timers.enable({ apis: ['Date'], now: Date.now() }); x.server.settings = 'none';
   await x.replies.look(); await x.replies.look(); assert.equal(x.asked(), 1); t.mock.timers.tick(5.9 * HOUR); await x.replies.look(); assert.equal(x.asked(), 1); t.mock.timers.tick(.2 * HOUR); await x.replies.look(); assert.equal(x.asked(), 2);
   t.mock.timers.tick(6000); await x.replies.look(undefined, true); assert.equal(x.asked(), 3, 'Send/Receive'); x.server.settings = 'write'; await x.replies.get(x.id); assert.equal(x.asked(), 4); t.mock.timers.tick(16 * MINUTE); await x.replies.look(); assert.equal(x.asked(), 5, 'and then as before');
+});
+
+test('once Microsoft no longer says how they are set, nothing is claimed about it', async t => {
+  const x = await setup(t); await x.replies.set(x.id, ON); assert.deepEqual([x.replies.on(), x.events], [[x.id], ['on']]);
+  // "Turn off" is refused, and so is a look at how things are. The bar goes at once, and stays away after a restart.
+  x.server.settings = 'none'; await assert.rejects(x.replies.set(x.id, { ...ON, status: 'off' }), /didn't allow that/); await until(() => x.events.length === 2);
+  assert.deepEqual([x.events, x.replies.on(), x.replies.known(x.id), x.asked()], [['on', 'off'], [], null, 1]); x.reopen(); assert.equal(x.replies.known(x.id), null);
+  // Allowed again, they are as they were all along.
+  x.server.settings = 'write'; await x.replies.look(); assert.deepEqual([x.replies.on(), x.events.at(-1)], [[x.id], 'on']);
+  // Where reading is still allowed, they are known to be on, and so the bar is right to stay.
+  x.server.settings = 'read'; await assert.rejects(x.replies.set(x.id, { ...ON, status: 'off' }), /so they are still on\. Microsoft 365 didn't allow that/); await until(() => x.asked() === 3); assert.deepEqual(x.replies.on(), [x.id]);
+  // Being offline, or a server that is busy, is no refusal.
+  x.offline(true); await assert.rejects(x.replies.get(x.id)); x.offline(false); x.server.throttle(/^GET/, 300); await assert.rejects(x.replies.get(x.id), /busy/); assert.deepEqual(x.replies.on(), [x.id]);
 });
 
 test('changes made elsewhere are noticed, without asking all the time', async t => {
