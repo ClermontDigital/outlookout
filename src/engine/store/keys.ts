@@ -158,7 +158,7 @@ export class KeyRing {
       return { key, use: needed || !earlier || !!note.proved };
     }
     // A key that has been in use counts for more than an older index that was put here since.
-    if (needed || notes.some(n => n.proved || n.kept) && sealed(this.dir, null).length) throw new Locked(notes.length ? (trouble as Error)?.message ?? '' : 'The file with the key is gone.');
+    if (needed || notes.some(n => n.proved || n.kept || papers(this.dir).length) && sealed(this.dir, null).length) throw new Locked(notes.length ? (trouble as Error)?.message ?? '' : 'The file with the key is gone.');
     // Nothing depends on a key yet, so one that can't be opened is no loss. It is put away all the same if there is the least doubt about that.
     try { if (notes.some(n => n.proved || n.kept) || list(this.dir, '', /\.sealed$/).length) for (const n of notes) writeAtomic(path.join(this.dir, `key-${n.check.slice(0, 8)}.json`), JSON.stringify(n, null, 1)); const key = new Key(); await this.keep(key); this.key = key; return { key, use: !earlier }; } catch (e) { this.why = (e as Error).message; return { key: null, use: false }; }
   }

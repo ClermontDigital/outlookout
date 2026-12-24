@@ -336,7 +336,9 @@ test('a key that can\'t be opened is never replaced while something may still ne
   const full = temp(t), first = await new KeyRing(full, safe()).open(true); s = new MailStore(full, { key: first.key }); fill(s, 60); assert.equal(await s.backup(verify), 'ok'); s.close(); await new KeyRing(full, safe()).open(true);
   // Only the index has been encrypted so far, and is gone. The accounts are in a small file.
   const early = await earlier(t), second = await new KeyRing(early, safe()).open(true); new MailStore(early, { key: second.key }).close();
-  for (const [dir, k, put] of [[full, first.key!, true], [early, second.key!, false]] as const) {
+  // The same as the first, on the first day: nobody has opened that key again yet.
+  const young = temp(t), third = await new KeyRing(young, safe()).open(true); s = new MailStore(young, { key: third.key }); fill(s, 60); assert.equal(await s.backup(verify), 'ok'); s.close();
+  for (const [dir, k, put] of [[full, first.key!, true], [young, third.key!, true], [early, second.key!, false]] as const) {
     rmSync(path.join(dir, 'index.db')); if (put) copyFileSync(path.join(old, 'mail.db'), path.join(dir, 'mail.db'));
     await assert.rejects(new KeyRing(dir, other).open(true), Locked); assert.deepEqual(new Set(notes(dir)), new Set([k.check])); await assert.rejects(new KeyRing(dir, other).enter(new Key().toString()), /not the one for this mail/);
     for (const d of ['', 'backup', 'content']) rmSync(path.join(dir, d, 'key.json'), { force: true }); // the recovery key alone is enough
