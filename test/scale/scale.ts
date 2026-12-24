@@ -1,6 +1,7 @@
 // What years of busy mail do to a mailbox, in under two hours: a million messages, encrypted while the power keeps failing, written to while it
 // keeps failing, and then damaged on purpose, over and over. Not one message may be lost that wasn't itself hit.
 //   node test/scale/scale.ts <empty folder> [messages]
+//   node test/scale/scale.ts <its folder> <messages> damage <round>    goes on with the damage from that round, if it was interrupted between two
 // A million need about 15 GB for a while. The Scale workflow runs this on Windows and on a Mac; don't do it on the computer you work with.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -10,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { summarize } from '../../src/engine/mime.ts';
 import { ContentStore } from '../../src/engine/store/content.ts';
 import { Db, type Lock } from '../../src/engine/store/db.ts';
-import { genuine, PAGE, read } from '../../src/engine/store/firstpage.ts';
+import { genuine, LOCK_PAGE, PAGE, read } from '../../src/engine/store/firstpage.ts';
 import { Key } from '../../src/engine/store/keys.ts';
 import { MailStore, type RemoteMessage } from '../../src/engine/store/mailstore.ts';
 import type { MessageQuery } from '../../src/shared/types.ts';
@@ -54,12 +55,15 @@ async function sound(s: MailStore, total: number, sample = 3000, gone = new Set<
 function sealed() { const b = Buffer.alloc(2 ** 24); for (const f of readdirSync(dir, { recursive: true, encoding: 'utf8' }).map(at).filter(f => statSync(f).isFile())) { const fd = openSync(f, 'r'); try { for (let from = 0, got; (got = readSync(fd, b, 0, b.length, from)) > 0; from += Math.max(1, got - 64)) { const some = b.subarray(0, got); assert.ok(!some.includes(MARK) && !some.includes('person1') && !some.includes('\x1f\x8b\x08\0\0\0\0\0', 0, 'latin1'), `${f} can be read`); if (got < b.length) break; } } finally { closeSync(fd); } } }
 const size = (re: RegExp) => readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter(f => re.test(f.replaceAll('\\', '/'))).reduce((n, f) => n + statSync(at(f)).size, 0);
 
-// ---- a mailbox as 0.2.0 leaves it ------------------------------------------------------------------
+let s!: MailStore, total = N, big = false;
 assert.ok(dir, 'Usage: node test/scale/scale.ts <empty folder> [messages]');
-let s = new MailStore(dir); const account = s.addAccount({ kind: 'graph', email: 'robin@example.com', name: 'Robin', config: {} }), inbox = s.role(account, 'inbox').id; let total = N;
+if (part === 'damage') { s = new MailStore(dir, { key }); total = s.db.get<{ n: number }>('SELECT COUNT(*) n FROM messages')!.n; s.close(); big = size(/^index\.db$/) > 2 ** 30; say(`going on with ${total.toLocaleString()} messages`); }
+else {
+// ---- a mailbox as 0.2.0 leaves it ------------------------------------------------------------------
+s = new MailStore(dir); const account = s.addAccount({ kind: 'graph', email: 'robin@example.com', name: 'Robin', config: {} }), inbox = s.role(account, 'inbox').id;
 await timed(`${N.toLocaleString()} messages`, async () => { for (let n = 0; n < N; n += 500) { write(s, inbox, n, 500); if (n % 100_000 === 0) await wait(0); } }); s.close();
 say(`the index is ${gb(size(/^mail\.db$/))}, and the mail files are ${gb(size(/^content\/\d+\.db$/))} in ${readdirSync(at('content')).length} files`);
-const big = size(/^mail\.db$/) > 2 ** 30; if (N >= 1e6) assert.ok(big, 'the page SQLite never uses comes after 1 GB, so the index has to be larger than that');
+big = size(/^mail\.db$/) > 2 ** 30; if (N >= 1e6) assert.ok(big, 'the page SQLite never uses comes after 1 GB, so the index has to be larger than that');
 
 // ---- encrypting it, with the plug pulled again and again --------------------------------------------
 let stops = 0; const quick = N / 1e6;
@@ -83,9 +87,11 @@ await timed('stopped 20 times while mail arrives', async () => {
   }
 });
 s = new MailStore(dir, { key }); assert.equal(await sound(s, total), total); say(`${total.toLocaleString()} messages now`); s.close();
+}
 
 // ---- damage ------------------------------------------------------------------------------------------
-let have = total; const files = () => ['index.db', 'index.db', ...readdirSync(at('content')).filter(f => /^\d+\.db$/.test(f)).map(f => `content/${f}`)];
+s = new MailStore(dir, { key }); let have = s.db.get<{ n: number }>('SELECT COUNT(*) n FROM messages WHERE body_state=1')!.n; s.close(); if (part !== 'damage') assert.equal(have, total);
+const files = () => ['index.db', 'index.db', ...readdirSync(at('content')).filter(f => /^\d+\.db$/.test(f)).map(f => `content/${f}`)];
 // What is done, to how many bytes from where on, and how.
 const HARM: [string, (size: number, to: number) => [number, number], (f: string, from: number) => void][] = [
   ['one wrong byte', (_, to) => [to, 1], (f, to) => { const fd = openSync(f, 'r+'), b = Buffer.alloc(1); readSync(fd, b, 0, 1, to); b[0]! ^= 0x10; writeSync(fd, b, 0, 1, to); closeSync(fd); }],
@@ -95,11 +101,12 @@ const HARM: [string, (size: number, to: number) => [number, number], (f: string,
 /** How many messages have their text on the pages these bytes are on. So many may be lost, and not one more. */
 function hit(name: string, from: number, some: number): number {
   const lock = key.lock(name.replace(/^content\/0*(\d+)\.db$/, 'content/$1')), fd = openSync(at(name), 'r'), b = Buffer.alloc(PAGE); let n = 0;
-  for (let p = Math.floor(from / PAGE) + 1; p <= Math.floor((from + some - 1) / PAGE) + 1; p++) if (p > 1 && readSync(fd, b, 0, PAGE, (p - 1) * PAGE) === PAGE) { assert.ok(genuine(b, p, lock), 'this was damaged already'); const page = read(b, p, lock); if (page[0] === 13) n += page.readUInt16BE(3); }
+  for (let p = Math.floor(from / PAGE) + 1; p <= Math.floor((from + some - 1) / PAGE) + 1; p++) if (p > 1 && p !== LOCK_PAGE && readSync(fd, b, 0, PAGE, (p - 1) * PAGE) === PAGE) { assert.ok(genuine(b, p, lock), 'this was damaged already'); const page = read(b, p, lock); if (page[0] === 13) n += page.readUInt16BE(3); }
   closeSync(fd); return n;
 }
-for (let round = 0; round < Number(process.env.ROUNDS ?? 16); round++) {
-  const all = files(), name = round === 0 ? 'index.db' : all[Math.floor(Math.random() * all.length)]!, [what, where, harm] = HARM[round % 4]!, file = at(name), { size: whole } = statSync(file),
+for (let round = part === 'damage' ? Number(process.argv[5] ?? 0) : 0; round < Number(process.env.ROUNDS ?? 16); round++) {
+  // Once it's the end of a full mail file, which has the page in it that SQLite never uses.
+  const all = files(), full = round === 7 && all.find(f => f !== 'index.db' && statSync(at(f)).size > LOCK_PAGE * PAGE), name = round === 0 ? 'index.db' : full || all[Math.floor(Math.random() * all.length)]!, [what, where, harm] = HARM[round % 4]!, file = at(name), { size: whole } = statSync(file),
     [to, some] = where(whole, round === 1 && big && name === 'index.db' ? 2 ** 30 + 100 : Math.floor(Math.random() * whole)), most = name === 'index.db' ? 0 : hit(name, to, some), t = Date.now();
   harm(file, to); writeFileSync(at('check-index'), ''); s = new MailStore(dir, { key }); const { replaced } = s.vault, was = s.content.list().join();
   if (s.vault.restored) await s.reconcile(r => summarize(r));
