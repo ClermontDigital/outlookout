@@ -139,7 +139,7 @@ export function SignInAgain({ accountId, onClose }: { accountId: string; onClose
   return <Dialog title="Sign in again" width={480} onClose={onClose} footer={<><Button onClick={onClose}>Not now</Button>{!oauth && <Button primary type="submit" form="again" disabled={busy || !password}>{busy ? 'Signing in…' : 'Sign in'}</Button>}</>}>
     <p className="who"><Icon name="mail" />{account.email}</p>
     <p className="lead">{account !== asked && account.status.state !== 'auth' ? asked!.status.message : 'Your sign-in has expired or your password has changed.'} Mail already on this computer is safe; new mail arrives once you sign in.</p>
-    {oauth ? <BrowserSignIn who={oauth} run={() => call('accounts.reauth', account.id)} onDone={done} />
+    {oauth ? <BrowserSignIn who={oauth} run={() => call('accounts.reauth', account.status.state === 'auth' ? account.id : accountId)} onDone={done} />
       : <form id="again" onSubmit={e => { e.preventDefault(); void go(); }}><Field label="Password" error={error}><input type="password" autoFocus value={password} onChange={e => setPassword(e.target.value)} autoComplete="current-password" /></Field></form>}
   </Dialog>;
 }

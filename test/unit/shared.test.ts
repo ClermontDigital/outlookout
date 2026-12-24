@@ -234,8 +234,9 @@ test('only whole answers count: access that ends in the middle of a round delete
 });
 
 test('the permission taken away by an administrator isn’t taken for lost access', async t => {
-  const c = await connect(t), s = c.shared(INFO); t.after(() => s.provider.close()); s.box.add('inbox'); await s.sync(); for (const p of PERMISSIONS.shared) c.server.held.delete(p); c.secret = { ...c.secret, scopes: [...c.server.held].join(' ') };
+  const c = await connect(t), s = c.shared(INFO); t.after(() => s.provider.close()); s.box.add('inbox'); await s.sync(); for (const p of PERMISSIONS.shared) c.server.held.delete(p); c.secret = { ...c.secret, scopes: [...c.server.held].join(' ') }; for (const p of PERMISSIONS.shared) c.server.approved.delete(p);
   await assert.rejects(s.sync(), (e: MailError) => e.kind === 'auth' && /needs your permission again to open info@contoso\.com/.test(e.message)); assert.equal(c.store.stats().messages, 1);
+  for (const p of PERMISSIONS.shared) c.server.approved.add(p); await s.sync(); // given back, and nobody has to do anything
 });
 
 for (const refuses of [['mail delta'], ['permanentDelete'], ['mail delta', 'permanentDelete', 'calendar delta']] as Rights['refuses'][]) test(`works all the same where Microsoft refuses ${refuses.join(' and ')}`, async t => {
@@ -274,6 +275,15 @@ test('two mailboxes renew the one sign-in once, and signing in again brings both
   const again = c.call('accounts.allow', a.id, 'shared'); again.catch(() => {}); await until(() => c.opened.length, 'the browser'); const u = new URL(c.opened[0]!); assert.equal(u.searchParams.get('login_hint'), 'me@contoso.com'); for (const p of PERMISSIONS.shared) assert.ok(u.searchParams.get('scope')!.includes(p)); await c.call('accounts.cancelSignIn'); await assert.rejects(again);
   c.server.revoked = false; c.s.updateAccount(c.me, { secret: JSON.stringify({ refreshToken: c.server.refresh, accessToken: c.server.access, expires: Date.now() + HOUR, scopes: [GRAPH_SCOPES, ...PERMISSIONS.shared].join(' ') }) }); c.e.manager.signedIn(c.me);
   await until(async () => (await c.call<Account[]>('accounts.list')).filter(x => x.kind === 'graph').every(x => x.status.state === 'idle'), 'both to be back');
+});
+
+test('the permission for shared mailboxes taken back: one’s own mailbox goes on, and signing in again doesn’t ask for it', async t => {
+  const c = await start(t), { box } = c.server.share(INFO); box.add('inbox'); const a = await c.call<Account>('accounts.addShared', c.me, INFO), own = () => c.account('me@contoso.com'); await until(async () => c.subjects(a.id, 'inbox').length && (await own()).status.state === 'idle', 'both');
+  for (const p of PERMISSIONS.shared) c.server.approved.delete(p); c.server.expireAccess(); c.server.add('inbox', { subject: 'Still here' }); await c.call('sync.now');
+  await until(async () => (await c.account()).status.state === 'auth', 'the shared one to ask'); assert.match((await c.account()).status.message!, /needs your permission again to open info@contoso\.com/); await until(() => c.subjects(c.me, 'inbox').includes('Still here'), 'my new mail'); assert.notEqual((await own()).status.state, 'auth');
+  const asks = async (id: string) => { c.opened.length = 0; const p = c.call('accounts.reauth', id); p.catch(() => {}); await until(() => c.opened.length, 'the browser'); await c.call('accounts.cancelSignIn'); await assert.rejects(p); return new URL(c.opened[0]!).searchParams.get('scope')!.split(' '); };
+  const mine = await asks(c.me), shared = await asks(a.id); for (const p of GRAPH_SCOPES.split(' ')) assert.ok(mine.includes(p) && shared.includes(p), p); for (const p of PERMISSIONS.shared) assert.deepEqual([mine.includes(p), shared.includes(p)], [false, true], p);
+  for (const p of PERMISSIONS.shared) c.server.approved.add(p); await c.call('sync.now'); await until(async () => (await c.account()).status.state === 'idle', 'it to come back by itself');
 });
 
 for (const whose of ['shared', 'own'] as const) test(`a draft the server won’t have (${whose} mailbox) stays here in its latest version, says so, counts as something to lose, and can be sent`, async t => {

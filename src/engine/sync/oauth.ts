@@ -34,6 +34,14 @@ const PROVIDERS = {
   microsoft: { name: 'Microsoft', host: 'localhost', authorize: 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize', token: 'https://login.microsoftonline.com/common/oauth2/v2.0/token' },
   google: { name: 'Google', host: '127.0.0.1', authorize: 'https://accounts.google.com/o/oauth2/v2/auth', token: 'https://oauth2.googleapis.com/token' },
 };
+/** What the sign-in server says when nobody has allowed something, or nobody may any more. */
+const NOT_ALLOWED = ['65001', '90094', '90095', '900941', '90093', '90008'];
+const unallowed = (e: unknown) => e instanceof MailError && e.kind === 'auth' && [...NOT_ALLOWED.map(c => `AADSTS${c}`), 'consent_required', 'admin_policy_enforced'].includes((e as MailError & { code?: string }).code ?? '');
+/** The same with less in it, step by step, down to what mail itself needs. An organisation can take back one permission and leave the rest. */
+function* fewer(scopes: string) {
+  let all = scopes.split(' ');
+  for (const extra of [PERMISSIONS.shared, [...PERMISSIONS.directory, ...PERMISSIONS.replies]]) { const left = all.filter(s => !extra.includes(s)); if (left.length < all.length) yield (all = left).join(' '); }
+}
 const TIME_TO_SIGN_IN = 5 * 60_000, REFRESH_EARLY = 5 * 60_000;
 
 /** An IT admin opens this once to approve Outlookout for everyone in the organisation. */
@@ -48,7 +56,7 @@ const query = (p: Record<string, string>) => Object.entries(p).map(([k, v]) => `
 function explain(app: OAuthApp, error: string, description = ''): MailError {
   const who = PROVIDERS[app.provider].name, code = /AADSTS(\d+)/.exec(description)?.[1] ?? '';
   const say = (m: string) => Object.assign(new MailError('auth', m), { code: code ? `AADSTS${code}` : error });
-  if (['65001', '90094', '90095', '900941', '90093', '90008'].includes(code) || error === 'consent_required' || error === 'admin_policy_enforced')
+  if (NOT_ALLOWED.includes(code) || error === 'consent_required' || error === 'admin_policy_enforced')
     return say(app.provider === 'microsoft'
       ? `Your organisation needs to approve Outlookout before you can use it. Ask your IT admin to open this link once: ${adminConsentUrl(app.clientId)}`
       : 'Your organisation needs to approve Outlookout before you can use it. Ask your Google Workspace admin to allow it.');
@@ -95,7 +103,9 @@ export async function freshToken(ctx: SecretHolder, app: OAuthApp, rejected?: st
   if (job && rejected && await job.catch(() => null) === rejected) { if (refreshing.get(key) === job) refreshing.delete(key); job = refreshing.get(key); }
   if (!job) {
     job = (async () => {
-      const next = toSecret(app, await callToken(app, { grant_type: 'refresh_token', refresh_token: s.refreshToken!, scope: scopes }), scopes, s);
+      const renew = async (scopes: string) => toSecret(app, await callToken(app, { grant_type: 'refresh_token', refresh_token: s.refreshToken!, scope: scopes }), scopes, s);
+      // With one permission taken back, everything asked for along with it is refused too. What is left still opens the person's own mailbox.
+      const next = await renew(scopes).catch(async e => { if (app.provider === 'microsoft' && unallowed(e)) for (const less of fewer(scopes)) try { return await renew(less); } catch (x) { if (!unallowed(x)) throw x; } throw e; });
       // Someone may have signed in again while this was on its way. That one covers more, so it stays.
       if ((await ctx.secret()).refreshToken === s.refreshToken) await ctx.saveSecret(next);
       return next.accessToken!;

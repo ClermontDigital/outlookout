@@ -250,8 +250,12 @@ export function createEngine(o: EngineOptions) {
   /** One at a time: starting again gives up on the one before. */
   const signingIn = () => { browser.abort(new Error('Signing in was started again.')); browser = new AbortController(); return AbortSignal.any([browser.signal, AbortSignal.timeout(5 * 60_000)]); };
 
-  /** What to ask for when somebody signs in again: everything they have allowed before too, or it would be lost. The shared mailboxes they have open say so themselves, should the sign-in have been lost. */
-  const wanted = async (id: string) => [...new Set([...graphScopes(store.account(id).email).split(' '), ...(store.accounts().some(a => a.config.sharedFrom === id) ? PERMISSIONS.shared : []), ...((await manager.secrets(id).secret().catch(() => ({} as Secret))).scopes ?? '').split(' ').filter(Boolean)])].join(' ');
+  /**
+   * What to ask for when somebody signs in again: everything they have allowed before too, or it would be lost. Except what shared
+   * mailboxes need, unless it is for one of those: an organisation may have taken that back, and then the whole sign-in would be
+   * refused. If it is still allowed, the shared mailboxes get it back by themselves.
+   */
+  const wanted = async (id: string, shared = false) => [...new Set([...graphScopes(store.account(id).email).split(' '), ...((await manager.secrets(id).secret().catch(() => ({} as Secret))).scopes ?? '').split(' ').filter(s => s && !PERMISSIONS.shared.includes(s)), ...(shared ? PERMISSIONS.shared : [])])].join(' ');
 
   const shown = (a: Omit<Account, 'status'>): Account => { const calendar = store.calendarOf(a); return { ...a, status: manager.status(a.id), ...(calendar ? { calendar } : {}) }; };
   /** The address of a new account mustn't be here already. */
@@ -287,14 +291,14 @@ export function createEngine(o: EngineOptions) {
       return shown(store.account(id));
     },
     'accounts.reauth': async (id, password) => {
-      const a = store.account(store.account(id).config.sharedFrom ?? id); id = a.id; // a shared mailbox is opened with somebody's own sign-in
+      const shared = isShared(store.account(id)), a = store.account(store.account(id).config.sharedFrom ?? id); id = a.id; // a shared mailbox is opened with somebody's own sign-in
       if (a.kind === 'imap' && (a.config.auth ?? 'password') === 'password') {
         if (!password) throw new Error('Enter your password.');
         await checkLogin(a.config, password);
         store.updateAccount(id, { secret: await o.encrypt(JSON.stringify({ password } satisfies Secret)) });
       } else {
         const provider = a.kind === 'graph' || a.config.auth === 'microsoft' ? 'microsoft' as const : 'google' as const;
-        const r = await signIn({ ...oauth(provider), scopes: a.kind === 'graph' ? await wanted(id) : provider === 'google' ? GOOGLE_SCOPES : MICROSOFT_MAIL_SCOPES, loginHint: a.email, openUrl: o.openUrl, signal: signingIn() });
+        const r = await signIn({ ...oauth(provider), scopes: a.kind === 'graph' ? await wanted(id, shared) : provider === 'google' ? GOOGLE_SCOPES : MICROSOFT_MAIL_SCOPES, loginHint: a.email, openUrl: o.openUrl, signal: signingIn() });
         if (r.email.toLowerCase() !== a.email.toLowerCase()) throw new Error(`You signed in as ${r.email}, but this account is ${a.email}.`);
         store.updateAccount(id, { secret: await o.encrypt(JSON.stringify(r.secret)) });
       }

@@ -1,5 +1,5 @@
 import { MailError, type ErrorKind } from '../provider.ts';
-import { covers, freshToken, GRAPH_SCOPES_BEFORE, PERMISSIONS, type OAuthApp, type SecretHolder } from './oauth.ts';
+import { covers, freshToken, GRAPH_SCOPES_BEFORE, PERMISSIONS, widen, type OAuthApp, type SecretHolder } from './oauth.ts';
 
 export interface GraphOptions {
   clientId: string; baseUrl?: string;
@@ -94,7 +94,10 @@ export class GraphHttp {
     catch (e) {
       if (!(e instanceof GraphError) || !['gone', 'rejected'].includes(e.kind)) throw e;
       const o = { status: e.status, code: e.code, detail: e.cause };
-      if (!covers(await this.ctx.secret(), this.app, PERMISSIONS.shared)) throw new GraphError('auth', `Outlookout needs your permission again to open ${this.mailbox}.`, o);
+      // The permission may have been taken back, and given again since. Asking for it bothers nobody.
+      const could = covers(await this.ctx.secret(), this.app, PERMISSIONS.shared);
+      if (!could && await widen(this.ctx, this.app, PERMISSIONS.shared)) return this.open();
+      if (!could) throw new GraphError('auth', `Outlookout needs your permission again to open ${this.mailbox}.`, o);
       throw new GraphError('closed', `You no longer have access to ${this.mailbox}. Ask your IT admin to give you Full Access to it. The mail that is already here stays, and so do your changes.`, o);
     }
   }
