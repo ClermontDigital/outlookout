@@ -41,6 +41,8 @@ export interface Rights {
   copy: 'theirs' | 'own' | 'both' | 'none';
   /** How long that takes, in milliseconds. */
   copyAfter: number;
+  /** What becomes of somebody else's address in From, in a draft in one's own mailbox: kept, only taken when it is set again, or never. The documentation tells people to set it, and not what happens to it. */
+  from: 'kept' | 'set' | 'never';
   /** The documentation doesn't say that these work with the .Shared permissions, so here they can be refused. */
   refuses: ('mail delta' | 'calendar delta' | 'calendar delta later' | 'permanentDelete')[];
 }
@@ -50,6 +52,7 @@ class Refusal extends Error { reply: Reply; constructor(status: number, code: st
 const no = (status: number, code: string, message?: string): never => { throw new Refusal(status, code, message); };
 const lost = () => no(404, 'ErrorItemNotFound', 'The specified object was not found in the store.');
 const denied = () => no(403, 'ErrorAccessDenied', 'Access is denied. Check credentials and try again.');
+const sendAsDenied = () => no(403, 'ErrorSendAsDenied', 'The user account which was used to submit this request does not have the right to send mail on behalf of the specified sending account. Cannot submit message.');
 export const OWN = ['User.Read', 'Mail.ReadWrite', 'Mail.Send', 'Calendars.ReadWrite', 'Contacts.ReadWrite', 'Tasks.ReadWrite', 'MailboxSettings.Read', 'MailboxSettings.ReadWrite', 'User.ReadBasic.All'];
 export const SHARED = ['Mail.ReadWrite.Shared', 'Mail.Send.Shared', 'Calendars.ReadWrite.Shared'];
 const LISTED = ['id', 'subject', 'from', 'sender', 'toRecipients', 'ccRecipients', 'bccRecipients', 'replyTo', 'receivedDateTime', 'sentDateTime', 'bodyPreview', 'body', 'isRead', 'isDraft', 'flag', 'importance', 'hasAttachments', 'categories', 'internetMessageId', 'conversationId', 'parentFolderId', 'changeKey', 'lastModifiedDateTime'];
@@ -161,7 +164,7 @@ export class GraphServer {
   share(address: string, o: Partial<Rights> & { name?: string; mail?: string } = {}) {
     const { name = address.split('@')[0]!, mail = address, ...r } = o, box = new GraphServer(); box.seed(); box.me = mail; box.url = this.url; box.loginUrl = this.loginUrl; box.n = 1000 * (this.others.size + 1); // ids are never the same in two mailboxes
     box.delivered = this.delivered;
-    const x = { box, name, mail, rights: { open: 'full', send: true, calendar: 'write', copy: 'theirs', copyAfter: 0, refuses: [], ...r } as Rights }; this.others.set(address.toLowerCase(), x); return x;
+    const x = { box, name, mail, rights: { open: 'full', send: true, calendar: 'write', copy: 'theirs', copyAfter: 0, from: 'kept', refuses: [], ...r } as Rights }; this.others.set(address.toLowerCase(), x); return x;
   }
 
   // ---- the wire -----------------------------------------------------------------------------------------
@@ -288,7 +291,9 @@ export class GraphServer {
       if (rights.open === 'some' && !/^inbox$/i.test(s[1] ?? '')) return no(404, 'ErrorItemNotFound', 'The specified object was not found in the store., Default folder Root not found.');
       if (s[3] === 'delta' && first.includes('mail delta')) return denied();
       if (s.at(-1) === 'permanentDelete' && first.includes('permanentDelete')) return denied();
-      if (send && !rights.send) return no(403, 'ErrorSendAsDenied', 'The user account which was used to submit this request does not have the right to send mail on behalf of the specified sending account. Cannot submit message.');
+      // A known issue: "With delegated permissions, createUploadSession succeeds only if the message or event is in the signed-in user's mailbox."
+      if (s.at(-1) === 'createUploadSession') return denied();
+      if (send && !rights.send) sendAsDenied();
     }
     const before = new Set(box.messages.keys()), sent = box.folder('sentitems').id, a = await box.route(method, `/me/${s.map(encodeURIComponent).join('/')}${query ? `?${query}` : ''}`, headers, body);
     if (send) for (const m of box.in(sent)) if (s[0] === 'sendMail' ? !before.has(m.key) : m.key === /k\d+/.exec(s[1]!)![0]) this.copies(box, m, rights, rights.copy === 'own' ? [this] : rights.copy === 'both' ? [box, this] : rights.copy === 'none' ? [] : [box]);
@@ -370,8 +375,9 @@ export class GraphServer {
       if (method !== 'PATCH') no(405, 'Request_BadRequest');
       for (const p of body.singleValueExtendedProperties ?? []) { if (this.noAnswered) no(400, 'ErrorInvalidRequest', 'The property can only be set on a draft.'); m.ext.set(tag(p.id), String(p.value)); }
       const p = Object.fromEntries(Object.entries(body as Json).filter(([k]) => k !== 'singleValueExtendedProperties')); m.rev++;
-      for (const k of Object.keys(p)) if (!['isRead', 'flag', 'importance', 'categories'].includes(k) && !(m.props.isDraft && ['subject', 'body', 'toRecipients', 'ccRecipients', 'bccRecipients'].includes(k))) no(400, 'ErrorInvalidPropertySet', k);
+      for (const k of Object.keys(p)) if (!['isRead', 'flag', 'importance', 'categories'].includes(k) && !(m.props.isDraft && ['subject', 'body', 'toRecipients', 'ccRecipients', 'bccRecipients', 'from'].includes(k))) no(400, 'ErrorInvalidPropertySet', k);
       if (p.flag) p.flag = flag(m.props.flag, p.flag);
+      if (p.from && this.other({ ...m, props: p })?.rights.from === 'never') delete p.from;
       if (Object.keys(p).length) this.change(m.key, p); else this.note(home, m.key, null);
       return /return=minimal/.test(headers.prefer ?? '') ? { status: 204 } : { status: 200, body: this.view(m, q, headers) };
     }
@@ -431,6 +437,7 @@ export class GraphServer {
     const key = this.add(folder, { ...p, isDraft: Boolean(flags & 8), isRead: ext.has('Integer 0xe07') ? Boolean(flags & 1) : true }, raw), m = this.messages.get(key)!;
     for (const [k, v] of ext) m.ext.set(k, v);
     m.files = files; m.inside = inside; m.ext.set('Integer 0xe08', String(raw?.length ?? 1000));
+    if (Buffer.isBuffer(body) && folder === this.folder('drafts').id && (this.other(m)?.rights.from ?? 'kept') !== 'kept') m.props.from = { emailAddress: { name: 'Me', address: this.me } };
     return m;
   }
   /** What was sent for somebody else, taken from where it lies and filed where it belongs. */
@@ -439,12 +446,17 @@ export class GraphServer {
     if (!to.includes(lies) || copyAfter) lies.remove(m.key);
     if (copyAfter) setTimeout(file, copyAfter).unref(); else file();
   }
+  /** Somebody else whose address is in From, in the mailbox of the person signed in. */
+  private other(m: Msg) { const from = m.props.from?.emailAddress?.address?.toLowerCase(); return from && from !== this.me.toLowerCase() ? [...this.others.values()].find(o => o.mail.toLowerCase() === from) ?? null : undefined; }
   /** Off it goes, and a moment later it turns up in Sent Items. */
   private dispatch(m: Msg) {
+    const other = this.other(m);
+    if (other !== undefined && (!other?.rights.send || !this.held.has('Mail.Send.Shared'))) sendAsDenied();
     const all = ['toRecipients', 'ccRecipients', 'bccRecipients'].flatMap(k => m.props[k] ?? []).map((r: any) => r.emailAddress.address);
     if (!all.length) no(400, 'ErrorInvalidRecipients', 'At least one recipient is not valid.');
     this.delivered.push({ from: m.props.from?.emailAddress.address ?? this.me, to: all, raw: m.raw ?? Buffer.alloc(0), files: m.files });
     this.change(m.key, { isDraft: false, isRead: true, receivedDateTime: new Date().toISOString().replace(/\.\d+Z/, 'Z') }); this.move(m.key, 'sentitems');
+    if (other) this.copies(this, m, other.rights, other.rights.copy === 'both' ? [this, other.box] : other.rights.copy === 'none' ? [] : [this]);
   }
   private async mimeOf(m: Msg): Promise<Buffer> {
     if (m.raw && !m.files.length) return m.raw;

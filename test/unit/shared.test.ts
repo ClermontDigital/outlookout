@@ -5,12 +5,12 @@ import path from 'node:path';
 import { test, type TestContext as T } from 'node:test';
 import { randomBytes } from 'node:crypto';
 import { ownAccounts, withCalendar, writableCalendars } from '../../src/shared/accounts.ts';
-import type { Account, CalendarEvent, Draft, Folder, OutlookoutEvent } from '../../src/shared/types.ts';
+import type { Account, CalendarEvent, Draft, Folder, MessageDetail, OutlookoutEvent } from '../../src/shared/types.ts';
 import { createEngine } from '../../src/engine/engine.ts';
 import { buildMail, newMessageId } from '../../src/engine/mime.ts';
 import type { MailError } from '../../src/engine/provider.ts';
 import { adminConsentUrl, GRAPH_SCOPES, PERMISSIONS } from '../../src/engine/sync/oauth.ts';
-import { connect, GraphServer, type Rights } from '../support/graph-server.ts';
+import { connect, GraphServer, type Msg, type Rights } from '../support/graph-server.ts';
 
 const INFO = 'info@contoso.com', ANN = { name: 'Ann', address: 'ann@fabrikam.com' }, HOUR = 3_600_000, DAY = 24 * HOUR;
 const until = async (done: () => unknown, what: string, ms = 12_000) => { for (const end = Date.now() + ms; !await done();) { if (Date.now() > end) assert.fail(`Waited too long for ${what}`); await new Promise(r => setTimeout(r, 25)); } };
@@ -144,7 +144,7 @@ test('not allowed to send: says who can change that, and the message waits in th
 
 for (const [size, bytes] of [['small', 1000], ['large', 5 * 2 ** 20]] as const) for (const copy of ['theirs', 'own'] as const) test(`a ${size} message whose answer is lost (copy: ${copy}) isn’t sent twice`, async t => {
   const c = await connect(t), s = c.shared(INFO, { copy }); t.after(() => s.provider.close()); await s.sync();
-  const raw = await letter(INFO, [{ name: 'f.bin', mime: 'application/octet-stream', data: randomBytes(bytes) }]); c.server.fail(size === 'large' ? /POST \/users\/.*\/send$/ : /POST \/users\/.*\/sendMail/, 'lose');
+  const raw = await letter(INFO, [{ name: 'f.bin', mime: 'application/octet-stream', data: randomBytes(bytes) }]); c.server.fail(size === 'large' ? /POST \/me\/.*\/send$/ : /POST \/users\/.*\/sendMail/, 'lose');
   assert.deepEqual(await s.provider.send(raw, envelope), { savedToSent: false, look: true }); assert.equal(c.server.delivered.length, 1);
   // Until it has left the Outbox, asking again changes nothing, also after a restart.
   s.reopen(); assert.deepEqual(await s.provider.send(raw, envelope), { savedToSent: false, look: true }); assert.equal(c.server.delivered.length, 1);
@@ -173,7 +173,42 @@ for (const [when, copyAfter] of [['a moment', 1500], ['long', 7000]] as const) t
 test('nothing went, and it says so: refused large ones leave no half message behind', async t => {
   const c = await connect(t), s = c.shared(INFO, { send: false }); t.after(() => s.provider.close()); await s.sync();
   await assert.rejects(s.provider.send(await letter(INFO, [{ name: 'f.bin', mime: 'application/octet-stream', data: randomBytes(5 * 2 ** 20) }]), envelope), (e: MailError) => e.kind === 'rejected' && /aren't allowed to send from it/.test(e.message));
-  assert.equal(s.box.in('drafts').length, 0); assert.equal(c.server.delivered.length, 0);
+  assert.deepEqual([s.box.in('drafts').length, c.server.in('drafts').length, c.server.delivered.length], [0, 0, 0]);
+});
+
+/** The files of a message on the server, wherever the stand-in keeps them. */
+const filesOf = (m: Msg | undefined) => m ? [...m.inside, ...m.files].map(f => f.name).sort() : [];
+const BIG = { name: 'Plans.pdf', mime: 'application/pdf', data: randomBytes(5 * 2 ** 20) };
+for (const [copy, theirs, mine] of [['theirs', ['map.txt'], 1], ['both', ['Plans.pdf', 'map.txt'], 1], ['none', ['map.txt'], 0]] as const) test(`files of 3 MB and more go out from the shared address too, and there is one copy in its Sent Items (copy: ${copy})`, async t => {
+  const c = await start(t), { box } = c.server.share(INFO, { copy }), a = await c.call<Account>('accounts.addShared', c.me, INFO), d = await c.call<Draft>('compose.create', { mode: 'new', accountId: a.id, to: [ANN] });
+  await c.call('compose.attach', d.id, [BIG, { name: 'map.txt', mime: 'text/plain', data: Buffer.from('left, then right') }]); await c.call('compose.save', { ...d, subject: 'Opening hours', html: '<p>From nine</p>' }); await c.call('compose.send', d.id);
+  await until(() => c.server.delivered.length === 1 && box.in('sentitems').length === 1 && !c.s.nextOp(a.id), 'it to go and be filed', 20_000); const [went] = c.server.delivered, [there] = box.in('sentitems');
+  assert.equal(went!.from, INFO); assert.ok(went!.files.find(f => f.name === BIG.name)!.data.equals(BIG.data)); assert.deepEqual(filesOf(there), theirs); assert.equal(there!.props.isDraft, false); assert.equal(c.server.in('sentitems').length, mine);
+  if (theirs.length === 1) assert.match(there!.props.body.content, /These files were sent with this message, but [^]*: Plans\.pdf \(5\.0 MB\)\.[^]*From nine/);
+  assert.equal(c.server.in('drafts').length, 0); assert.equal(c.server.seen(/POST \/users\/.*createUploadSession/).length, 0, 'Microsoft refuses that');
+  await c.call('sync.now'); await until(() => c.subjects(a.id, 'sent').length === 1 && c.subjects(c.me, 'sent').length === mine, 'both lists'); const kept = c.s.db.get<{ id: number }>("SELECT m.id FROM messages m JOIN folders f ON f.id=m.folder_id WHERE m.account_id=? AND f.role='sent'", a.id)!.id;
+  assert.ok((await c.call<MessageDetail>('messages.get', kept)).attachments.some(x => x.name === BIG.name && x.size === BIG.data.length), 'here it is whole');
+});
+
+for (const from of ['set', 'never'] as const) test(`a large message whose sender Microsoft ${from === 'set' ? 'only takes when it is told again goes out from the shared address' : 'won’t take doesn’t go out under another name'}`, async t => {
+  const c = await connect(t), s = c.shared(INFO, { from }); t.after(() => s.provider.close()); await s.sync(); const raw = await letter(INFO, [BIG]);
+  if (from === 'set') { await s.provider.send(raw, envelope); assert.deepEqual(c.server.delivered.map(d => d.from), [INFO]); }
+  else { await assert.rejects(s.provider.send(raw, envelope), (e: MailError) => e.kind === 'rejected' && /didn’t take info@contoso\.com as the sender/.test(e.message)); assert.equal(c.server.delivered.length, 0); }
+  assert.equal(c.server.in('drafts').length, 0);
+});
+
+test('a large message cut off half way is nobody’s draft, goes on from there, and goes away if it is called off', async t => {
+  const c = await connect(t), s = c.shared(INFO); t.after(() => s.provider.close()); await c.sync(); await s.sync(); const raw = await letter(INFO, [BIG]);
+  const id = s.store.insert(s.account, s.store.role(s.account, 'outbox').id, { subject: 'Opening hours', from: { name: 'Info', address: INFO }, to: [], received: Date.now(), size: raw.length, isRead: true, flag: 0, hasAttachments: true }); s.store.saveBodies([{ id, raw }]); s.store.db.run("INSERT INTO outbox(message_id,account_id,state,send_after,envelope) VALUES(?,?,'queued',0,'{}')", id, s.account);
+  const cut = async () => { c.server.fail(/PUT \/upload/, 'drop', Infinity); c.server.fail(/DELETE/, 'drop', Infinity); await assert.rejects(s.provider.send(raw, envelope), (e: MailError & { uncertain?: boolean }) => e.kind === 'offline' && !e.uncertain); c.server.faults = []; };
+  await cut(); assert.equal(c.server.in('drafts').length, 1); c.reopen(); s.reopen(); await c.sync(); await c.sync(true); assert.equal(c.in('drafts').length, 0); assert.equal(c.server.in('drafts').length, 1);
+  await s.provider.send(raw, envelope); assert.deepEqual([c.server.delivered.length, c.server.in('drafts').length, c.server.seen(/POST \/me\/messages$/).length], [1, 0, 1]);
+  c.server.delivered.length = 0; c.store.setKv(`graph:${c.account}:sending:${c.store.message(id)!.content!.hash.slice(0, 32)}`, null); await cut(); s.store.db.run('DELETE FROM outbox'); await c.sync(); assert.deepEqual([c.server.in('drafts').length, c.server.delivered.length], [0, 0]);
+});
+
+test('a mailbox somebody can look at but add nothing to: a large message of small files says that, and not that they may not send', async t => {
+  const c = await connect(t), s = c.shared(INFO); t.after(() => s.provider.close()); await s.sync(); c.server.fail(/POST \/users\/.*\/messages$/, { status: 403, body: { error: { code: 'ErrorAccessDenied' } } });
+  await assert.rejects(s.provider.send(await letter(INFO, [1, 2].map(n => ({ name: `${n}.bin`, mime: 'application/octet-stream', data: randomBytes(2 * 2 ** 20) }))), envelope), (e: MailError) => e.kind === 'rejected' && /not add anything to it.*Full Access/.test(e.message)); assert.equal(c.server.delivered.length, 0);
 });
 
 // ---- losing access, and what Microsoft doesn't promise ------------------------------------------------------

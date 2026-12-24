@@ -7,7 +7,7 @@ import { sha256 } from '../store/content.ts';
 import type { Row } from '../store/db.ts';
 import type { FolderRec, MessageRec, Op, OpKind, RemoteFolder, RemoteMessage, RemoteState } from '../store/mailstore.ts';
 import { busy, GraphError, GraphHttp, sleep, toError, type Call, type GraphOptions, type Reply } from './graph-http.ts';
-import { asJson, fileJson, flagStatus, header, isSealed, split } from './graph-mime.ts';
+import { asJson, fileJson, flagStatus, header, isSealed, split, without } from './graph-mime.ts';
 import { dayOf, GraphPim } from './graph-pim.ts';
 
 export type { GraphOptions } from './graph-http.ts';
@@ -90,14 +90,18 @@ export class GraphProvider implements Provider {
   private spare = 1000;
   private spareAt = Date.now();
 
-  constructor(ctx: Context, o: GraphOptions) { this.ctx = ctx; this.http = new GraphHttp(ctx, o); this.pim = new GraphPim(ctx, this.http); }
+  private o: GraphOptions;
+  /** The mailbox of whoever opened this shared one, for what can only be done there. */
+  private own: GraphProvider | null = null;
+
+  constructor(ctx: Context, o: GraphOptions) { this.ctx = ctx; this.o = o; this.http = new GraphHttp(ctx, o); this.pim = new GraphPim(ctx, this.http); }
   private get id() { return this.ctx.accountId; }
   private get store() { return this.ctx.store; }
   private kv(key: string) { return `graph:${this.id}:${key}`; }
   private find(role: FolderRole) { return this.store.folders(this.id).find(f => f.role === role && f.remoteId); }
   private rec(id: number): FolderRec | null { try { return this.store.folder(id); } catch { return null; } }
 
-  async close() { this.http.close(); }
+  async close() { this.http.close(); await this.own?.close(); }
   async wait(ms: number, signal: AbortSignal) { await sleep(Math.min(ms, this.sentDue > Date.now() ? 3000 : POLL), AbortSignal.any([signal, this.http.signal])).catch(() => {}); }
 
   // ---- fetching what changed there ------------------------------------------------------------------
@@ -514,7 +518,7 @@ export class GraphProvider implements Provider {
             if (!['gone', 'rejected'].includes((e as MailError).kind)) throw e;
             if (!raw) { this.store.dropCopy(m.id); throw new GraphError('rejected', 'The original is no longer on the server.'); }
           }
-          return this.append(raw!, m, at, mark, begun);
+          return this.append(raw!, m, at, mark, begun, Boolean(p.sent));
         }, () => this.search((raw && header(raw, 'message-id')) ?? m.messageId ?? '', at, m, this.rec(p.to)?.role, m.id));
         if (p.sent && raw) this.store.setKv(this.kv('filed'), JSON.stringify([...JSON.parse(this.store.kv(this.kv('filed')) ?? '[]'), { id, header: m.messageId ?? header(raw, 'message-id'), at: Date.now() }].slice(-50)));
         return this.adopt(op, m.id, id);
@@ -673,17 +677,25 @@ export class GraphProvider implements Provider {
     try { await this.purge(id); } catch (e) { if (must) throw e; }
   }
 
-  private async append(raw: Buffer, m: MessageRec, at: string, mark: (b: Begun) => void, begun?: Begun): Promise<string> {
+  private async append(raw: Buffer, m: MessageRec, at: string, mark: (b: Begun) => void, begun?: Begun, sent = false): Promise<string> {
     if (isSealed(raw)) return this.upload(raw, at, mark, begun); // an intact signature matters more than being shown as a draft
-    const { message, files } = await asJson(raw, m), send = files.reduce((n, f) => n + f.data.length, 0) * 4 / 3 + JSON.stringify(message).length < SIMPLE_LIMIT;
+    const { message, files: all } = await asJson(raw, m), big = this.http.mailbox ? all.filter(f => f.data.length >= SIMPLE_LIMIT) : [], files = all.filter(f => !big.includes(f));
+    if (big.length && !sent) throw this.tooLarge();
+    if (big.length) without(message, big); // better than no sign of it for everyone else who works in there
+    const send = files.reduce((n, f) => n + f.data.length, 0) * 4 / 3 + JSON.stringify(message).length < SIMPLE_LIMIT;
     if (m.flag === 1 && (m.flagStart || m.flagDue)) message.flag = await this.flagJson(1, m.flagStart ? dayText(m.flagStart) : null, m.flagDue ? dayText(m.flagDue) : null);
     if (begun && send) return begun.id;
     return this.complete(() => this.http.post(at, send ? { ...message, attachments: files.map(fileJson) } : message, { once: true }), send ? [] : files, mark, begun);
   }
+  /** A known issue of Microsoft's: "createUploadSession succeeds only if the message or event is in the signed-in user's mailbox", and larger files can't be added in another way. */
+  private tooLarge(draft = false) { return new GraphError('rejected', `Microsoft 365 doesn’t let files of 3 MB or more be kept in a shared mailbox.${draft ? ' You can still send it.' : ''}`, { code: 'tooLarge' }); }
+  /** The files that only an upload session can take. */
+  private async heavy(raw: Buffer) { return raw.length > SIMPLE_LIMIT ? (await split(raw, SIMPLE_LIMIT))?.files.filter(f => f.data.length >= SIMPLE_LIMIT) ?? [] : []; }
   /** A draft from MIME. Attachments too big for one request follow in pieces. */
   private async upload(raw: Buffer, at = '/me/messages', mark: (b: Begun) => void = () => {}, begun?: Begun): Promise<string> {
     const s = await split(raw, SIMPLE_LIMIT);
     if (!s) throw new GraphError('rejected', isSealed(raw) ? 'Signed or encrypted messages can\'t be larger than 3 MB with Microsoft 365.' : 'The text of this message is too large to send. Attach it as a file instead.', { code: 'tooLarge' });
+    if (this.http.mailbox && s.files.some(f => f.data.length >= SIMPLE_LIMIT)) throw this.tooLarge(at === '/me/messages');
     if (s.files.some(f => f.data.length > FILE_LIMIT)) throw new GraphError('rejected', 'Microsoft 365 can\'t take attachments larger than 150 MB. Send a link to the file instead.', { code: 'tooLarge' });
     return this.complete(() => this.http.post(at, undefined, { mime: s.rest.toString('base64'), once: true, timeout: 3 * MINUTE }), s.files, mark, begun);
   }
@@ -733,7 +745,7 @@ export class GraphProvider implements Provider {
     const { db } = this.store, key = this.kv('sending:'), out = new Set<string>(), [op, made, part] = (this.store.kv(this.kv('making')) ?? '').split(' ');
     if (made === 'part' && part && db.get('SELECT 1 FROM ops WHERE id=?', Number(op))) out.add(readBegun(part).id);
     const states = db.all<Row>('SELECT key k, value v FROM kv WHERE key>=? AND key<?', key, `${key}\uffff`); if (!states.length) return out;
-    const waiting = new Set(db.all<Row>('SELECT substr(m.content_hash,1,32) h FROM outbox o JOIN messages m ON m.id=o.message_id WHERE o.account_id=?', this.id).map(x => x.h));
+    const waiting = new Set(db.all<Row>('SELECT substr(m.content_hash,1,32) h FROM outbox o JOIN messages m ON m.id=o.message_id').map(x => x.h)); // of a shared mailbox too: its large mail starts out here
     for (const x of states) if (waiting.has(x.k.slice(key.length)) && !['direct', 'part ?', SENT].includes(x.v)) out.add(readBegun(x.v.replace('part ', '')).id);
     return out;
   }
@@ -768,7 +780,14 @@ export class GraphProvider implements Provider {
    * Before handing a message over, note on disk that we're about to. If the answer never comes back, or Outlookout is
    * closed, the next try starts by asking the server whether it went, so nobody receives it twice.
    */
-  async send(raw: Buffer, _envelope: Envelope): Promise<{ savedToSent: boolean; look?: boolean }> {
+  async send(raw: Buffer, envelope: Envelope): Promise<{ savedToSent: boolean; look?: boolean }> {
+    if (this.http.mailbox && (await this.heavy(raw)).length) {
+      // Files this large only go into a message in the person's own mailbox. So it is put together there, and goes out from the shared address all the same.
+      const own = this.own ??= new GraphProvider({ ...this.ctx, accountId: this.store.account(this.id).config.sharedFrom! }, { ...this.o, mailbox: undefined });
+      try { await own.send(raw, envelope); } catch (e) { if (e instanceof GraphError && e.kind === 'rejected') await this.http.open(); throw this.whyNot(e); }
+      this.sentDue = Date.now() + 2 * MINUTE;
+      return { savedToSent: false, look: true };
+    }
     const key = this.kv(`sending:${sha256(raw).slice(0, 32)}`), before = this.store.kv(key);
     // Once it has gone, nothing that happens here may make it look as if it hadn't. The note stays until the message has left the Outbox.
     const sent = () => { this.sentDue = Date.now() + 2 * MINUTE; try { this.store.setKv(key, SENT); } catch (e) { console.error('sent, but that could not be noted', e); } return this.http.mailbox ? { savedToSent: false, look: true } : { savedToSent: true }; };
@@ -790,11 +809,12 @@ export class GraphProvider implements Provider {
       } else {
         mark(begun ? `part ${writeBegun(begun)}` : 'part ?');
         const id = await this.upload(raw, undefined, b => mark(`part ${writeBegun(b)}`), begun);
+        if (!this.http.mailbox && envelope.from.toLowerCase() !== this.me().address.toLowerCase()) await this.sender(id, raw, envelope.from);
         mark(id);
         await this.http.post(`/me/messages/${enc(id)}/send`, undefined, { once: true, timeout: 3 * MINUTE });
       }
     } catch (e) {
-      if (state.startsWith('part ')) { if (e instanceof GraphError) { e.uncertain = false; if (e.kind === 'rejected') this.store.setKv(key, null); } throw this.whyNot(e); } // nothing has been sent yet
+      if (state.startsWith('part ')) { if (e instanceof GraphError) { e.uncertain = false; if (e.kind === 'rejected') this.store.setKv(key, null); } throw this.whyNot(e, true); } // nothing has been sent yet
       if (!(e instanceof GraphError) || !e.uncertain) { if (state !== 'direct') await this.discard(state); this.store.setKv(key, null); throw this.whyNot(e); }
       // The answer was lost. Finding the message proves it went. Not finding it proves nothing, as it can take a while to appear.
       for (const ms of [1000, 3000]) if (await sleep(ms, this.http.signal).then(() => this.went(raw, state)).catch(() => null)) return sent();
@@ -808,10 +828,10 @@ export class GraphProvider implements Provider {
    * somebody's own address among those it went to, the same message is in an Inbox too.
    */
   private async filed(raw: Buffer, m: MessageRec, at: string, since: number): Promise<string | 'mine' | null> {
-    const id = header(raw, 'message-id');
+    const id = header(raw, 'message-id'), whole = !(await this.heavy(raw)).length; // with large files it goes out from the person's own mailbox, so a copy there says nothing
     for (;;) {
       const there = await this.search(id, at, m, 'sent', m.id); if (there) return there;
-      if ((await this.http.get(`/me/mailFolders/sentitems/messages?$filter=internetMessageId%20eq%20${quote(id)}&$select=isDraft`, { own: true })).value.length) return 'mine';
+      if (whole && (await this.http.get(`/me/mailFolders/sentitems/messages?$filter=internetMessageId%20eq%20${quote(id)}&$select=isDraft`, { own: true })).value.length) return 'mine';
       if (ago(since) > PATIENCE) return null;
       await sleep(1000, this.http.signal).catch(() => { throw new GraphError('offline', 'Stopping'); });
     }
@@ -826,9 +846,19 @@ export class GraphProvider implements Provider {
     }
     if (left.length !== list.length) this.store.setKv(key, left.length ? JSON.stringify(left) : null);
   }
+  /** Puts the shared address in From, in a draft in the person's own mailbox. It never goes until the server says it has that. */
+  private async sender(id: string, raw: Buffer, address: string) {
+    const at = `/me/messages/${enc(id)}`, is = async () => person((await this.http.get(`${at}?$select=from`)).from).address.toLowerCase() === address.toLowerCase();
+    try {
+      if (await is()) return;
+      await this.http.call('PATCH', at, { body: { from: { emailAddress: { address, name: (await parseMail(Buffer.from(raw.subarray(0, 65536)))).from.name || address } } }, prefer: 'return=minimal' });
+      if (!await is()) throw new GraphError('rejected', `Microsoft 365 didn’t take ${address} as the sender of a message with files this large, so it wasn’t sent. Send a link to the files instead.`);
+    } catch (e) { if ((e as MailError).kind === 'rejected') await this.discard(id).catch(() => {}); throw e; }
+  }
   /** Reading a shared mailbox and sending from it are two permissions, and only an administrator gives the second. */
-  private whyNot(e: unknown) {
+  private whyNot(e: unknown, uploading = false) {
     if (!this.http.mailbox || !(e instanceof GraphError) || e.kind !== 'rejected' || e.status !== 403 || !/SendAsDenied|AccessDenied/i.test(e.code)) return e;
+    if (uploading && !/SendAs/i.test(e.code)) return new GraphError('rejected', `You can open ${this.http.mailbox}, but not add anything to it, and a message this large has to be put together there first. Ask your IT admin to give you Full Access to it.`, { status: 403, code: e.code, detail: e.cause });
     return new GraphError('rejected', `You can open ${this.http.mailbox}, but you aren't allowed to send from it. Ask your IT admin to give you Send As or Send on Behalf permission for it.`, { status: 403, code: e.code, detail: e.cause });
   }
   private unsure() { return new GraphError('offline', 'The connection dropped while this was being sent.', { uncertain: true }); }
