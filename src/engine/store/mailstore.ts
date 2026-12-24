@@ -70,6 +70,8 @@ export interface Refused { why: string; older?: { remoteId: string; from: number
 const messages = (n: number) => n === 1 ? '1 message' : `${n.toLocaleString()} messages`;
 const UNREAD = '(This message could not be read completely)';
 const ROLE_NAMES: [T.FolderRole, string][] = [['inbox', 'Inbox'], ['drafts', 'Drafts'], ['sent', 'Sent Items'], ['trash', 'Deleted Items'], ['junk', 'Junk Email'], ['outbox', 'Outbox'], ['archive', 'Archive']];
+/** What a list can be in order of, other than the date. */
+const BY = { from: "COALESCE(NULLIF(m.from_name,''),m.from_addr)", subject: "ltrim(replace(replace(replace(lower(m.subject),'re:',''),'fw:',''),'fwd:',''))", size: 'm.size' }, NOCASE = ' COLLATE NOCASE';
 /** What else people call these folders, whatever the server calls them. */
 const CALLED: [T.FolderRole, RegExp][] = [['inbox', /^inbox$/], ['drafts', /^drafts?$/], ['sent', /^sent( (items|mail|messages))?$/], ['trash', /^(deleted( (items|messages|mail))?|trash|(recycle )?bin)$/], ['junk', /^(junk( (e-?mail|mail))?|spam)$/], ['outbox', /^outbox$/], ['archive', /^archived?$/]];
 /** A name without capitals and accents. */
@@ -468,10 +470,17 @@ export class MailStore {
     const aside = wide && !found!.place && !q.everywhere ? this.binned() : [], all = parts.join(' AND ');
     return { sql: aside.length ? `${all} AND m.folder_id NOT IN (${aside.join()})` : all, params, all, aside, found };
   }
-  private order(q: T.MessageQuery) {
-    const d = q.desc ? 'DESC' : 'ASC';
-    const by = { from: 'COALESCE(NULLIF(m.from_name,\'\'),m.from_addr) COLLATE NOCASE', subject: "ltrim(replace(replace(replace(lower(m.subject),'re:',''),'fw:',''),'fwd:',''))", size: 'm.size' };
-    return q.sort === 'date' ? `m.received ${d}, m.id ${d}` : `${by[q.sort]} ${d}, m.received DESC, m.id DESC`;
+  private order(q: T.MessageQuery) { const d = q.desc ? 'DESC' : 'ASC'; return q.sort === 'date' ? `m.received ${d}, m.id ${d}` : `${BY[q.sort]}${NOCASE} ${d}, m.received DESC, m.id DESC`; }
+  /** A message that only stays in a list of unread ones because it is being read. */
+  private kept(q: T.MessageQuery): { id: number; received: number } | null {
+    if (q.keep === undefined || q.filter !== 'unread' || q.search?.trim()) return null;
+    const w = this.where({ ...q, filter: 'all' }); return this.db.get<{ id: number; received: number }>(`SELECT m.id, m.received FROM messages m WHERE m.id=? AND m.is_read=1 AND ${w.sql}`, q.keep, ...w.params) ?? null;
+  }
+  /** The ids of a list, and what they are in order of. That message comes in between the others: both parts are in order already, so however many are unread, nothing has to be sorted for it. */
+  private listed(q: T.MessageQuery): { sql: string; params: Param[]; order: string } {
+    const w = this.where(q), k = this.kept(q), dated = q.sort === 'date', d = q.desc ? 'DESC' : 'ASC';
+    const part = (where: string) => `SELECT m.id id, m.received received${dated ? '' : `, ${BY[q.sort as keyof typeof BY]} k`} FROM messages m WHERE ${where}`;
+    return { sql: part(w.sql) + (k ? ` UNION ALL ${part('m.id=?')}` : ''), params: k ? [...w.params, k.id] : w.params, order: dated ? `received ${d}, id ${d}` : `k${NOCASE} ${d}, received DESC, id DESC` };
   }
   /** Until they have all been worked out it stays a list of messages. */
   private asConversations(q: T.MessageQuery) { return grouped(q) && this.grouping.ready; }
@@ -487,21 +496,22 @@ export class MailStore {
     }
     // What was left out is counted along the way, as group -1.
     const when = [...(w.aside.length ? [`WHEN m.folder_id IN (${w.aside.join()}) THEN -1`] : []), ...(dated ? b.slice(0, -1).map((x, i) => `WHEN m.received>=${x.from} THEN ${i}`) : [])].join(' ');
-    const counts = new Map(this.db.all<{ g: number; n: number }>(`SELECT ${when ? `CASE ${when} ELSE ${b.length - 1} END` : b.length - 1} g, COUNT(*) n FROM messages m WHERE ${w.all} GROUP BY g`, ...w.params).map(r => [r.g, r.n]));
+    const k = this.kept(q), counts = new Map(this.db.all<{ g: number; n: number }>(`SELECT ${when ? `CASE ${when} ELSE ${b.length - 1} END` : b.length - 1} g, COUNT(*) n FROM messages m WHERE ${w.all} GROUP BY g`, ...w.params).map(r => [r.g, r.n]));
+    if (k) { const at = dated ? b.findIndex((x, i) => i === b.length - 1 || k.received >= x.from) : b.length - 1; counts.set(at, (counts.get(at) ?? 0) + 1); }
     const groups = b.map((x, i) => ({ key: dated ? x.key : 'all', label: dated ? x.label : '', count: counts.get(i) ?? 0 })).filter(g => g.count);
     return { total: groups.reduce((n, g) => n + g.count, 0), groups: q.desc || !dated ? groups : groups.reverse(), ...(w.found && { found: { words: w.found.words, notes: w.found.notes, aside: counts.get(-1) ?? 0 } }) };
   }
   page(q: T.MessageQuery, offset: number, limit: number): T.MessageRow[] {
     if (this.asConversations(q)) return this.conversations.page(q, offset, limit, ids => this.rows(ids));
-    const w = this.where(q);
+    const o = this.listed(q);
     // Walk the narrow index to find the page, then fetch only those rows.
-    return this.db.all(`SELECT ${ROW} FROM messages m WHERE m.id IN (SELECT m.id FROM messages m WHERE ${w.sql} ORDER BY ${this.order(q)} LIMIT ? OFFSET ?) ORDER BY ${this.order(q)}`, ...w.params, Math.min(limit, 1000), offset).map(toRow);
+    return this.db.all(`SELECT ${ROW} FROM messages m WHERE m.id IN (SELECT id FROM (${o.sql} ORDER BY ${o.order} LIMIT ? OFFSET ?)) ORDER BY ${this.order(q)}`, ...o.params, Math.min(limit, 1000), offset).map(toRow);
   }
   rows(ids: number[]): T.MessageRow[] { return this.db.all(`SELECT ${ROW} FROM messages m WHERE m.id IN (SELECT value FROM json_each(?))`, JSON.stringify(ids)).map(toRow).sort((a, b) => b.received - a.received || b.id - a.id); }
   ids(q: T.MessageQuery, offset: number, limit: number): number[] {
     if (this.asConversations(q)) return this.conversations.ids(q, offset, limit);
-    const w = this.where(q);
-    return this.db.all<{ id: number }>(`SELECT m.id FROM messages m WHERE ${w.sql} ORDER BY ${this.order(q)} LIMIT ? OFFSET ?`, ...w.params, limit, offset).map(r => r.id);
+    const o = this.listed(q);
+    return this.db.all<{ id: number }>(`SELECT id FROM (${o.sql} ORDER BY ${o.order} LIMIT ? OFFSET ?)`, ...o.params, limit, offset).map(r => r.id);
   }
   /** Whatever is looked for in that folder, and whichever filter is on. What is shown below an open conversation is in the list too. A search of several folders isn't about one, so there they all are. */
   still(q: T.MessageQuery, ids: number[]): number[] {
@@ -512,11 +522,11 @@ export class MailStore {
   }
   locate(q: T.MessageQuery, id: number, head: boolean | 'around' = false): number {
     if (this.asConversations(q)) return this.conversations.locate(q, id, head);
-    const w = this.where(q), m = this.db.get<{ received: number }>(`SELECT m.received FROM messages m WHERE m.id=? AND ${w.sql}`, id, ...w.params);
+    const w = this.where(q), k = this.kept(q), m = k?.id === id ? k : this.db.get<{ received: number }>(`SELECT m.received FROM messages m WHERE m.id=? AND ${w.sql}`, id, ...w.params);
     if (!m) return -1;
-    if (q.sort !== 'date') return this.db.get<{ n: number }>(`SELECT n FROM (SELECT m.id, ROW_NUMBER() OVER (ORDER BY ${this.order(q)})-1 n FROM messages m WHERE ${w.sql}) WHERE id=?`, ...w.params, id)?.n ?? -1;
-    const c = q.desc ? '>' : '<';
-    return this.db.get<{ n: number }>(`SELECT COUNT(*) n FROM messages m WHERE ${w.sql} AND (m.received${c}? OR (m.received=? AND m.id${c}?))`, ...w.params, m.received, m.received, id)!.n;
+    if (q.sort !== 'date') { const o = this.listed(q); return this.db.get<{ n: number }>(`SELECT n FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY ${o.order})-1 n FROM (${o.sql})) WHERE id=?`, ...o.params, id)?.n ?? -1; }
+    const c = q.desc ? '>' : '<', before = !!k && k.id !== id && (k.received - m.received || k.id - id) > 0 === q.desc;
+    return Number(before) + this.db.get<{ n: number }>(`SELECT COUNT(*) n FROM messages m WHERE ${w.sql} AND (m.received${c}? OR (m.received=? AND m.id${c}?))`, ...w.params, m.received, m.received, id)!.n;
   }
   message(id: number): MessageRec | null { const r = this.db.get(`SELECT ${REC} FROM messages m WHERE m.id=?`, id); return r ? toRec(r) : null; }
   messages(ids: number[]): MessageRec[] { return chunk(ids).flatMap(c => this.db.all(`SELECT ${REC} FROM messages m WHERE m.id IN (${marks(c.length)})`, ...c).map(toRec)); }

@@ -10,6 +10,7 @@
 - **Fixed:** With Microsoft 365, a message over 3 MB could be shown as sent when it hadn't gone. This could happen when you chose *Send again* after the connection dropped, or when the disk was full. Now a message only counts as sent when there is a sent copy of it, and Outlookout asks you if it can't tell.
 - **Fixed:** When you had selected several messages and one of them was moved on another device, the selection could change to a message you hadn't chosen.
 - **Fixed:** Insert could mark a message as complete instead of flagging it.
+- **Fixed:** In the *Unread* list, the message you were reading could still look unread or disappear from the list, and messages you had already read could stay.
 
 Shared mailboxes, the address list and automatic replies work with Microsoft 365. They need new permissions, which an administrator may have to approve: [Setting up Microsoft 365](https://github.com/ClermontDigital/outlookout/blob/main/docs/MICROSOFT-365.md). They have been tested against a stand-in for Microsoft's servers, and not yet with a real organisation. So try them with a test mailbox first.
 

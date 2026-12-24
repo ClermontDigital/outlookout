@@ -64,6 +64,23 @@ test('an IMAP folder renumbered by the server is matched up again without duplic
   s.close();
 });
 
+test('a message that is being read stays where it was in a list of unread ones, whatever the order, and nothing around it moves', t => {
+  const s = new MailStore(temp(t)), a = graph(s), b = graph(s), day = 86_400_000;
+  for (const [i, box] of [a.inbox, b.inbox].entries()) s.upsert(box, Array.from({ length: 40 }, (_, n) => mail(n, { remoteId: `${i}-${n}`, messageId: `<${i}-${n}@example.com>`, subject: `${n % 3 ? 'RE: ' : ''}Topic ${n % 6}`, from: { name: n % 4 ? ['ann', 'Bob', 'Ann'][n % 3]! : '', address: `s${n % 5}@example.com` }, received: Date.now() - Math.floor(n / 3) * 2 * day, size: 100 * (n % 5), isRead: n % 4 === 1 })));
+  for (const folder of [a.inbox, 'inboxes'] as const) for (const sort of ['date', 'from', 'subject', 'size'] as const) for (const desc of [true, false]) {
+    const unread = q(folder, { filter: 'unread', sort, desc }), ids = s.ids(unread, 0, 1000); assert.equal(ids.length, folder === 'inboxes' ? 60 : 30);
+    const look = (query: MessageQuery) => ({ layout: s.layout(query), rows: s.page(query, 0, 1000).map(({ isRead: _, ...r }) => r), ids: s.ids(query, 0, 1000), at: ids.map(i => s.locate(query, i)), parts: [0, 7, 28].map(o => [s.page(query, o, 4).map(r => r.id), s.ids(query, o, 4)]) }), was = look(unread);
+    assert.deepEqual(was.at, ids.map((_, i) => i)); assert.deepEqual(was.rows.map(r => r.id), ids);
+    for (const id of ids.filter((_, i) => i % 4 === 0 || i === ids.length - 1)) {
+      s.setRead([id], true); assert.deepEqual(look({ ...unread, keep: id }), was, `${sort} ${desc}`); assert.equal(s.page({ ...unread, keep: id }, ids.indexOf(id), 1)[0]!.isRead, true); assert.equal(s.locate(unread, id), -1);
+      s.setRead([id], false); assert.deepEqual(look({ ...unread, keep: id }), was, 'and it changes nothing for one that fits');
+    }
+  }
+  // Gone to another folder it isn't in this list any more, read or not.
+  const unread = q(a.inbox, { filter: 'unread' }), id = s.ids(unread, 5, 1)[0]!, n = s.layout(unread).total; s.setRead([id], true); s.move([id], a.trash); const now = { ...unread, keep: id };
+  assert.deepEqual([s.layout(now).total, s.ids(now, 0, 100).length, s.locate(now, id)], [n - 1, n - 1, -1]); s.close();
+});
+
 test('search understands Outlook syntax and never fails on odd input', async t => {
   const s = new MailStore(temp(t)), a = graph(s);
   s.upsert(a.inbox, [mail(1, { subject: 'Quarterly budget' }), mail(2, { subject: 'Lunch', hasAttachments: true, isRead: false }), mail(5, { subject: 'Café bookings', isRead: true })]);

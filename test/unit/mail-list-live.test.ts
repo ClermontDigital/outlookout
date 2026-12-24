@@ -126,6 +126,21 @@ async function mailbox(conversations: boolean) {
   return { query, rows, at, row: rows[at]!, talk: rows[at]!.conversation! };
 }
 
+for (const conversations of [false, true]) test(`in a list of unread mail a message stays and looks read while it is being read, and leaves for the next one, however quickly that is${conversations ? ', with conversations' : ''}`, async () => {
+  const { query } = await mailbox(conversations), unread: MessageQuery = { ...query, filter: 'unread' }, all = engine.store.ids(query, 0, 9), call = (globalThis as unknown as { window: { outlookout: { call(m: string, a: unknown[]): Promise<unknown> } } }).window.outlookout.call;
+  // The engine says a moment later what has changed, so that comes before, while or after the next message is chosen.
+  for (const [i, gap] of [0, 15, 60, 110, 125, 140, 250].entries()) {
+    slow = [1, 6, 25][i % 3]!; await call('messages.setRead', [all, false]); set({ query: unread }); void list.open(unread); await rest(); assert.equal(list.total, all.length); let last = 0;
+    for (const id of all.slice(2, 7)) {
+      const row = list.layout!.total && Array.from({ length: list.total }, (_, n) => n).find(n => list.row(n)?.id === id)!; void list.pick({ row }, 'only', id); await pause(1);
+      list.patch([id], { isRead: true }); void call('messages.setRead', [[id], true, true]); last = id;
+      for (const end = Date.now() + gap; ; await pause(2)) { const r = list.byId(id), c = list.cursor; assert.equal(r?.isRead, true, `${gap}: still there, and read`); assert.ok(c && 'row' in c && list.row(c.row)?.id === id, `${gap}: and the arrow keys go on from it`); if (Date.now() >= end) break; }
+    }
+    await rest(); await check(`${gap}`); assert.deepEqual(Array.from({ length: list.total }, (_, n) => list.row(n)?.id), [all[0], all[1], last, all[7], all[8]], `${gap}: the others are gone`);
+    const mail = deliver(query.folder as number, false); engine.store.setRead([mail], false); await rest(); assert.deepEqual([list.total, list.byId(last)?.isRead], [6, true], `${gap}: new mail is there at once, and what is being read stays`); await call('messages.delete', [[mail], true]); await call('messages.setRead', [all, true]); set({ query }); void list.open(query); await rest();
+  }
+});
+
 test('opening and closing conversations keeps the place in the list', async () => {
   const { rows, at, talk: { id } } = await mailbox(true), y = (n: number) => list.geo.yOf(engine.store.locate(list.q, rows[n]!.id, true)) - list.top; slow = 6;
   list.top = list.geo.yOf(at) - 200; list.ensure(); await rest();
