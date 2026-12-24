@@ -12,7 +12,6 @@ export interface Maker { repository?: string; repositoryId?: string; workflow?: 
 
 export async function sigstore() {
   const [ca, ct, tl] = [pair(), pair(), pair()], ctlog = await initializeCTLog(ct), authority = await initializeCA(ca, ctlog), quiet = await initializeCA(ca, undefined as never), clock = await initializeTSA(pair()), tlog = await initializeTLog('https://rekor.sigstore.dev', tl);
-  Object.assign(clock, { getCurrentTime: () => new Date(Math.floor(Date.now() / 1000) * 1000) }); // whole seconds: one time in ten the reader stumbles over how it writes the thousandths
   const der = (k: KeyObject) => k.export({ type: 'spki', format: 'der' }), validFor = { start: '2020-01-01T00:00:00Z' }, chain = (...all: unknown[]) => ({ certificates: all.map(c => ({ rawBytes: Buffer.from(c as Uint8Array).toString('base64') })) });
   const log = (baseUrl: string, k: KeyObject) => ({ baseUrl, hashAlgorithm: 'SHA2_256', publicKey: { rawBytes: der(k).toString('base64'), keyDetails: 'PKIX_ECDSA_P256_SHA_256', validFor }, logId: { keyId: createHash('sha256').update(der(k)).digest('base64') } });
   const keys = {
