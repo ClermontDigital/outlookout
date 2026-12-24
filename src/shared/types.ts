@@ -82,7 +82,8 @@ export interface MessageDetail extends MessageRow {
   hasRemoteImages: boolean;
   invite: (InviteInfo & InviteState) | null;
   /** Set for messages waiting in the Outbox. */
-  outbox?: { state: 'queued' | 'sending' | 'failed' | 'uncertain'; error?: string; sendAfter: number; /** The moment somebody chose for it, rather than the short wait that lets you undo. */ sendAt?: number };
+  outbox?: { state: 'queued' | 'sending' | 'failed' | 'uncertain'; error?: string; sendAfter: number; /** The moment somebody chose for it, rather than the short wait that lets you undo. */ sendAt?: number;
+    /** The server was asked whether it has gone, and nobody can tell. */ unclear?: boolean };
 }
 
 /** Mail that hasn't left yet. */

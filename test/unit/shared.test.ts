@@ -169,6 +169,17 @@ for (const [size, bytes] of [['small', 1000], ['large', 5 * 2 ** 20]] as const) 
   s.reopen(); assert.deepEqual(await s.provider.send(raw, envelope), { savedToSent: false, look: true }); assert.equal(c.server.delivered.length, 1);
 });
 
+test('no answer, and an organisation that files no copies: nobody can tell whether it went, so only the person decides, and it says why', async t => {
+  const c = await start(t), { box } = c.server.share(INFO, { copy: 'none' }), a = await c.call<Account>('accounts.addShared', c.me, INFO); await until(async () => (await c.account()).status.state === 'idle', 'the mailbox');
+  c.server.fail(/sendMail/, 'lose'); const id = await c.send(a.id), out = async () => (await c.call<MessageDetail | null>('messages.get', id))?.outbox; await until(() => c.outbox()[0]?.[0] === 'uncertain', 'the lost answer'); assert.equal((await out())!.unclear, false);
+  for (let i = 0; i < 2; i++) {
+    await c.call('compose.retry', id); await until(() => c.outbox()[0]?.[0] === 'uncertain' && /no copy of this message/.test(c.outbox()[0]![1]!), 'the search for it'); assert.equal((await out())!.unclear, true); assert.equal(c.server.delivered.length, 1, 'not without asking');
+    // The answer is a decision about this one time only: after another try that nobody heard of, it looks again first.
+    if (!i) { c.server.fail(/sendMail/, 'drop'); await c.call('compose.retry', id); await until(() => c.outbox()[0]?.[0] === 'uncertain' && /connection dropped/.test(c.outbox()[0]![1]!), 'the next lost answer'); assert.equal((await out())!.unclear, false); }
+  }
+  await c.call('compose.retry', id); await until(() => !c.outbox().length && box.in('sentitems').length === 1, 'it to go because the person says so'); assert.equal(c.server.delivered.length, 2);
+});
+
 test('Outlookout stopped just after a message has gone: it is filed and nothing else, whatever anybody presses', async t => {
   const dir = mkdtempSync(path.join(tmpdir(), 'outlookout-shared-')), later = `${dir}-later`, server = await new GraphServer().start(), c = await start(t, { dir, server }), open = [c]; t.after(async () => { for (const x of open) await x.stop(); await server.close(); for (const d of [dir, later]) rmSync(d, { recursive: true, force: true, maxRetries: 5 }); });
   const { box } = server.share(INFO, { copy: 'none' }), a = await c.call<Account>('accounts.addShared', c.me, INFO); await until(async () => (await c.account()).status.state === 'idle', 'the mailbox'); await c.send(a.id);

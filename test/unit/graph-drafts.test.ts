@@ -1,5 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { Composer } from '../../src/engine/compose.ts';
 import { parseMail } from '../../src/engine/mime.ts';
 import { MailStore } from '../../src/engine/store/mailstore.ts';
@@ -128,6 +129,23 @@ test('an upload whose answer never came is found again, and a change made to it 
   assert.deepEqual([there(c), here(c)], [['v1 and more from the phone'], ['v1 and more from the phone']]);
   await write(composer, id, 'v2'); await composer.close(id); await settle(c);
   assert.deepEqual([there(c), here(c)], [['v2'], ['v2']]);
+});
+
+test('an upload whose answer never came, and the draft is changed again before the next try: only the newest version is left', async t => {
+  // Its answer is lost, or what comes right after it, or half of its files are up.
+  const cases: [string, RegExp, 'lose' | 'drop', boolean][] = [['the answer', /POST \/me\/messages$/, 'lose', false], ['what comes after', /\$batch/, 'drop', false], ['a large file', /PUT \/upload/, 'drop', true]];
+  for (const [what, match, how, large] of cases) for (const phone of [false, true]) {
+    if (phone && large) continue; // half a draft is nobody's to write in
+    const { c, composer, id } = await start(t);
+    if (large) { await composer.load(id); composer.attach(id, [{ name: 'big.bin', mime: 'application/octet-stream', data: randomBytes(4 * 2 ** 20) }]); }
+    await write(composer, id, 'v1'); c.server.fail(match, how, Infinity); await composer.close(id); await c.sync().catch(() => {}); c.server.faults = [];
+    const v1 = c.server.in('drafts').find(m => m.props.subject === 'v1')!; assert.ok(v1, `${what}: v1 got there`);
+    if (phone) c.server.write(v1.key, 'v1 from the phone', 'a long evening of writing');
+    await write(composer, id, 'v2'); await composer.close(id); await settle(c); await settle(c);
+    const left = phone ? ['v1 from the phone', 'v2'] : ['v2']; assert.deepEqual([there(c), here(c), there(c, 'deleteditems')], [left, left, []], `${what}${phone ? ', and it was changed on a phone' : ''}`);
+    assert.equal(notes(c).length, phone ? 1 : 0, notes(c).join()); if (phone) assert.match(notes(c)[0]!, /Both versions are in Drafts/);
+    if (large) assert.deepEqual(c.server.in('drafts')[0]!.files.map(f => f.name), ['big.bin']); assert.match(String(await text(c, id)), /text of v2/);
+  }
 });
 
 test('sending or discarding a draft leaves what was written in it on a phone', async t => {

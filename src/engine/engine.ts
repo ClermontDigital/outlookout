@@ -353,7 +353,7 @@ export function createEngine(o: EngineOptions) {
     'messages.rows': ids => store.rows(ids), 'messages.grouping': grouping,
     'messages.get': async id => {
       const m = store.message(id); if (!m) return null;
-      const r = store.recipients(id), ob = store.db.get<Row>('SELECT state, error, send_after FROM outbox WHERE message_id=?', id);
+      const r = store.recipients(id), ob = store.db.get<Row>("SELECT state, error, send_after, json_extract(envelope,'$.unclear') unclear FROM outbox WHERE message_id=?", id);
       let p: Pick<MessageDetail, 'attachments' | 'hasRemoteImages' | 'invite'> | null = null, error: string | null = null;
       if (m.bodyState === 1) try {
         p = await parsed(id, p => {
@@ -365,7 +365,7 @@ export function createEngine(o: EngineOptions) {
       const { remoteId: _r, uid: _u, messageId: _m, bodyState: _b, content: _c, ...row } = m;
       return { ...row, toList: r.to, ccList: r.cc, bccList: r.bcc, replyTo: r.replyTo, attachments: [], hasRemoteImages: false, invite: null, ...p,
         body: p ? 'ready' : error || m.bodyState === 2 || why && !trying ? 'unavailable' : 'pending', bodyError: why, onlyHere: store.onlyHere(id),
-        outbox: ob ? { state: ob.state, error: ob.error ?? undefined, sendAfter: ob.send_after, sendAt: row.sendAt } : undefined } satisfies MessageDetail;
+        outbox: ob ? { state: ob.state, error: ob.error ?? undefined, sendAfter: ob.send_after, sendAt: row.sendAt, unclear: !!ob.unclear } : undefined } satisfies MessageDetail;
     },
     'messages.setRead': (ids, v, quiet) => store.setRead(ids, v, !quiet), 'messages.setFlag': (ids, f, when) => store.setFlag(ids, f, when), 'messages.setCategories': (ids, c) => store.setCategoriesOf(ids, c), 'messages.categorize': (ids, n) => store.categorize(ids, n),
     'messages.move': (ids, f) => store.move(ids, f), 'messages.copy': (ids, f) => store.copy(ids, f), 'messages.archive': ids => store.archive(ids), 'messages.junk': (ids, j) => store.junk(ids, j), 'messages.delete': (ids, p) => store.remove(ids, p),

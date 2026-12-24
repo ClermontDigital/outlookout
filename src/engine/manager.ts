@@ -134,7 +134,7 @@ class Runner {
           if (full) this.lastFull = Date.now();
         }
         failures = 0; this.closed = false;
-        for (const id of this.locked) { this.o.store.db.run("UPDATE outbox SET send_after=? WHERE message_id=? AND state='queued'", Date.now(), id); this.locked.delete(id); }
+        for (const id of this.locked) { this.o.store.db.run("UPDATE outbox SET send_after=? WHERE message_id=? AND state='queued' AND error IS NOT NULL", Date.now(), id); this.locked.delete(id); }
         this.setStatus({ state: 'idle', lastSync: Date.now() });
         this.bodyNudge.abort();
         this.nudgedForOpsOnly = false;
@@ -239,7 +239,7 @@ class Runner {
    */
   private async outbox() {
     const { signal } = this.stopper, { store } = this.o;
-    const again = (id: number, state: string, error: string | null, inMs = 0) => { this.results.set(id, { state, error, at: Date.now() + inMs }); this.writeResults(); };
+    const again = (id: number, state: string, error: string | null, inMs = 0, unclear = false) => { this.results.set(id, { state, error, at: Date.now() + inMs, unclear }); this.writeResults(); };
     this.writeResults();
     if (!this.swept) for (const o of store.db.all<Row>("SELECT message_id id FROM outbox WHERE account_id=? AND state='sending'", this.id)) again(o.id, 'uncertain', 'Outlookout closed while this was being sent, so it may or may not have gone. Check Sent Items before sending it again.');
     this.swept = true;
@@ -251,11 +251,12 @@ class Runner {
       if (!raw) { again(id, 'failed', 'The contents of this message could not be read.'); continue; }
       store.db.run("UPDATE outbox SET state='sending', error=NULL WHERE message_id=?", id); this.touch(id);
       try {
-        const sending = this.use().then(p => p.send(raw, { from: envelope.from, to: envelope.to })); this.sending = sending.catch(() => {});
+        const sending = this.use().then(p => p.send(raw, { from: envelope.from, to: envelope.to, unclear: envelope.unclear })); this.sending = sending.catch(() => {});
         this.accepted.set(id, await sending);
       } catch (e) {
-        const err = e as MailError & { uncertain?: boolean };
-        if (err.uncertain) again(id, 'uncertain', 'The connection dropped just as this was being sent, so it may or may not have gone. Check Sent Items before sending it again.');
+        const err = e as MailError & { uncertain?: boolean; unclear?: boolean };
+        if (err.unclear) again(id, 'uncertain', 'There is no copy of this message in Sent Items, but that doesn’t prove that it hasn’t gone. If you can, ask somebody you wrote to. If you send it anyway, they may get it twice.', 0, true);
+        else if (err.uncertain) again(id, 'uncertain', err.kind === 'rejected' ? err.message : 'The connection dropped just as this was being sent, so it may or may not have gone. Check Sent Items before sending it again.');
         else if (err.kind === 'rejected' || err.kind === 'gone') again(id, 'failed', err.message);
         else if (err.kind === 'closed') { this.locked.add(id); again(id, 'queued', err.message, LOCKED_OUT); this.wake('quick'); }
         else again(id, 'queued', err.kind ? err.message : 'This could not be sent yet. Trying again shortly.', Math.min(err.retryAfter ?? 5000 * 2 ** Math.min(o.attempts, 6), err.retryAfter ? LONGEST : 5 * 60_000));
@@ -265,9 +266,13 @@ class Runner {
     }
   }
   /** How sending went, until that is on disk. Otherwise a full disk would leave a message at "sending" with nobody to try it again. */
-  private results = new Map<number, { state: string; error: string | null; at: number }>();
+  private results = new Map<number, { state: string; error: string | null; at: number; unclear: boolean }>();
   private writeResults() {
-    for (const [id, r] of this.results) { this.o.store.db.run('UPDATE outbox SET state=?, error=?, attempts=attempts+1, send_after=? WHERE message_id=?', r.state, r.error, r.at, id); this.results.delete(id); this.touch(id); }
+    for (const [id, r] of this.results) {
+      // Waiting for the connection doesn't change what the person decided. Any other outcome is a new one.
+      const envelope = r.unclear ? "json_set(envelope,'$.unclear',json('true'))" : r.state === 'queued' ? 'envelope' : "json_remove(envelope,'$.unclear')";
+      this.o.store.db.run(`UPDATE outbox SET state=?, error=?, attempts=attempts+1, send_after=?, envelope=${envelope} WHERE message_id=?`, r.state, r.error, r.at, id); this.results.delete(id); this.touch(id);
+    }
   }
   /** Out of the Outbox and into Sent Items. If this can't be written now it is done as soon as it can. */
   private fileAccepted() {

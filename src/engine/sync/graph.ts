@@ -4,7 +4,7 @@ import { ago } from '../clock.ts';
 import { MailError, type Context, type Envelope, type Provider } from '../provider.ts';
 import { parseMail, textOf, type Parsed, type Part } from '../mime.ts';
 import { sha256 } from '../store/content.ts';
-import type { Row } from '../store/db.ts';
+import { isDamage, type Row } from '../store/db.ts';
 import type { FolderRec, MessageRec, Op, OpKind, RemoteFolder, RemoteMessage, RemoteState } from '../store/mailstore.ts';
 import { busy, GraphError, GraphHttp, sleep, toError, type Call, type GraphOptions, type Reply } from './graph-http.ts';
 import { asJson, fileJson, flagStatus, header, isSealed, split, without } from './graph-mime.ts';
@@ -36,6 +36,8 @@ const OURS = 'From this computer';
 const DRAFTS = '/me/mailFolders/drafts/messages';
 /** What is noted about a message that has gone. */
 const SENT = 'sent';
+/** For this long after a try, not finding the message says nothing: the server's own copy can take a while to appear. */
+const LATE = 5 * MINUTE;
 /** How long the server gets to file its own copy of what was sent from a shared mailbox. */
 const PATIENCE = 5000;
 const enc = encodeURIComponent;
@@ -43,6 +45,9 @@ const quote = (s: string) => enc(`'${s.replace(/'/g, "''")}'`);
 const verb = (item: any, tag: number): number | undefined => { const p = item.singleValueExtendedProperties?.find((x: any) => parseInt(String(x.id).split(' ')[1] ?? '', 16) === tag); return p ? Number(p.value) : undefined; };
 const person = (r: any) => ({ name: r?.emailAddress?.name ?? '', address: r?.emailAddress?.address ?? '' });
 const writeBegun = (b: Begun) => `${b.id}${b.had === undefined ? '' : `,${b.had}`}`, readBegun = (s: string): Begun => { const [id, had] = s.split(','); return { id: id!, had: had === undefined ? undefined : Number(had) }; };
+/** Who a message is for, and what it says, the same whether we wrote it or the server tells us. */
+const readers = (p: Parsed) => [p.to, p.cc, p.bcc].flatMap(l => l.map(a => a.address.toLowerCase() || a.name).sort());
+const gist = (subject: string, text: string, to: string[]) => JSON.stringify([...[subject, text].map(s => s.replace(/\s+/g, ' ').trim()), to.join()]);
 /** How a draft is mentioned to the person. */
 const named = (subject?: string) => subject ? `The draft “${subject}”` : 'A draft without a subject';
 const people = (r: any) => (Array.isArray(r) ? r : []).map(person).filter(a => a.address || a.name);
@@ -531,14 +536,14 @@ export class GraphProvider implements Provider {
         const hash = sha256(raw), from: string[] = op.payload.base ?? [];
         if (old && old === m.remoteId && this.written(old)?.hash === hash) return; // went up along with an earlier change
         // MIME can't be edited in place: put the new draft up, then take the old one down.
-        const { id, fresh } = await this.make(op, (mark, begun) => this.upload(raw, undefined, mark, begun), () => this.search(header(raw, 'message-id'), DRAFTS, m, 'drafts', m.id, op.remoteKey));
+        const alone = await this.outdated(op, raw, m), { id, fresh } = await this.make(op, (mark, begun) => this.upload(raw, undefined, mark, begun), () => this.search(header(raw, 'message-id'), DRAFTS, m, 'drafts', m.id, op.remoteKey));
         if (!this.draftHere(this.store.message(m.id))) return this.discard(id, true); // the change that came meanwhile sees to the old one
         await this.adopt(op, m.id, id);
         if (fresh && (m.flag || m.categories.length)) await this.http.call('PATCH', `/me/messages/${enc(id)}`, { body: { flag: flagStatus(m.flag), categories: m.categories }, prefer: 'return=minimal' });
         // One that has been there for a while may have been changed since. Without a note about its version it is read again.
         const now = await this.version(id);
         if (now && (fresh || await this.says(now, raw))) this.note(id, hash, now);
-        if (!old || old === id || await this.retire(old, from)) return;
+        if ((!old || old === id || await this.retire(old, from)) && alone) return;
         this.store.setCategoriesOf([m.id], [...m.categories, OURS]);
         return this.store.vault.note('problem', `${named(m.subject)} was changed here and on another device at the same time. Both versions are in Drafts. The one from this computer has the category “${OURS}”.`);
       }
@@ -617,6 +622,23 @@ export class GraphProvider implements Provider {
     return { id, fresh: !found };
   }
   private begun(op: Op) { return this.store.kv(this.kv('making'))?.split(' ')[0] === String(op.id); }
+  /**
+   * A draft can be written in again while its last version is still on its way up. Then that one has to go, whether or not we heard that
+   * it had arrived. False if somebody has been writing in it since: then it stays.
+   */
+  private async outdated(op: Op, raw: Buffer, m: MessageRec): Promise<boolean> {
+    const key = this.kv('making'), of = this.kv('making-of'), p = await parseMail(raw), now = { op: op.id, id: header(raw, 'message-id'), gist: sha256(Buffer.from(gist(p.subject, textOf(p), readers(p)))), files: p.parts.length };
+    const was = JSON.parse(this.store.kv(of) ?? 'null') as typeof now | null; let free = true;
+    if (this.begun(op) && was?.op === op.id && was.id !== now.id) {
+      const [, made, part] = this.store.kv(key)!.split(' '), id = made === 'part' ? readBegun(part!).id : made ?? await this.search(was.id, DRAFTS, m, 'drafts', m.id, op.remoteKey);
+      const there = id && made !== 'part' ? await this.version(id) : null;
+      if (there?.open && (there.files > was.files || sha256(Buffer.from(gist(there.subject, there.text, there.to))) !== was.gist)) free = false;
+      else if (id && (there?.open || made === 'part')) await this.discard(id, true);
+      this.store.setKv(key, `${op.id}`);
+    }
+    this.store.setKv(of, JSON.stringify(now));
+    return free;
+  }
   private async adopt(op: Pick<Op, 'id'>, messageId: number, id: string) {
     const { db } = this.store;
     if (!this.store.message(messageId)) return this.discard(id, true); // deleted here while it was going up
@@ -643,8 +665,8 @@ export class GraphProvider implements Provider {
   }
   /** Whether a draft says what this computer wrote, so that nobody has been writing in it since. */
   private async says(v: NonNullable<Awaited<ReturnType<GraphProvider['version']>>>, raw: Buffer) {
-    const p = await parseMail(raw), flat = (s: string) => s.replace(/\s+/g, ' ').trim(), to = [p.to, p.cc, p.bcc].flatMap(l => l.map(a => a.address.toLowerCase() || a.name).sort());
-    return flat(p.subject) === flat(v.subject) && flat(textOf(p)) === flat(v.text) && to.join() === v.to.join() && p.parts.length === v.files;
+    const p = await parseMail(raw);
+    return gist(p.subject, textOf(p), readers(p)) === gist(v.subject, v.text, v.to) && p.parts.length === v.files;
   }
   /** Take down a draft that was replaced, sent or thrown away here. False if it isn't the version that was opened here: then it is somebody's work, and stays. */
   private async retire(id: string, from: string[]): Promise<boolean> {
@@ -746,13 +768,13 @@ export class GraphProvider implements Provider {
     if (made === 'part' && part && db.get('SELECT 1 FROM ops WHERE id=?', Number(op))) out.add(readBegun(part).id);
     const states = db.all<Row>('SELECT key k, value v FROM kv WHERE key>=? AND key<?', key, `${key}\uffff`); if (!states.length) return out;
     const waiting = new Set(db.all<Row>('SELECT substr(m.content_hash,1,32) h FROM outbox o JOIN messages m ON m.id=o.message_id').map(x => x.h)); // of a shared mailbox too: its large mail starts out here
-    for (const x of states) if (waiting.has(x.k.slice(key.length)) && !['direct', 'part ?', SENT].includes(x.v)) out.add(readBegun(x.v.replace('part ', '')).id);
+    for (const x of states) if (waiting.has(x.k.slice(key.length)) && !x.v.startsWith('direct') && !['part ?', SENT].includes(x.v)) out.add(readBegun(x.v.replace(/^(part|drop) /, '')).id);
     return out;
   }
   /** Sending was cancelled when part of the message was already there. And what has gone and left the Outbox needs no note any more. */
   private async abandoned() {
     const { db } = this.store, key = this.kv('sending:');
-    for (const x of db.all<Row>("SELECT key k, value v FROM kv WHERE key>=? AND key<? AND (value LIKE 'part %' OR value='sent') AND substr(key,?) NOT IN (SELECT substr(m.content_hash,1,32) FROM outbox o JOIN messages m ON m.id=o.message_id)", key, `${key}\uffff`, key.length + 1)) {
+    for (const x of db.all<Row>("SELECT key k, value v FROM kv WHERE key>=? AND key<? AND (value LIKE 'part %' OR value LIKE 'drop %' OR value='sent') AND substr(key,?) NOT IN (SELECT substr(m.content_hash,1,32) FROM outbox o JOIN messages m ON m.id=o.message_id)", key, `${key}\uffff`, key.length + 1)) {
       if (x.v !== 'part ?' && x.v !== SENT) await this.purge(readBegun(x.v.slice(5)).id).catch(e => { if ((e as MailError).kind !== 'rejected') throw e; });
       this.store.setKv(x.k, null);
     }
@@ -779,6 +801,8 @@ export class GraphProvider implements Provider {
   /**
    * Before handing a message over, note on disk that we're about to. If the answer never comes back, or Outlookout is
    * closed, the next try starts by asking the server whether it went, so nobody receives it twice.
+   * What is noted: "direct" and when, as it is handed over in one piece. "part" and a draft, while that is put together on the server.
+   * The draft alone, when it is about to be sent. "drop" and a draft that wasn't sent and has to go. "sent".
    */
   async send(raw: Buffer, envelope: Envelope): Promise<{ savedToSent: boolean; look?: boolean }> {
     if (this.http.mailbox && (await this.heavy(raw)).length) {
@@ -792,19 +816,22 @@ export class GraphProvider implements Provider {
     // Once it has gone, nothing that happens here may make it look as if it hadn't. The note stays until the message has left the Outbox.
     const sent = () => { this.sentDue = Date.now() + 2 * MINUTE; try { this.store.setKv(key, SENT); } catch (e) { console.error('sent, but that could not be noted', e); } return this.http.mailbox ? { savedToSent: false, look: true } : { savedToSent: true }; };
     if (before === SENT) return sent();
+    // First noted, then done. The other way round, a draft that was taken down here could be mistaken for one that has gone out.
+    const drop = async (id: string) => { this.store.setKv(key, `drop ${id}`); await this.purge(id).catch(e => { if ((e as MailError).kind !== 'rejected') throw Object.assign(e, { uncertain: false }); }); };
     let begun: Begun | undefined;
-    if (before?.startsWith('part ')) { const id = before === 'part ?' ? await this.search(header(raw, 'message-id'), DRAFTS, { subject: '', fromAddr: '', received: 0 }, 'drafts', 0) : before.slice(5); if (id) begun = readBegun(id); }
+    if (before?.startsWith('drop ')) await drop(before.slice(5));
+    else if (before?.startsWith('part ')) { const id = before === 'part ?' ? await this.search(header(raw, 'message-id'), DRAFTS, { subject: '', fromAddr: '', received: 0 }, 'drafts', 0) : before.slice(5); if (id) begun = readBegun(id); }
     else if (before) {
       const went = await this.went(raw, before).catch(e => { throw Object.assign(e, { uncertain: true }); });
       if (went) return sent();
-      if (went === null) throw this.unsure();
-      if (before !== 'direct') await this.discard(before);
+      if (went === null && !envelope.unclear) throw this.unsure(true);
+      if (went === false && !before.startsWith('direct')) await drop(before);
     }
     let state = '';
     const mark = (s: string) => { state = s; this.store.setKv(key, s); };
     try {
       if (raw.length <= SIMPLE_LIMIT) {
-        mark('direct');
+        mark(`direct ${Date.now()}`);
         await this.http.post('/me/sendMail', undefined, { mime: raw.toString('base64'), once: true, timeout: 3 * MINUTE });
       } else {
         mark(begun ? `part ${writeBegun(begun)}` : 'part ?');
@@ -815,7 +842,11 @@ export class GraphProvider implements Provider {
       }
     } catch (e) {
       if (state.startsWith('part ')) { if (e instanceof GraphError) { e.uncertain = false; if (e.kind === 'rejected') this.store.setKv(key, null); } throw this.whyNot(e, true); } // nothing has been sent yet
-      if (!(e instanceof GraphError) || !e.uncertain) { if (state !== 'direct') await this.discard(state); this.store.setKv(key, null); throw this.whyNot(e); }
+      if (!(e instanceof GraphError) || !e.uncertain) {
+        // Whatever goes wrong with clearing up, the next try sees to it.
+        try { if (!state.startsWith('direct')) await drop(state); this.store.setKv(key, null); } catch (x) { if (isDamage(x)) throw x; }
+        throw this.whyNot(e);
+      }
       // The answer was lost. Finding the message proves it went. Not finding it proves nothing, as it can take a while to appear.
       for (const ms of [1000, 3000]) if (await sleep(ms, this.http.signal).then(() => this.went(raw, state)).catch(() => null)) return sent();
       throw this.unsure();
@@ -861,20 +892,24 @@ export class GraphProvider implements Provider {
     if (uploading && !/SendAs/i.test(e.code)) return new GraphError('rejected', `You can open ${this.http.mailbox}, but not add anything to it, and a message this large has to be put together there first. Ask your IT admin to give you Full Access to it.`, { status: 403, code: e.code, detail: e.cause });
     return new GraphError('rejected', `You can open ${this.http.mailbox}, but you aren't allowed to send from it. Ask your IT admin to give you Send As or Send on Behalf permission for it.`, { status: 403, code: e.code, detail: e.cause });
   }
-  private unsure() { return new GraphError('offline', 'The connection dropped while this was being sent.', { uncertain: true }); }
-  /** true: it went. false: it didn't. null: can't tell. */
+  /** looked: it isn't that the answer was lost just now, but that there is nothing to be found out about it. */
+  private unsure(looked = false) { return Object.assign(new GraphError('offline', 'The connection dropped while this was being sent.', { uncertain: true }), { unclear: looked }); }
+  /**
+   * true: it went, for there is a copy of it that isn't a draft. false: it didn't. null: can't tell. That its draft is no longer in
+   * Drafts proves nothing, as it can have been deleted, here or on another device. And where a shared mailbox gets no copies there is never one.
+   */
   private async went(raw: Buffer, state: string): Promise<boolean | null> {
-    const drafts = this.find('drafts')?.remoteId ?? (await this.http.get('/me/mailFolders/drafts?$select=id')).id;
-    const waiting = (x: any) => x.isDraft && x.parentFolderId === drafts;
-    if (state !== 'direct') {
-      try { return !waiting(await this.http.get(`/me/messages/${enc(state)}?$select=isDraft,parentFolderId`)); }
-      catch (e) { if ((e as MailError).kind === 'gone') return true; throw e; } // on its way: it leaves Drafts before it reaches Sent Items
-    }
+    const direct = state.startsWith('direct');
+    if (!direct) try {
+      const drafts = this.find('drafts')?.remoteId ?? (await this.http.get('/me/mailFolders/drafts?$select=id')).id, x = await this.http.get(`/me/messages/${enc(state)}?$select=isDraft,parentFolderId`);
+      if (!x.isDraft) return true;
+      if (x.parentFolderId === drafts) return false;
+    } catch (e) { if ((e as MailError).kind !== 'gone') throw e; }
     const id = header(raw, 'message-id');
     if (!id) return null;
-    const at = `/me/messages?$filter=internetMessageId%20eq%20${quote(id)}&$select=isDraft,parentFolderId`, r = (await this.http.get(at)).value;
+    const at = `/me/messages?$filter=internetMessageId%20eq%20${quote(id)}&$select=isDraft`, there = async (own: boolean) => (await this.http.get(at, { own })).value.some((x: any) => !x.isDraft);
     // From a shared mailbox, the copy can be with whoever sent it.
-    if (this.http.mailbox && !r.length) r.push(...(await this.http.get(at, { own: true })).value.filter((x: any) => !x.isDraft));
-    return r.some((x: any) => !waiting(x)) ? true : r.length ? null : false;
+    if (await there(false) || this.http.mailbox && await there(true)) return true;
+    return direct && !this.http.mailbox && Date.now() - Number(state.slice(7) || NaN) > LATE ? false : null;
   }
 }

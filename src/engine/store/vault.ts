@@ -139,7 +139,7 @@ export class Vault {
     db.tx(() => {
       db.run("INSERT INTO kv VALUES('needs-reconcile','1') ON CONFLICT(key) DO UPDATE SET value='1'");
       // Mail that was waiting when the backup was made has most likely gone since. Only the person can tell.
-      if (old) db.run("UPDATE outbox SET state='uncertain', error='Outlookout had to restore its mail index, so this may already have been sent. Check Sent Items before sending it again.' WHERE state IN ('queued','sending')");
+      if (old) db.run("UPDATE outbox SET state='uncertain', envelope=json_remove(envelope,'$.unclear'), error='Outlookout had to restore its mail index, so this may already have been sent. Check Sent Items before sending it again.' WHERE state IN ('queued','sending')");
     });
     db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
   }

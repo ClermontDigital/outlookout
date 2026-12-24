@@ -77,7 +77,7 @@ export async function sendMail(config: ServerConfig, login: Login, raw: Buffer, 
   } catch (e) {
     const err = problem(e as SmtpError, config);
     if (!handedOver || (e as SmtpError).responseCode || err === e || err.kind === 'rejected' || err.kind === 'auth') throw err;
-    throw Object.assign(new MailError('rejected', 'The connection dropped just as this was being sent, so it may or may not have gone.'), { uncertain: true });
+    throw Object.assign(new MailError('rejected', 'The connection dropped just as this was being sent, so it may or may not have gone. Check Sent Items before sending it again.'), { uncertain: true });
   } finally { conn.close(); }
 }
 const refusals = (errors: SmtpError[]) => errors.map(e => `${e.recipient}: "${said(e)}"`).join('; ');

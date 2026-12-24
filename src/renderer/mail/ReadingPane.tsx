@@ -134,9 +134,9 @@ function Outbox({ m }: { m: MessageDetail }) {
   const change = async () => { const at = await askWhen(o.sendAt); if (at !== null) { await attempt(call('compose.reschedule', m.id, at)); } };
   if (o.state === 'queued' && o.sendAt && o.sendAt > Date.now()) return <Bar icon="mail_clock">This message will be sent {whenText(o.sendAt)}. <button type="button" className="mw-link" onClick={() => void change()}>Change the time…</button> <button type="button" className="mw-link" onClick={() => void attempt(call('compose.reschedule', m.id, null))}>Send now</button> <button type="button" className="mw-link" onClick={() => void recall()}>Stop and edit</button></Bar>;
   const text = o.state === 'sending' ? 'This message is being sent now.' : o.state === 'queued' ? (o.error ? `This message is waiting to be sent. ${o.error}` : o.sendAfter > Date.now() ? `This message will be sent at ${clock(o.sendAfter)}.` : 'This message is waiting to be sent.')
-    : o.state === 'failed' ? `This message wasn't sent. ${o.error ?? ''}` : `The connection dropped while sending, so this may or may not have gone. Check Sent Items before trying again. ${o.error ?? ''}`;
+    : o.state === 'failed' ? `This message wasn't sent. ${o.error ?? ''}` : o.error ?? 'The connection dropped while sending, so this may or may not have gone. Check Sent Items before trying again.';
   return <Bar icon={o.state === 'failed' || o.state === 'uncertain' ? 'warning' : 'mail_clock'} tone={o.state === 'failed' ? 'danger' : undefined}>{text} {o.state !== 'sending' && <>
-    {o.state !== 'queued' && <><button type="button" className="mw-link" onClick={() => void attempt(call('compose.retry', m.id))}>Send again</button> </>}<button type="button" className="mw-link" onClick={() => void recall()}>Stop and edit</button></>}</Bar>;
+    {o.state !== 'queued' && <><button type="button" className="mw-link" onClick={() => void attempt(call('compose.retry', m.id))}>{o.unclear && o.state === 'uncertain' ? 'Send anyway' : 'Send again'}</button> </>}<button type="button" className="mw-link" onClick={() => void recall()}>Stop and edit</button></>}</Bar>;
 }
 
 const withPictures = new Set<number>();
