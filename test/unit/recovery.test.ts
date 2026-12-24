@@ -116,12 +116,13 @@ test('putting mail back can be interrupted; until it is done nothing is cleared 
 test('a restored backup does not bring back what was deleted, removed or sent since', async t => {
   const dir = temp(t); let s = new MailStore(dir); const { ids } = keep(s, 10), a = account(s), old = s.addAccount({ kind: 'imap', email: 'old@example.com', name: 'Old', config: {}, secret: 'x' });
   s.setSettings({ undoSendSeconds: 0 }); const c = new Composer(s), d = await c.create({ mode: 'new', accountId: a.id, to: [{ name: '', address: 'bob@example.com' }] }); c.save({ ...d, subject: 'Order' }); await c.send(d.id);
+  const e = await c.create({ mode: 'new', accountId: a.id, to: [{ name: '', address: 'bob@example.com' }] }); c.save({ ...e, subject: 'Refused at first' }); await c.send(e.id); s.db.run("UPDATE outbox SET state='failed', error='Not now' WHERE message_id=?", e.id);
   assert.equal(await s.backup(verify), 'ok');
   s.remove(ids.slice(0, 3), true); await s.removeAccount(old); const later = s.insert(s.localId(), s.message(ids[5]!)!.folderId, { ...mail(77), remoteId: null }); s.saveBodies([{ id: later, raw: raw(77) }]); crash(s); wreckIndex(dir);
   s = new MailStore(dir); assert.equal(await s.reconcile(summarize), 1);
   assert.deepEqual(s.db.all<{ subject: string }>("SELECT subject FROM messages WHERE account_id=? ORDER BY subject", s.localId()).map(m => m.subject), [3, 4, 5, 6, 7, 77, 8, 9].map(n => `Subject ${n}`));
   assert.deepEqual(s.accounts().map(x => x.email).sort(), ['', 'me@example.com']); assert.equal(s.encryptedSecret(old), null);
-  assert.equal(s.db.get<{ state: string }>('SELECT state FROM outbox')!.state, 'uncertain', 'never sent again without asking'); s.close();
+  assert.deepEqual(s.db.all<{ state: string; error: string }>('SELECT state, error FROM outbox').map(o => [o.state, /may already have been sent/.test(o.error)]), [['uncertain', true], ['uncertain', true]], 'never sent again without asking, and one that was refused then can have gone since'); s.close();
 });
 
 test('with index and backups gone, mail comes back where it was filed; deleted mail stays gone and unsent mail becomes a draft', async t => {

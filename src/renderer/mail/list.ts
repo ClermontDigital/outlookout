@@ -224,8 +224,9 @@ class MailList {
     if (selection.length === 1 && selection[0] === focused && q.filter === 'all' && !q.search) return; // the list has seen to it
     const now = await Promise.all([call('messages.still', q, focused === null ? selection : [...selection, focused]), call('messages.version', q)]).catch(() => null);
     if (!now || gen !== this.gen || picks !== this.picks || get().selection !== selection) return;
-    const [is, version] = now; if (version !== layout.version) { this.changed(undefined, true); return; } // changed since this list was read, so that is done again first
-    const still = new Set(is), left = selection.filter(i => still.has(i)), here = focused === null || still.has(focused); if (left.length === selection.length && here) return;
+    const [is, version] = now, still = new Set(is), left = selection.filter(i => still.has(i)), here = focused === null || still.has(focused); if (left.length === selection.length && here) return;
+    // A conversation can have become part of another one since this list was read. So that is done again first.
+    if (q.conversations && version !== layout.version) { this.changed(undefined, true); return; }
     if (this.everything === selection) this.everything = left;
     if (here) { this.whole = null; set({ selection: left }); this.emit(); return; }
     // The one with the focus has gone. The others were chosen as well, so it goes to the nearest of those.

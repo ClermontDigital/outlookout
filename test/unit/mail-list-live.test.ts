@@ -16,7 +16,7 @@ await engine.start(); after(async () => { await engine.stop(); rmSync(dir, { rec
 
 /** Answers come one after the other, as from the real engine, each after a moment. */
 let turn = Promise.resolve(), waiting = 0, slow = 4; const failed: string[] = [];
-const answer = (method: string, args: unknown[]) => { waiting++; const mine = turn.then(async () => { if (slow) await pause(rnd(slow)); return structuredClone(await engine.call(method, args)); }); turn = mine.then(() => {}, e => { failed.push(`${method}: ${(e as Error).stack}`); }); return mine.finally(() => { waiting--; }); };
+let asked = 0; const answer = (method: string, args: unknown[]) => { waiting++; if (method === 'messages.layout') asked++; const mine = turn.then(async () => { if (slow) await pause(rnd(slow)); return structuredClone(await engine.call(method, args)); }); turn = mine.then(() => {}, e => { failed.push(`${method}: ${(e as Error).stack}`); }); return mine.finally(() => { waiting--; }); };
 const element = { style: { setProperty() {} }, dataset: {} as Record<string, string> };
 // Pauses in the list are for people, and there are none here.
 Object.assign(globalThis, { window: { outlookout: { call: (m: string, a: unknown[]) => m.startsWith('host.') ? Promise.resolve(m === 'host.confirm') : answer(m, a), on: (l: (e: OutlookoutEvent) => void) => { listeners.add(l); }, platform: 'win32' }, setTimeout: (f: () => void, ms: number) => setTimeout(f, ms / 20) }, document: { documentElement: element, visibilityState: 'hidden', querySelector: () => null }, matchMedia: () => ({ matches: true, addEventListener() {} }), localStorage: { getItem: () => null, setItem() {} } });
@@ -168,6 +168,15 @@ for (const conversations of [false, true]) test(`several that were chosen stay j
   await done; const now = all(), want = now.slice(now.indexOf(from), now.indexOf(to) + 1); assert.deepEqual([...get().selection].sort(), [...want].sort(), 'from the one to the other, with none of the new ones'); await rest(); assert.deepEqual([...get().selection].sort(), [...want].sort());
   // The end of a long list, and Delete at once.
   list.top = 0; list.ensure(); await rest(); await list.pick({ row: 0 }); (list as unknown as { pages: Map<number, unknown> }).pages.delete(1); void list.go('end'); assert.deepEqual([get().selection, get().focused], [[], null], 'nothing is selected until the last one is here'); await rest(); assert.deepEqual(get().selection, [all().at(-1)]);
+});
+
+test('mail that comes in elsewhere is no reason to read the list again and again, however much is selected', async () => {
+  const { query } = await mailbox(true), other = store.addAccount({ kind: 'imap', email: `busy${++made}@contoso.com`, name: 'Busy', config: {} }), there = store.role(other, 'inbox').id;
+  for (const search of [undefined, 'Single']) for (const many of [1, 3]) {
+    set({ query: { ...query, ...(search ? { search, scope: 'folder' as const } : {}) } }); void list.open(get().query); await rest(); for (let i = 0; i < many; i++) await list.pick({ row: i * 2 }, i ? 'toggle' : 'only'); await rest(); slow = 25;
+    const chosen = get().selection; const before = asked; store.setRead([chosen[0]!], !store.message(chosen[0]!)!.isRead); for (let i = 0; i < 150; i++) { deliver(there, false); await pause(12); } await rest();
+    assert.ok(asked > before && asked - before < 6, `${search ?? 'the folder'}, ${many} selected: read ${asked - before} times`); assert.deepEqual(get().selection, chosen);
+  }
 });
 
 test('one message that was chosen is all that is selected, also when it is the newest of a conversation', async () => {
