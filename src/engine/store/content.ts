@@ -217,9 +217,10 @@ export class ContentStore {
   remove(refs: Stored[]) {
     for (const [n, group] of Map.groupBy(refs, r => r.shard)) {
       // Nothing is taken out of a damaged file. Its repair leaves these behind.
-      if (this.bad.has(n)) { const all = this.dropped.get(n) ?? new Set(); for (const r of group) all.add(r.hash); this.dropped.set(n, all); continue; }
+      const drop = () => { const all = this.dropped.get(n) ?? new Set(); for (const r of group) all.add(r.hash); this.dropped.set(n, all); };
+      if (this.bad.has(n)) { drop(); continue; }
       try { this.use(n, db => { db.tx(() => { for (const r of group) { db.run('DELETE FROM blobs WHERE hash=?', r.hash); this.touched.get(n)?.add(r.hash); } }); db.exec('PRAGMA incremental_vacuum(2000)'); }); }
-      catch (e) { if (!(e instanceof ContentDamaged || e instanceof ContentAway)) throw e; }
+      catch (e) { if (e instanceof ContentDamaged) drop(); else if (!(e instanceof ContentAway)) throw e; }
     }
   }
 

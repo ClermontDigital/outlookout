@@ -108,13 +108,16 @@ test('encrypting a mail file that turns out to be damaged leaves it to the repai
 });
 
 test('one wrong byte anywhere in an encrypted mail file costs at most the message it is in', { skip }, async t => {
-  const dir = temp(t); let s = new MailStore(dir, { key }); fill(s, 60); s.close(); const file = path.join(dir, 'content/0001.db'), size = statSync(file).size, was = path.join(dir, 'was'); copyFileSync(file, was); let hit = 0;
+  const dir = temp(t); let s = new MailStore(dir, { key }); const hashes = fill(s, 60).map(id => s.message(id)!.content!.hash); s.close(); const file = path.join(dir, 'content/0001.db'), size = statSync(file).size, was = path.join(dir, 'was'); copyFileSync(file, was); let hit = 0;
   // In its first page, where the file says what it is, and in others: what is encrypted, and what proves that it wasn't changed.
   for (const at of [0, 3, 15, 16, 21, 24, 60, 100, 2000, 4063, 4064, 4076, 4079, 4080, 4095, 4096, 5000, 8191, Math.floor(size / 2), Math.floor(size / 2) + 4090, size - 2000, size - 1]) {
     for (const f of ['quarantine', 'content']) rmSync(path.join(dir, f), { recursive: true, force: true }); mkdirSync(path.join(dir, 'content')); copyFileSync(was, file); flip(file, at);
-    const c = new ContentStore(path.join(dir, 'content'), path.join(dir, 'quarantine'), undefined, key); const sound = await c.verify(1); assert.equal(sound, at < 16, `byte ${at}`); /* The first 16 only say which key it is, and that is known. */ if (!sound) { hit++; const { saved, finish } = await c.repair(1); assert.ok(saved.size >= 59, `byte ${at}: ${saved.size} of 60`); for (const [h, n] of saved) assert.ok(c.get({ hash: h, shard: n })); finish(); } c.close();
+    const c = new ContentStore(path.join(dir, 'content'), path.join(dir, 'quarantine'), undefined, key); const sound = await c.verify(1); assert.equal(sound, at >= 4096 && at < 8192, `byte ${at}`);
+    // The second page only says which page belongs to which, and is not looked at before something is deleted. Then the damage shows, and all of the mail is saved.
+    const gone = sound ? hashes.slice(0, 20) : []; if (sound) { c.remove(gone.map(hash => ({ hash, shard: 1 }))); assert.equal(await c.verify(1), false, `byte ${at}, later`); }
+    { hit++; const { saved, finish } = await c.repair(1); assert.ok(saved.size >= 59 - gone.length + Number(sound), `byte ${at}: ${saved.size} of 60`); assert.ok(!gone.some(h => saved.has(h))); for (const [h, n] of saved) assert.ok(c.get({ hash: h, shard: n })); finish(); } c.close();
   }
-  assert.equal(hit, 19);
+  assert.equal(hit, 22);
 });
 
 test('a change to the index that would mean something else is noticed, and the mail comes back', { skip }, async t => {
