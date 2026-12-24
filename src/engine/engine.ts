@@ -350,6 +350,7 @@ export function createEngine(o: EngineOptions) {
     'messages.page': (q, off, n) => searching(q, () => store.page(q, off, n)),
     'messages.locate': (q, id, head) => searching(q, () => store.locate(q, id, head)),
     'messages.ids': (q, off, n) => searching(q, () => store.ids(q, off, n)),
+    'messages.between': (q, from, to) => searching(q, () => { const [a, b] = [from, to].map(x => store.locate(q, x.id, x.head)) as [number, number]; return a < 0 || b < 0 ? [] : store.ids(q, Math.min(a, b), Math.abs(a - b) + 1); }), 'messages.still': (q, ids) => store.still(q, ids),
     'messages.rows': ids => store.rows(ids), 'messages.grouping': grouping,
     'messages.get': async id => {
       const m = store.message(id); if (!m) return null;

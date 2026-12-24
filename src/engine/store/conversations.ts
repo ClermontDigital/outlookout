@@ -147,6 +147,8 @@ export class Conversations {
       return heads.flatMap(h => members.get(h.t)!.here.map(m => m.id));
     }))];
   }
+  /** All that is shown below the open conversations. */
+  below(q: T.MessageQuery): number[] { return this.opened(q).flatMap(o => o.all.map(m => m.id)); }
   /** The line a message is on. head: the one of its conversation, also when that is open. 'around': and also when the message is in another folder and only shown with it. */
   locate(q: T.MessageQuery, id: number, head: boolean | 'around' = false): number {
     const opened = this.opened(q); let line = 0;

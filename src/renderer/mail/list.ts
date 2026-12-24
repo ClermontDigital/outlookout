@@ -218,8 +218,33 @@ class MailList {
     this.pages = pages; this.loading.clear(); this.rows = new Map(); this.heads = new Map();
     for (const p of pages.values()) this.note(p);
   }
+  /** What was filed in another folder meanwhile, by a rule or on another device, isn't in this list any more. So it isn't selected either, or Delete would take it from there. */
+  private async stay(): Promise<void> {
+    const { selection, focused } = get(), { gen, picks, q, layout } = this; if (!selection.length || this.whole?.ids === selection || this.ahead || !layout) return;
+    if (selection.length === 1 && selection[0] === focused && q.filter === 'all' && !q.search) return; // the list has seen to it
+    const now = await Promise.all([call('messages.still', q, focused === null ? selection : [...selection, focused]), call('messages.version', q)]).catch(() => null);
+    if (!now || gen !== this.gen || picks !== this.picks || get().selection !== selection) return;
+    const [is, version] = now; if (version !== layout.version) { this.changed(undefined, true); return; } // changed since this list was read, so that is done again first
+    const still = new Set(is), left = selection.filter(i => still.has(i)), here = focused === null || still.has(focused); if (left.length === selection.length && here) return;
+    if (this.everything === selection) this.everything = left;
+    if (here) { this.whole = null; set({ selection: left }); this.emit(); return; }
+    // The one with the focus has gone. The others were chosen as well, so it goes to the nearest of those.
+    const from = this.cursor && 'row' in this.cursor ? this.cursor.row : 0, among = new Set(left), has = (r: MessageRow | undefined) => !!r && (r.within ? among.has(r.id) : standsFor(r).some(i => among.has(i)));
+    let row = -1; for (let d = 0; d < PAGE && row < 0; d++) row = [from + d, from - d].find(i => has(this.row(i))) ?? -1;
+    if (row < 0 && left.length) row = await call('messages.locate', this.live, left[0]!).catch(() => -1);
+    if (gen !== this.gen || picks !== this.picks || get().selection !== selection) return;
+    if (!left.length || row < 0) { if (this.total) await this.pick(this.geo.at(this.geo.yOf(Math.min(from, this.total - 1)) + this.headH) ?? { row: 0 }, 'only', undefined, true); else { this.cursor = null; set({ selection: [], focused: null }); this.emit(); } return; }
+    const r = this.row(row), id = r?.id ?? left[0]!; this.picks++; this.cursor = { row }; this.onHead = !r?.within; this.anchor = { index: row, id, head: this.onHead }; this.auto = true; this.whole = this.one(left);
+    set({ selection: left, focused: id }); this.emit();
+  }
+  /** Whichever way a selection came about: one whole conversation is shown by its newest message. */
+  private one(ids: number[]) {
+    const h = !this.q.conversations || ids.length < 2 ? undefined : [...this.heads.values()].find(h => { const c = h.conversation!; return c.ids.length === ids.length && c.ids.every(i => ids.includes(i)); });
+    return h ? { ids, id: h.id } : null;
+  }
   /** Ask how the selected messages are now that have no row. */
   private async recall() {
+    await this.stay();
     const { selection } = get(), here = new Set([...this.heads.values()].filter(h => h.conversation!.ids.every(i => selection.includes(i))).flatMap(h => h.conversation!.ids)), whole = this.whole?.ids === selection ? this.whole.id : null;
     const gone = selection.length > KNOWN ? [] : selection.filter(i => !here.has(i) && !this.rows.has(i)), lost = whole !== null && gone.length ? selection : gone;
     if (!lost.length) { this.kept = new Map(); return; }
@@ -320,7 +345,7 @@ class MailList {
       if (!elsewhere() && focused !== null) {
         const old = this.cursor && 'row' in this.cursor ? this.cursor.row : 0;
         if (cur >= 0) { this.cursor = { row: cur }; if (!this.arrive(cur)) this.settle(cur, was.open); }
-        else if (layout.total && q.filter === 'all' && !q.search) void this.pick(this.geo.at(this.geo.yOf(Math.min(old, layout.total - 1)) + this.headH) ?? { row: 0 }, 'only', undefined, true);
+        else if (layout.total && q.filter === 'all' && !q.search && (this.whole?.ids === get().selection || get().selection.every(i => i === focused))) void this.pick(this.geo.at(this.geo.yOf(Math.min(old, layout.total - 1)) + this.headH) ?? { row: 0 }, 'only', undefined, true);
         else if (!layout.total && q.filter === 'all') { this.cursor = null; set({ selection: [], focused: null }); }
         else this.cursor = layout.total ? { row: Math.min(old, layout.total - 1) } : null;
       } else if (!elsewhere() && focused === null && !get().selection.length && layout.total && !q.search && !this.cursor) void this.pick({ row: 0 }, 'only', undefined, true);
@@ -410,9 +435,10 @@ class MailList {
   toggleAllGroups(open: boolean) { for (const b of this.geo.blocks) if (b.head) { if (open) this.closed.delete(this.q.sort + b.key); else this.closed.add(this.q.sort + b.key); } this.measure(); this.clamp(); this.jump++; this.ensure(); this.emit(); }
 
   // ---- selection --------------------------------------------------------------------------------
-  private async idsIn(a: number, b: number): Promise<number[]> {
-    const from = Math.min(a, b), to = Math.max(a, b), out = new Set<number>();
-    for (let i = from; i <= to; i++) { const r = this.row(i); if (!r) return call('messages.ids', this.live, from, to - from + 1); for (const id of standsFor(r)) out.add(id); }
+  /** Null if not all of it is here. Then only the engine can tell, by the two messages at its ends: the numbers of their rows can have changed since. */
+  private idsIn(a: number, b: number): number[] | null {
+    const out = new Set<number>();
+    for (let i = Math.min(a, b); i <= Math.max(a, b); i++) { const r = this.row(i); if (!r) return null; for (const id of standsFor(r)) out.add(id); }
     return [...out];
   }
   async pick(to: Stop, how: Pick = 'only', known?: number, auto = false) {
@@ -420,6 +446,8 @@ class MailList {
     this.cursor = to; this.auto = auto; this.ahead = null;
     if ('head' in to) { this.anchor = null; if (how !== 'focus') set({ selection: [], focused: null }); this.emit(); return; }
     if (how === 'focus') { this.emit(); return; }
+    // The row isn't here yet. Until it is nothing is selected, so that no key can touch what was selected before.
+    if (how === 'only' && known === undefined && !this.row(to.row)) set({ selection: [], focused: null });
     const many = this.q.conversations; let row = this.row(to.row) ?? (many ? (await call('messages.page', this.live, to.row, 1).catch(() => []))[0] : undefined);
     // The list has moved since: it's the message that counts, not the place where it was.
     if (many && known !== undefined && row?.id !== known) row = this.rows.get(known);
@@ -429,15 +457,14 @@ class MailList {
     let selection = [...of];
     if (how === 'toggle') { const on = of.length > 1 ? of.some(x => s.includes(x)) : s.includes(id); selection = on ? s.filter(x => !of.includes(x)) : [...new Set([...s, ...of])]; this.anchor = { index: to.row, id, head }; }
     else if ((how === 'range' || how === 'add') && this.anchor) {
-      const range = await this.idsIn(this.anchor.index, to.row).catch(() => [id]);
-      if (my !== this.picks) return;
+      let range = this.idsIn(this.anchor.index, to.row);
+      if (!range) { if (how === 'range') set({ selection: [] }); range = await call('messages.between', this.live, { id: this.anchor.id, head: this.anchor.head }, { id, head }).catch(() => [id]); if (my !== this.picks) return; }
       selection = how === 'add' ? [...new Set([...s, ...range])] : range.length ? range : [id];
     } else this.anchor = { index: to.row, id, head };
-    // Whichever way it came about: one whole conversation is shown by its newest message.
-    const one = !many || selection.length < 2 ? undefined : row?.conversation && how === 'only' ? row : [...this.heads.values()].find(h => { const c = h.conversation!; return c.ids.length === selection.length && c.ids.every(i => selection.includes(i)); });
+    const one = many && selection.length > 1 && row?.conversation && how === 'only' ? { ids: selection, id: row.id } : this.one(selection);
     // It was closing, but someone has just chosen a message in it.
     if (row?.within && !this.isOpen(row.within.id)) { this.want = this.wanting(row.within.id); void this.refresh(); }
-    this.onHead = head; this.whole = one ? { ids: selection, id: one.id } : null;
+    this.onHead = head; this.whole = one;
     if (this.keepUnread !== (one?.id ?? id)) this.keepUnread = null;
     set({ selection, focused: id });
     if (this.held !== null && this.held !== this.reading) this.release();

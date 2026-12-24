@@ -150,6 +150,26 @@ test('keys pressed on a conversation that is still opening or closing are about 
   press('Left'); await is(talk.ids, 'and the next one closes it'); assert.ok(!list.isOpen(talk.id));
 });
 
+for (const conversations of [false, true]) test(`several that were chosen stay just those, whatever is moved or arrives meanwhile${conversations ? ', with conversations' : ''}`, async () => {
+  const { query } = await mailbox(conversations), box = query.folder as number, archive = store.role(store.folder(box).accountId, 'archive').id, all = () => store.ids({ ...list.q, open: [] }, 0, 1e6);
+  const at = (id: number) => store.locate(list.q, id), choose = async (...rows: number[]) => { const picked: number[] = []; for (const [i, row] of rows.entries()) { await list.pick({ row }, i ? 'toggle' : 'only'); picked.push(get().focused!); } return picked; };
+  const is = async (want: number[], focused: number, what: string) => { await rest(); assert.deepEqual([...get().selection].sort(), [...want].sort(), what); assert.equal(get().focused, focused, what); const c = list.cursor; assert.ok(c && 'row' in c && at(focused) === c.row, `${what}: the cursor is there too`); };
+  // Moved by a rule or on another device, one after the other.
+  const [a, b, c, d] = await choose(5, 9, 20, 12) as [number, number, number, number]; slow = 10;
+  store.move([b], archive); await is([a, c, d], d, 'one of them'); store.move([d], archive); await is([a, c], a, 'the last one clicked: the focus goes to the nearest of the others');
+  await list.pick({ row: at(a) }, 'toggle'); assert.deepEqual(get().selection, [c]); store.move([a], archive); await is([c], c, 'the one with the focus wasn’t selected any more'); store.move([c], archive); await rest(); assert.equal(get().selection.length, 1); assert.equal(store.message(get().selection[0]!)!.folderId, box, 'the last of them: the next message, as always');
+  const [e, f] = await choose(3, 4) as [number, number]; store.move([e, f], archive); await rest(); assert.deepEqual([get().selection.length, store.message(get().focused!)!.folderId], [1, box], 'all at once');
+  // Read ones leave a list of unread ones, but not what was chosen.
+  await engine.call('messages.setRead', [all(), false]); set({ query: { ...query, filter: 'unread' } }); void list.open(get().query); await rest(); const [g, h, i] = await choose(2, 3, 4) as [number, number, number]; await engine.call('messages.setRead', [[g, h], true]); await rest(); assert.deepEqual(get().selection, [g, h, i]); store.move([h], archive); await rest(); assert.deepEqual(get().selection, [g, i], 'moved is moved, though');
+  set({ query }); void list.open(query); await rest();
+  // Shift and a click far away, while mail arrives.
+  await list.pick({ row: 1 }); const from = get().focused!; list.top = list.geo.height; list.ensure(); await rest(); (list as unknown as { pages: Map<number, unknown> }).pages.delete(0); const row = list.total - 2, to = list.row(row)!.id;
+  slow = 30; const done = list.pick({ row }, 'range', to); assert.deepEqual(get().selection, [], 'until it is known which those are, no key can touch any'); store.upsert(box, ['x', 'y'].map((k, n) => ({ remoteId: `${k}${made}`, messageId: `<${k}${made}@contoso.com>`, subject: k, from: { name: 'Ann', address: 'ann@contoso.com' }, to: [], received: Date.now() + n, size: 1, isRead: true, flag: 0 as const, hasAttachments: false })));
+  await done; const now = all(), want = now.slice(now.indexOf(from), now.indexOf(to) + 1); assert.deepEqual([...get().selection].sort(), [...want].sort(), 'from the one to the other, with none of the new ones'); await rest(); assert.deepEqual([...get().selection].sort(), [...want].sort());
+  // The end of a long list, and Delete at once.
+  list.top = 0; list.ensure(); await rest(); await list.pick({ row: 0 }); (list as unknown as { pages: Map<number, unknown> }).pages.delete(1); void list.go('end'); assert.deepEqual([get().selection, get().focused], [[], null], 'nothing is selected until the last one is here'); await rest(); assert.deepEqual(get().selection, [all().at(-1)]);
+});
+
 test('one message that was chosen is all that is selected, also when it is the newest of a conversation', async () => {
   const { query, row: newest } = await mailbox(false); slow = 25;
   // Clicked in the list of single messages, while the one with conversations is on its way.

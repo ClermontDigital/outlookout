@@ -44,6 +44,10 @@ export interface EngineApi {
   'messages.locate': (q: T.MessageQuery, id: number, head?: boolean | 'around') => number;
   /** Ids for a contiguous range (shift-click, select all). A conversation's row stands for all its messages in this list. */
   'messages.ids': (q: T.MessageQuery, offset: number, limit: number) => number[];
+  /** The ids from one row to another, both included, wherever they are by now. head: the row of its conversation. None if one of the two has gone. */
+  'messages.between': (q: T.MessageQuery, from: { id: number; head: boolean }, to: { id: number; head: boolean }) => number[];
+  /** Those of these messages that are still in the folder the list is about. */
+  'messages.still': (q: T.MessageQuery, ids: number[]) => number[];
   /** These messages by themselves, as rows of a list, newest first. */
   'messages.rows': (ids: number[]) => T.MessageRow[];
   'messages.grouping': () => { ready: boolean; share: number };

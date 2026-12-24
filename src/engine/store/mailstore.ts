@@ -503,6 +503,13 @@ export class MailStore {
     const w = this.where(q);
     return this.db.all<{ id: number }>(`SELECT m.id FROM messages m WHERE ${w.sql} ORDER BY ${this.order(q)} LIMIT ? OFFSET ?`, ...w.params, limit, offset).map(r => r.id);
   }
+  /** Whatever is looked for in that folder, and whichever filter is on. What is shown below an open conversation is in the list too. A search of several folders isn't about one, so there they all are. */
+  still(q: T.MessageQuery, ids: number[]): number[] {
+    const search = q.search?.trim(), wide = !!search && (!!q.scope && q.scope !== 'folder' || !!parseSearch(search, { folders: name => this.called(name, q.folder === 'inboxes' ? null : this.folder(q.folder).accountId), categories: [] }).place); if (wide) return ids;
+    const there = new Set(this.db.all<{ id: number }>('SELECT id FROM messages WHERE id IN (SELECT value FROM json_each(?)) AND folder_id IN (SELECT value FROM json_each(?))', JSON.stringify(ids), JSON.stringify(q.folder === 'inboxes' ? this.inboxes() : [q.folder])).map(r => r.id));
+    if (this.asConversations(q)) for (const i of this.conversations.below(q)) there.add(i);
+    return ids.filter(i => there.has(i));
+  }
   locate(q: T.MessageQuery, id: number, head: boolean | 'around' = false): number {
     if (this.asConversations(q)) return this.conversations.locate(q, id, head);
     const w = this.where(q), m = this.db.get<{ received: number }>(`SELECT m.received FROM messages m WHERE m.id=? AND ${w.sql}`, id, ...w.params);
