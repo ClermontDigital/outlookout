@@ -124,7 +124,7 @@ export class Vault {
     const { key } = this, next = path.join(this.dir, 'index.db.new'), mark = path.join(this.dir, 'encrypting'); let tries = 0, at = 0;
     this.key = null; this.cabinet = new Cabinet(this.dir, null); this.loadLog(); try { [tries, at] = JSON.parse(readFileSync(mark, 'utf8')) as [number, number]; } catch { /* it wasn't interrupted */ }
     // Whatever it is that ends the app every time, the mail has to be there all the same.
-    if (tries >= 2 && Math.abs(Date.now() - at) < DAY) { this.later = 'Encrypting your mail was interrupted twice, so it stays as it was for now. It is tried again tomorrow.'; this.note('problem', this.later); return; }
+    if (tries >= 2 && Math.abs(Date.now() - at) < DAY) { this.later = 'Encrypting your mail was interrupted twice, so it stays as it was for now. It is tried again tomorrow.'; this.note('problem', this.later); tidy(next); tidy(`${next}.lead`); return; }
     try { writeAtomic(mark, JSON.stringify([tries >= 2 ? 1 : tries + 1, Date.now()])); } catch { /* it only counts */ }
     try { this.encrypt(key!, next); } finally { tidy(mark); }
   }

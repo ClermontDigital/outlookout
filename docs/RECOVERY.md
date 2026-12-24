@@ -40,7 +40,7 @@ To move it to another computer:
 3. Copy the whole `Mail` folder from the old computer to the same place on the new one.
 4. Start Outlookout there and enter the recovery key of the old computer. Mail from before 0.3.0 opens without one.
 
-If an old mailbox from before 0.3.0 has been copied over one that is in use, its messages are added, in the folder *Recovered* if their account isn't there. Its old message list, with the contacts and tasks, is kept in the folder `quarantine`.
+If an old mailbox from before 0.3.0 has been copied over one that is in use, its messages are added, in the folder *Recovered* if their account isn't there. Its accounts have to be added again. Its contacts, tasks and appointments aren't added: to get them, open the old mailbox [next to the one you use](#opening-an-old-mailbox-next-to-the-one-you-use), or follow the steps above.
 
 ## Opening an old mailbox next to the one you use
 

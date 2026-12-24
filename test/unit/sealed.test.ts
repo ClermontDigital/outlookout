@@ -254,7 +254,7 @@ test('waiting for a second start is only for mail from before', async t => {
   const used = async (make: (dir: string) => void) => { const dir = temp(t); make(dir); return (await new KeyRing(dir, safe()).open(true)).use; }, put = (f: string) => (d: string) => { mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); writeFileSync(path.join(d, f), ''); };
   for (const f of ['mail.db', 'profile.json', 'content/0001.db', 'backup/mail-1.db']) assert.equal(await used(put(f)), false, f);
   for (const f of ['profile.sealed', 'content/nothing', 'closed-cleanly']) assert.equal(await used(put(f)), true, f);
-  if (!skip) assert.equal(await used(d => { new MailStore(d, { key }).close(); for (const f of ['index.db', 'content', 'backup']) rmSync(path.join(d, f), { recursive: true, force: true }); }), true, 'only what keeps older versions out is left');
+  if (!skip) assert.equal(await used(d => { new MailStore(d, { key }).close(); for (const f of ['index.db', 'profile.sealed', 'calendar.sealed', 'content', 'backup']) rmSync(path.join(d, f), { recursive: true, force: true }); }), true, 'only what keeps older versions out is left');
 });
 
 test('what the safe holds says what it is, and one that is locked for the whole computer is refused', async () => {
@@ -328,4 +328,20 @@ test('one thing that can\'t be encrypted now doesn\'t keep the others from it, a
   s.vault.backup = async () => { throw Object.assign(new Error('held'), { code: 'EBUSY' }); }; s.content.seal = async (n, rest) => { if (n === 2) throw Object.assign(new Error('held'), { code: 'EBUSY' }); return seal(n, rest); }; assert.deepEqual(everything(dir).filter(f => /\.(new|sample)$/.test(f)), []);
   await e.start(); for (const at = Date.now(); s.vault.leftOpen().length; await new Promise(r => setTimeout(r, 100))) assert.ok(Date.now() - at < 40_000, 'it takes too long'); await new Promise(r => setTimeout(r, 200));
   assert.deepEqual(s.content.exposed(), [2]); assert.match(s.vault.events.map(x => x.text).join('\n'), /could not be encrypted yet.*Another program/); ended = true; await e.stop();
+});
+
+test('a key that can\'t be opened is never replaced while something may still need it', { skip }, async t => {
+  quiet(t); const old = temp(t); let s = new MailStore(old); s.close(); const other = safe('another'), notes = (dir: string) => readdirSync(dir).filter(f => /^key.*\.json$/.test(f)).map(f => (JSON.parse(readFileSync(path.join(dir, f), 'utf8')) as { check: string }).check);
+  // Everything is encrypted, the index is gone, and an old one that anyone can read is in the place of the file that says so.
+  const full = temp(t), first = await new KeyRing(full, safe()).open(true); s = new MailStore(full, { key: first.key }); fill(s, 60); assert.equal(await s.backup(verify), 'ok'); s.close(); await new KeyRing(full, safe()).open(true);
+  // Only the index has been encrypted so far, and is gone. The accounts are in a small file.
+  const early = await earlier(t), second = await new KeyRing(early, safe()).open(true); new MailStore(early, { key: second.key }).close();
+  for (const [dir, k, put] of [[full, first.key!, true], [early, second.key!, false]] as const) {
+    rmSync(path.join(dir, 'index.db')); if (put) copyFileSync(path.join(old, 'mail.db'), path.join(dir, 'mail.db'));
+    await assert.rejects(new KeyRing(dir, other).open(true), Locked); assert.deepEqual(new Set(notes(dir)), new Set([k.check])); await assert.rejects(new KeyRing(dir, other).enter(new Key().toString()), /not the one for this mail/);
+    for (const d of ['', 'backup', 'content']) rmSync(path.join(dir, d, 'key.json'), { force: true }); // the recovery key alone is enough
+    s = new MailStore(dir, { key: await new KeyRing(dir, other).enter(k.toString()) }); await s.reconcile(summarize); assert.deepEqual(readable(s).sort(), all(60).sort()); assert.deepEqual(s.accounts().map(a => a.name).sort(), ['Me', 'On this computer']); s.close();
+  }
+  // With nothing left that needs it a new one is made, and the old one is put away.
+  const empty = temp(t), { key: k } = await new KeyRing(empty, safe()).open(true); await new KeyRing(empty, safe()).open(true); const r = await new KeyRing(empty, other).open(true); assert.equal(r.use, true); assert.deepEqual(new Set(notes(empty)), new Set([r.key!.check, k!.check]));
 });

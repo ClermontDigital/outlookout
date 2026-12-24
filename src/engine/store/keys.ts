@@ -99,8 +99,10 @@ function sealed(dir: string, key: Key | null, only?: 'content'): ReturnType<type
 }
 /** Whether something in this mailbox is encrypted with this key. Then nothing from before there was a key can still be waiting to be. */
 export const begun = (dir: string, key: Key, only?: 'content') => sealed(dir, key, only).includes('sealed');
+/** The small files that are worth something and that only the key opens. */
+const papers = (dir: string) => list(dir, '', /^(profile|calendar)\.sealed$/);
 /** Whether anything here depends on a key already. Without an index of either kind it takes more than a file that makes no sense to say so. */
-const depends = (dir: string) => existsSync(path.join(dir, 'index.db')) || !before(dir) && sealed(dir, null).length > 0;
+const depends = (dir: string) => existsSync(path.join(dir, 'index.db')) || encrypted(dir) && papers(dir).length > 0 || !before(dir) && sealed(dir, null).length > 0;
 /** Whether this is plainly not the key of this mailbox. One file on its own may be damaged through and through, but not all of them. */
 export const foreign = (dir: string, key: Key) => { const kinds = sealed(dir, key); return kinds.length > 1 && !kinds.includes('sealed') && depends(dir); };
 
@@ -155,9 +157,10 @@ export class KeyRing {
       else await this.refresh().catch(() => {}); // it may not have been written down yet when the key was made
       return { key, use: needed || !earlier || !!note.proved };
     }
-    if (needed) throw new Locked(notes.length ? (trouble as Error)?.message ?? '' : 'The file with the key is gone.');
-    // Nothing depends on a key yet, so one that can't be opened is no loss.
-    try { const key = new Key(); await this.keep(key); this.key = key; return { key, use: !earlier }; } catch (e) { this.why = (e as Error).message; return { key: null, use: false }; }
+    // A key that has been in use counts for more than an older index that was put here since.
+    if (needed || notes.some(n => n.proved || n.kept) && sealed(this.dir, null).length) throw new Locked(notes.length ? (trouble as Error)?.message ?? '' : 'The file with the key is gone.');
+    // Nothing depends on a key yet, so one that can't be opened is no loss. It is put away all the same if there is the least doubt about that.
+    try { if (notes.some(n => n.proved || n.kept) || list(this.dir, '', /\.sealed$/).length) for (const n of notes) writeAtomic(path.join(this.dir, `key-${n.check.slice(0, 8)}.json`), JSON.stringify(n, null, 1)); const key = new Key(); await this.keep(key); this.key = key; return { key, use: !earlier }; } catch (e) { this.why = (e as Error).message; return { key: null, use: false }; }
   }
   /** spare: it took what was kept for when the app's note of the safe is lost. */
   private async unlock(n: Note): Promise<{ key: Key; spare: boolean }> {
@@ -176,7 +179,7 @@ export class KeyRing {
 
   /** Someone has typed the recovery key. Throws in words for them. */
   async enter(text: string): Promise<Key> {
-    const key = Key.read(text), known = this.notes().find(n => n.check === key.check); if (foreign(this.dir, key) || !known && !begun(this.dir, key)) throw new Error('This is a recovery key, but not the one for this mail.');
+    const key = Key.read(text), known = this.notes().find(n => n.check === key.check); if (foreign(this.dir, key) || !known && !begun(this.dir, key) && !papers(this.dir).some(f => { try { return !!key.open(path.basename(f, '.sealed'), readFileSync(f)); } catch { return false; } })) throw new Error('This is a recovery key, but not the one for this mail.');
     // If this computer won't keep it, the mail can still be read until the app is closed.
     try { await this.keep(key, { proved: true, kept: known?.kept ?? new Date().toISOString() }); } catch (e) { this.why = (e as Error).message; }
     return this.key = key;
