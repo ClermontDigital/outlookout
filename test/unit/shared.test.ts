@@ -279,6 +279,14 @@ test('two mailboxes renew the one sign-in once, and signing in again brings both
   await until(async () => (await c.call<Account[]>('accounts.list')).filter(x => x.kind === 'graph').every(x => x.status.state === 'idle'), 'both to be back');
 });
 
+test('access that ends while messages are asked about together deletes none of them here', async t => {
+  const c = await connect(t), s = c.shared(INFO), keys = [1, 2, 3].map(n => s.box.add('inbox', { subject: `M${n}` })); t.after(() => s.provider.close()); await s.sync(); const before = c.store.stats().messages; assert.equal(before, 3);
+  // The list is read again from the top and is one short. Asked about that one, the server says it isn't there, as the mailbox has been shut at that very moment.
+  c.store.setFolderState(s.folder('inbox').id, { cursor: null, modseq: null, complete: false }); c.server.fail(/users\/.*messages\/delta/, r => ({ ...r, body: { ...r.body, value: r.body.value.filter((m: { id: string }) => m.id !== s.box.id(keys[1]!)) } }));
+  c.server.fail(/GET \/users\/.*\/messages\/[^/?]+\?\$select=parentFolderId$/, () => { s.rights.open = 'some'; return { status: 404, body: { error: { code: 'ErrorItemNotFound', message: 'x' } } }; });
+  await assert.rejects(s.sync(), (e: MailError) => e.kind === 'closed'); assert.equal(c.store.stats().messages, before);
+});
+
 test('the permission for shared mailboxes taken back: one’s own mailbox goes on, and signing in again doesn’t ask for it', async t => {
   const c = await start(t), { box } = c.server.share(INFO); box.add('inbox'); const a = await c.call<Account>('accounts.addShared', c.me, INFO), own = () => c.account('me@contoso.com'); await until(async () => c.subjects(a.id, 'inbox').length && (await own()).status.state === 'idle', 'both');
   for (const p of PERMISSIONS.shared) c.server.approved.delete(p); c.server.expireAccess(); c.server.add('inbox', { subject: 'Still here' }); await c.call('sync.now');
@@ -340,7 +348,7 @@ for (const backup of [false, true]) test(`with the index lost ${backup ? 'and th
 });
 
 test('removing an account closes its shared mailboxes in the same moment, so nothing in between can leave one behind', async t => {
-  const c = await connect(t), s = c.shared(INFO); s.box.add('inbox'); await s.sync(); const going = c.store.removeAccount(c.account);
+  const c = await connect(t), s = c.shared(INFO); s.box.add('inbox'); c.server.add('inbox'); await c.sync(); await s.sync(); const going = c.store.removeAccount(c.account);
   assert.deepEqual(c.store.accounts().map(a => a.kind), ['local'], 'also if Outlookout is stopped here'); await going; assert.equal(c.store.db.get<{ n: number }>("SELECT COUNT(*) n FROM accounts WHERE kind='graph'")!.n, 0);
 });
 
