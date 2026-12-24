@@ -15,7 +15,7 @@ It exists because people with busy mailboxes keep losing days to damaged `.ost` 
 
 Other computers: [Mac with an Intel chip](https://github.com/ClermontDigital/outlookout/releases/latest/download/Outlookout-Mac-x64.dmg) · [Windows on ARM](https://github.com/ClermontDigital/outlookout/releases/latest/download/Outlookout-Windows-arm64.exe) · [all releases](https://github.com/ClermontDigital/outlookout/releases). Your computer will [warn you the first time](#opening-it-the-first-time).
 
-> **Status: early (0.2).** Try it with sample mail first, and keep your existing mail program until you're comfortable. See [what isn't done yet](#not-done-yet).
+> **Status: early (0.3).** Try it with sample mail first, and keep your existing mail program until you're comfortable. See [what isn't done yet](#not-done-yet).
 
 ## Why the mail store is different
 
@@ -26,6 +26,7 @@ Other computers: [Mac with an Intel chip](https://github.com/ClermontDigital/out
 | You find out when it won't open | Every message has a checksum that is verified each time it's read |
 | Repair means running a tool, or deleting the file and starting again | Outlookout checks itself after a crash, restores or salvages what it needs, and downloads any gaps again |
 | Search breaks and has to be rebuilt by hand | The search index can be thrown away at any time and rebuilds itself |
+| Mail on the disk can be read by anyone who gets the file | Mail on the disk is encrypted, and opens by itself when you're signed in |
 
 The tests damage these files on purpose, and kill the app over and over in the middle of writing, on every change. [How it works](docs/ARCHITECTURE.md).
 
@@ -47,6 +48,7 @@ The tests damage these files on purpose, and kill the app over and over in the m
 - **Easy to read.** Text from 80% to 150% in every window, and keyboard shortcuts throughout.
 - **Keeps itself up to date.** New versions download in the background, are checked, and are installed when you close Outlookout. You can turn this off.
 - **Private.** No tracking, no ads, no Outlookout server. Remote pictures are blocked until you ask for them.
+- **Encrypted.** All mail on your computer is, and Windows or your Mac's keychain holds the key. Save the [recovery key](docs/RECOVERY.md) for the day you need a new computer.
 
 ## What it looks like
 
@@ -100,7 +102,6 @@ npm start       # your own mail
 
 - Colleagues' calendars, and public folders
 - Automatic replies for accounts that aren't Microsoft 365 or Outlook.com
-- Encrypting the mail on your disk, which is planned for the next version. Until then, use BitLocker or FileVault
 - Encrypted or signed mail (S/MIME)
 - On-premises Exchange (IMAP works if your server offers it)
 - Calendar and contacts for accounts that aren't Microsoft 365 stay on this computer, and meetings in them can't invite people

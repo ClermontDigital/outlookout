@@ -1,20 +1,19 @@
-**New in 0.2.0**
+**New in 0.3.0: your mail is encrypted on your computer**
 
-- **Shared mailboxes.** Open info@ or accounts@ next to your own mailbox, answer from its address, and see its calendar.
-- **Your organisation's address list.** Type part of a colleague's name to find them, even if they aren't in your contacts.
-- **Automatic replies** for when you're away, with a different text for people outside your organisation.
-- **Conversations.** Turn them on in the View tab to see messages that belong together as one row.
-- **Updates.** Outlookout now keeps itself up to date, and you can turn that off.
-- **A Solar Juice theme.**
-- **Fixed:** Enter could pick a suggestion that belonged to what you had typed before, so mail could go to somebody else. If you stay on 0.1.0, check the To line before you send.
-- **Fixed:** With Microsoft 365, a message over 3 MB could be shown as sent when it hadn't gone. This could happen when you chose *Send again* after the connection dropped, or when the disk was full. Now a message only counts as sent when there is a sent copy of it, and Outlookout asks you if it can't tell.
-- **Fixed:** When you had selected several messages and one of them was moved on another device, the selection could change to a message you hadn't chosen.
-- **Fixed:** Insert could mark a message as complete instead of flagging it.
-- **Fixed:** In the *Unread* list, the message you were reading could still look unread or disappear from the list, and messages you had already read could stay.
+- **Everything Outlookout keeps is encrypted**: messages, the message list, search, calendar, contacts, tasks and backups. Windows or your Mac's keychain holds the key, so your mail opens by itself when you're signed in to your computer.
+- **Damage shows at once.** Every 4 KB of a mail file now has its own seal. A disk fault or another program changing the file is noticed as soon as that part is read, and only the messages it hit are affected. Anything your mail server still has is downloaded again.
+- **Save your recovery key**: *Options → Security → Show recovery key*. You need it if Windows or macOS is installed again, a password is reset by an administrator, or you move your mail to another computer. Mail that is only on this computer can't be opened without it, and nobody can make a new one. [More about the recovery key](https://github.com/ClermontDigital/outlookout/blob/main/docs/RECOVERY.md).
+- **A way in without the app.** With the recovery key, a small script gets every readable message out of a mailbox as an ordinary `.eml` file.
 
-Shared mailboxes, the address list and automatic replies work with Microsoft 365. They need new permissions, which an administrator may have to approve: [Setting up Microsoft 365](https://github.com/ClermontDigital/outlookout/blob/main/docs/MICROSOFT-365.md). They have been tested against a stand-in for Microsoft's servers, and not yet with a real organisation. So try them with a test mailbox first.
+**What happens to the mail you have**
 
-**Mail on your disk isn't encrypted by Outlookout yet.** That is planned for the next version. Until then, use BitLocker or FileVault.
+- The first time you open 0.3.0, it only makes the key. Your mail is encrypted from the second time on, once Outlookout knows that your computer gives the key back. The message list is done as Outlookout opens, and the rest follows while you work.
+- It needs free disk space: about as much as your message list takes, and at least 1.2 GB for the rest. If there isn't enough, your mail stays as it was, and it's tried again later.
+- **You can't go back to 0.2.0 with the same mail.** 0.2.0 says that a newer version used the mailbox and changes nothing, and 0.3.0 opens it again.
+
+Encryption doesn't protect against programs that run as you, or against somebody using your computer while you're signed in. Attachments you open and mail you export aren't encrypted. Keep BitLocker or FileVault on as well.
+
+Microsoft 365 has been tested against a stand-in for Microsoft's servers, and not yet with a real organisation. So try it with a test mailbox first.
 
 **Download**
 
@@ -29,10 +28,9 @@ Shared mailboxes, the address list and automatic replies work with Microsoft 365
 - **Windows:** choose *More info*, then *Run anyway*.
 - **Mac:** open Outlookout once and close the warning. Then go to *System Settings → Privacy & Security*, scroll down, and choose *Open Anyway*.
 
-**From 0.2.0 on, Outlookout keeps itself up to date.** It gets new versions in the background and installs them when you close it. If you have 0.1.0, install this version over it by hand, once. Your mail and accounts stay.
+**If you have 0.2.0, it updates by itself** when you close it. If you have 0.1.0, install this version over it by hand, once. Your mail and accounts stay.
 
-- **Mac:** after an update your Mac may ask for the password you unlock it with, so that the new version can use your saved sign-in. Choose *Always Allow*. If you say no, your mail is still there, and you only have to sign in to your account again.
+- **Mac:** after an update your Mac may ask for the password you unlock it with, so that the new version can open your mail. Choose *Always Allow*. If you say no, Outlookout tells you that your mail is locked. Nothing is lost: choose *Try again*, or enter your recovery key.
 - **If this version doesn't start:** your mail is safe. Outlookout looks for a newer version that repairs it, and you can also get one from the [list of releases](https://github.com/ClermontDigital/outlookout/releases).
-- **You can't go back to 0.1.0 with the same mail.** This version keeps track of conversations in its mail index, and 0.1.0 can't open that. It says so and changes nothing, and 0.2.0 opens your mail again.
 
 To check that a file is the one built here, compare it with `SHA256SUMS.txt`, or run `gh attestation verify <file> --repo ClermontDigital/outlookout`.

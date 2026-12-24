@@ -1,6 +1,6 @@
 // The key to the mail, in the real app: a mailbox from before is encrypted, and one that this computer can't open waits for the recovery key without touching anything.
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -53,11 +53,14 @@ test('mail that this computer can\'t open waits for the recovery key, and nothin
   ({ app, page } = await open(data)); await until(async () => await mail(page) === 40); assert.equal(await title(page).count(), 0, 'and from then on by itself'); await app.close();
 });
 
-test('without the recovery key there is a way to begin again, and the locked mail is kept', async () => {
-  const data = before(), dir = path.join(data, 'Mail'); let { app, page } = await open(data); await until(async () => await mail(page) === 40); await app.close(); ({ app, page } = await open(data)); await until(async () => (await status(page)).state === 'on'); await app.close(); lose(data);
+test('without the recovery key there is a way to begin again, and the locked mail is kept and opens next to it', async () => {
+  const data = before(), dir = path.join(data, 'Mail'); let { app, page } = await open(data); await until(async () => await mail(page) === 40); const key = await call<string>(page, 'key.show'); await app.close(); ({ app, page } = await open(data)); await until(async () => (await status(page)).state === 'on'); await app.close(); lose(data);
   ({ app, page } = await open(data)); await title(page).waitFor(); await answers(app); await page.getByRole('button', { name: 'I don’t have the recovery key' }).click(); await page.getByRole('button', { name: 'Start with an empty mailbox…' }).click();
   await page.locator('.mw-main-window').waitFor(); assert.equal(await mail(page), undefined); assert.equal((await status(page)).state, 'on'); const old = readdirSync(dir).find(f => f.startsWith('locked-'))!; assert.ok(existsSync(path.join(dir, old, 'index.db'))); assert.ok(existsSync(path.join(dir, old, 'content/0001.db')) || readdirSync(path.join(dir, old, 'content')).length > 0);
-  await app.close(); ({ app, page } = await open(data)); await page.locator('.mw-main-window').waitFor(); await app.close();
+  await app.close(); ({ app, page } = await open(data)); await page.locator('.mw-main-window').waitFor();
+  // As docs/RECOVERY.md says: a copy of it in another folder, while the new mailbox is open.
+  const data2 = mkdtempSync(path.join(tmpdir(), 'outlookout-locked-')); made.push(data2); cpSync(path.join(dir, old), path.join(data2, 'Mail'), { recursive: true }); const two = await open(data2);
+  await two.page.getByLabel('Or enter your recovery key').fill(key); await two.page.getByRole('button', { name: 'Open my mail' }).click(); await until(async () => await mail(two.page) === 40); assert.equal(await mail(page), undefined); await two.app.close(); await app.close();
 });
 
 test('on Windows the mail opens even when the app has lost its note of how its safe is opened', { skip: process.platform !== 'win32' && 'only Windows has one' }, async () => {

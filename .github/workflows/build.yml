@@ -28,6 +28,8 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - run: npm run test:encrypted # the same once more, with every mailbox encrypted
+        if: success() || failure()
       - run: npm run build && node -e "require('electron')" && node --test --test-concurrency=2 --test-timeout=300000 "test/ui/*.test.ts" # each starts a whole app, several times, and three at once are too much for these machines
         if: success() || failure() # so one failing unit test does not hide what happens in the app
   package:
@@ -41,6 +43,7 @@ jobs:
         with: { node-version: 24, cache: npm }
       - run: npm ci
       - run: npm run dist:${{ matrix.target }}
+      - run: node scripts/check-package.mjs release 2
       # Install it the way people do, start it, and remove it again. It goes over 0.1.0, which can't update itself: whoever has that does this by hand.
       - name: Try the installer (Windows)
         if: matrix.target == 'win'

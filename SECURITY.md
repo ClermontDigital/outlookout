@@ -8,7 +8,8 @@ What we care most about: a message running code or reaching the app, mail or pas
 
 Good to know:
 
-- Passwords and sign-in tokens are encrypted by Windows (DPAPI) or the macOS Keychain. **Mail itself is not encrypted by Outlookout**; use BitLocker or FileVault, as you should for any mail program.
+- Passwords and sign-in tokens are encrypted by Windows (DPAPI) or the macOS Keychain. So is the key to the mail, and all mail on the disk is encrypted with that key. [How](docs/ARCHITECTURE.md#encryption), and [what it doesn't protect against](docs/RECOVERY.md#what-encryption-does-and-what-it-doesnt): above all programs that run as you, and somebody who uses the computer while you're signed in. Keep BitLocker or FileVault on as well.
+- Anyone who has the recovery key and a copy of the mail folder can read the mail. It's shown in *Options → Security* without asking for a password, because whoever is there can read the mail anyway.
 - Outlookout looks for a new version of itself once a day, and installs it when it's closed. It asks `github.com`, `githubusercontent.com` and `sigstore.github.io`, and sends nothing about you or your computer (like any website, they see its internet address). You can switch it off in *Options → General*.
 - A new version is only installed with proof from GitHub, through [Sigstore](https://www.sigstore.dev), that this repository's own Build workflow made it from the `main` branch, and only if it's newer than any seen before. Changing the files of a release, or standing between a computer and GitHub, isn't enough to get something installed. It can hold a new version up, though.
 - Finding server settings for a new account may ask Mozilla's public directory about your address's domain, never the address itself.

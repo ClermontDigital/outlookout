@@ -20,28 +20,44 @@ Three kinds of file, each with a different job (`src/engine/store`):
 
 | File | Holds | If it's damaged |
 |---|---|---|
-| `mail.db` | Folders, message headers, flags, drafts, calendar, contacts, and changes waiting to be sent | Restored from the newest good backup, then topped up from the content files |
+| `index.db` | Folders, message headers, flags, drafts, calendar, contacts, and changes waiting to be sent | Restored from the newest good backup, then topped up from the content files |
 | `content/0001.db`, `0002.db`… | The messages themselves, compressed, each with a SHA-256 checksum. A new file starts at about 1 GB | Everything still readable is copied out; the rest is downloaded again |
 | `search.db` | Full-text index | Deleted and rebuilt |
-| `profile.json`, `calendar.json` | Second copies of accounts, folders, rules and settings, and of the calendar, contacts and tasks kept only on this computer | Written again from the index |
+| `profile.sealed`, `calendar.sealed` | Second copies of accounts, folders, rules and settings, and of the calendar, contacts and tasks kept only on this computer | Written again from the index |
 
-The first three are SQLite databases in write-ahead-log mode. The first two use `synchronous=FULL` and, on macOS, `fullfsync`, because an ordinary sync there leaves data in the drive's own cache.
+The first three are SQLite databases in write-ahead-log mode, and all of them are [encrypted](#encryption). The first two use `synchronous=FULL` and, on macOS, `fullfsync`, because an ordinary sync there leaves data in the drive's own cache.
 
 Rules the code keeps to:
 
 1. **Content before reference.** A message's content is on disk before the index mentions it. A crash in between leaves an unused copy, never a message that points at nothing.
-2. **One owner.** Files are opened with an exclusive lock, so a second copy of Outlookout can't write to them.
+2. **One owner.** Files are opened with an exclusive lock, so a second copy of Outlookout can't write to them. `mail.db` is held open for the same reason: it was the index before 0.3.0, and is now an almost empty file that tells older versions to leave this mailbox alone.
 3. **Local disk only.** Mail lives in `%LOCALAPPDATA%\Outlookout` or `~/Library/Application Support/Outlookout`, never the roaming profile, which may be a network share.
 4. **Check after a crash.** A normal exit leaves a marker. If it's missing, the index is checked before use.
 5. **Only proven damage starts a repair.** That means SQLite reporting a corrupt file, or a checksum that doesn't match. A full disk, a locked file or a refused permission is *not* damage: everything stays where it is and is tried again. Nor is a missing content file, which an antivirus program may have taken: Outlookout says so, fetches what a server also has, keeps every reference, and reads the file again when it's back. Its number is never reused.
 6. **Nothing is given up before its replacement is safe.** The old file is set aside only once the restored one is recorded on disk, so a crash during a repair just means repairing again. Repairs run while the app is in use.
 7. **Backups are proved.** Every backup gets a full integrity check before it's kept. Because it's a page-for-page copy, that checks the live index too.
 8. **Damaged files are kept.** They're moved to `quarantine/`. Damaged content files stay there; of damaged indexes, the newest few are kept.
-9. **The content files can rebuild the index.** Each item records its account, folder and state, and accounts, folders, rules, contact groups and settings are also kept in `profile.json`; what is in the calendar, contacts and tasks only here is in `calendar.json`. Unsent mail comes back as a draft, never as something that might be sent twice. A content file that wasn't there during a rebuild is gone through when it turns up.
+9. **The content files can rebuild the index.** Each item records its account, folder and state, and accounts, folders, rules, contact groups and settings are also kept in `profile.sealed`; what is in the calendar, contacts and tasks only here is in `calendar.sealed`. Unsent mail comes back as a draft, never as something that might be sent twice. A content file that wasn't there during a rebuild is gone through when it turns up.
 10. **No message can stop the app twice.** Messages being read are noted on disk (`careful.ts`). One that crashes or hangs the engine is left alone from then on, and shown as unreadable.
 11. **A removed account is really removed**, from the index, the content files, the search index and the backups. The exception is a damaged file already in `quarantine/`, which can still hold its mail.
 
 What this can't protect: mail that exists *only* on this computer and sits in the exact part of a disk that failed. Synced mail is downloaded again; imported archives should be backed up like any other files.
+
+## Encryption
+
+Everything in the mail folder that says anything about the mail is encrypted (`store/keys.ts`, `db.ts`, `sealing.ts`). [Your recovery key](RECOVERY.md) is about what that means for people.
+
+- **Every page is sealed.** SQLite comes from [SQLite3 Multiple Ciphers](https://github.com/utelle/SQLite3MultipleCiphers), and each page of 4 KB is encrypted with ChaCha20 and has a Poly1305 tag. So a page that has changed on the disk is noticed when it's read, before anything is done with what's on it. Ordinary SQLite only notices damage that breaks its own structure.
+- **One secret for each mailbox**, 160 random bits. Every file has a key of its own, worked out from the secret and the file's name with HKDF, so a page from one file can't pass for a page of another. The recovery key is the secret itself in letters, with four more that find typing mistakes.
+- **`key.json` holds the secret**, locked by the computer's safe (`safeStorage`: DPAPI on Windows, the keychain on a Mac), in three places: the mail folder, `backup/` and `content/`. On Windows the app's own note of how that safe is opened is kept with it, because losing `Local State` must not mean losing the mail (`src/main/safe.ts`).
+- **A key has to prove itself first.** A mailbox that is there already is only encrypted once a later start of the app has opened its key. Whatever is wrong with the safe then shows before anything depends on it. Without a safe the mail stays as it was, and Options says so.
+- **Getting there costs no downtime and no trust.** The index is encrypted at the start, under another name, and takes the old one's place in one step. The content files follow one by one while the app is in use. Each item is checked against its checksum on the way, and the old file is used until the new one is complete. `test/unit/sealed.test.ts` kills the app before every single change it makes to the disk.
+- **A key that can't be opened is not damage.** `Locked` stops everything before a single file has been touched, and the window asks for the recovery key. So does a key that belongs to other mail.
+- **Damage stays small.** One wrong byte would make a whole page unreadable, with everything on it. So a content file that is known to be damaged is read without checking the tags: every item has a checksum of its own, and only the item that was hit is lost. If the first page is hit, which SQLite needs for opening the file, it's made again (`firstpage.ts`).
+- **Small files** (`*.sealed`) use AES-256-GCM, and so do files in `quarantine/`, in pieces of 1 MB.
+- **Not encrypted:** `key.json`, which only says which key it is, the marks for a clean exit, and file names. File sizes and dates show roughly how much mail there is and when it came.
+
+`scripts/open-mailbox.ts` gets the mail out with nothing but the content files and the recovery key.
 
 ## Folders, copies and search
 
