@@ -94,6 +94,14 @@ test('when it can’t be opened any more, its mail is still here and the reason 
   await instead('accounts.list', null); await page.reload(); await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor();
 });
 
+test('what the server wouldn’t keep is said to be only here, and closing counts it', async () => {
+  await add(); await page.locator(`[data-key="f:${(await folder('inbox')).id}"]`).click(); const row = page.locator('.mw-row', { hasText: 'Levels for a new sandpit' }); await row.waitFor(); const id = Number((await row.getAttribute('id'))!.replace(/\D/g, ''));
+  await instead('messages.get', { ...await call<object>('messages.get', id), onlyHere: 'Microsoft 365 doesn’t let files of 3 MB or more be kept in a shared mailbox.' }); await page.locator('.mw-row', { hasText: 'Where does our boundary run?' }).click(); await row.click();
+  await page.getByText('This message couldn’t be saved on the server, so it’s only on this computer. Microsoft 365 doesn’t let files of 3 MB or more be kept in a shared mailbox.').waitFor(); await shot('only-here'); await instead('messages.get', null);
+  await instead('accounts.unsaved', { mail: 1, kept: 2, changes: 1 }); await root('Enquiries').click({ button: 'right' }); await page.getByRole('menuitem', { name: 'Close this mailbox…' }).click();
+  await page.getByText('You would lose 1 message that hasn’t been sent yet, 2 drafts or messages kept only on this computer and 1 change that hasn’t reached the server yet.').waitFor(); await shot('close-counts'); await page.getByRole('button', { name: 'Cancel' }).last().click(); await instead('accounts.unsaved', null);
+});
+
 test('the permission is explained first, and every step can be left', async () => {
   await close(); await instead('accounts.can', 'ask'); await instead('accounts.allow', 'wait'); await root(WORK).click({ button: 'right' }); await page.getByRole('menuitem', { name: 'Open shared mailbox…' }).click(); await dialog('Open a shared mailbox').getByLabel('Address of the shared mailbox').fill(SHARED); await page.keyboard.press('Enter');
   const d = dialog('One more permission'); await d.getByText('Microsoft asks for your permission once more').waitFor(); await shot('permission'); await d.getByRole('button', { name: 'Sign in with Microsoft' }).click(); await d.getByText('Finish signing in in your browser').waitFor(); await d.getByRole('button', { name: 'Cancel' }).click(); assert.ok((await asked()).includes('accounts.cancelSignIn'));
