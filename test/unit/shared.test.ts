@@ -104,6 +104,17 @@ test('it stays out of All Inboxes, notifications, reminders, the to-do list and 
   await c.call('messages.setFlag', [m.id], 1, { remindAt: Date.now() - 1000 }); assert.deepEqual((await c.call<{ subject: string }[]>('reminders.list')).map(r => r.subject), ['Sale on ladders'], 'but a reminder somebody sets here is theirs');
 });
 
+test('with conversations: an answer from it joins the question, also once the server has its own copy, and closing it takes all of that away', async t => {
+  const c = await start(t), { box } = c.server.share(INFO); await c.call('settings.set', { conversations: true }); const a = await c.call<Account>('accounts.addShared', c.me, INFO), inbox = await c.folder(a.id, 'inbox');
+  const list = (folder: number | 'inboxes') => c.s.page({ folder, filter: 'all', sort: 'date', desc: true, conversations: true, others: true }, 0, 9).map(m => [m.subject, m.conversation?.ids.length ?? 1, m.conversation?.others ?? 0, m.conversation?.unread ?? Number(!m.isRead)]);
+  for (const s of [box, c.server]) { s.add('inbox', { subject: 'Hours?', conversationId: 'conv-1', internetMessageId: '<q1@fabrikam.com>' }); s.add('inbox', { subject: 'RE: Hours?', conversationId: 'conv-1', internetMessageId: '<q2@fabrikam.com>', receivedDateTime: new Date(Date.now() + 1000).toISOString() }); }
+  await c.call('sync.now'); await until(() => c.s.grouping.ready && c.subjects(a.id, 'inbox').length === 2 && c.subjects(c.me, 'inbox').length === 2, 'both'); assert.deepEqual([list(inbox.id), list('inboxes')], [[['RE: Hours?', 2, 0, 2]], [['RE: Hours?', 2, 0, 2]]]);
+  const q = c.s.page({ folder: inbox.id, filter: 'all', sort: 'date', desc: true }, 0, 1)[0]!, d = await c.call<Draft>('compose.create', { mode: 'reply', sourceId: q.id }); await c.call('compose.save', { ...d, html: '<p>From nine</p>' }); await c.call('compose.send', d.id); await until(() => box.in('sentitems').length === 1 && c.subjects(a.id, 'sent').length === 1 && !c.s.pendingOps(a.id), 'the answer');
+  await c.call('sync.now'); await until(async () => (await c.account()).status.state === 'idle', 'another round'); assert.deepEqual([list(inbox.id), list('inboxes')], [[['RE: Hours?', 2, 1, 2]], [['RE: Hours?', 2, 0, 2]]]);
+  await c.call('messages.setRead', c.s.ids({ folder: inbox.id, filter: 'all', sort: 'date', desc: true, conversations: true }, 0, 9), true); await until(() => box.in('inbox').every(m => m.props.isRead), 'the marks'); assert.deepEqual([(await c.folder(a.id, 'inbox')).unread, (await c.folder(c.me, 'inbox')).unread], [0, 2]); assert.ok(c.server.in('inbox').every(m => !m.props.isRead));
+  await c.call('accounts.remove', a.id); assert.deepEqual([list(inbox.id), list('inboxes')], [[], [['RE: Hours?', 2, 0, 2]]]); assert.equal(c.s.db.get<{ n: number }>('SELECT COUNT(*) n FROM grouped WHERE id NOT IN (SELECT id FROM messages)')!.n, 0);
+});
+
 test('contacts and tasks can’t be kept in it', async t => {
   const c = await start(t); c.server.share(INFO); const a = await c.call<Account>('accounts.addShared', c.me, INFO);
   assert.deepEqual(ownAccounts(await c.call<Account[]>('accounts.list')).filter(x => x.kind === 'graph').map(x => x.id), [c.me]);

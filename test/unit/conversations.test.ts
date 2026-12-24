@@ -111,6 +111,17 @@ test('conversations stay within an account, and a copy in another one joins what
   s.copy([2], a.inbox); assert.deepEqual(sets(s, `account_id='${a.id}'`), ['a b b']); verify(s, [a.inbox, b.inbox, 'inboxes']);
 });
 
+test('a shared mailbox has conversations of its own, which aren’t in All Inboxes and go when it is closed', async t => {
+  const s = opened(t), a = account(s, 'graph'), id = s.addAccount({ kind: 'graph', email: 'info@contoso.com', name: 'Info', config: { sharedFrom: a.id } }), inbox = s.role(id, 'inbox').id, sent = s.role(id, 'sent').id;
+  const c = (id: string, at: number, x: Partial<RemoteMessage> = {}) => mail(id, at, { conversation: 'AAQ1', ...x }), unread = (f: number) => s.folders().find(x => x.id === f)!.unread, of = (f: number | 'inboxes', x: Partial<MessageQuery> = {}) => page(s, q(f, x)).map(m => [m.accountId === a.id ? 'mine' : 'shared', m.conversation?.ids.length ?? 1, m.conversation?.others ?? 0]);
+  // The same mail went to both, and is one conversation in each.
+  s.upsert(a.inbox, [c('a', 1), c('b', 2, { isRead: false })]); s.upsert(inbox, [c('a', 1), c('b', 2, { isRead: false }), c('d', 4, { isRead: false }), c('z', 5, { conversation: 'AAQ2' })]); s.upsert(sent, [c('e', 3)]);
+  const all = [a.inbox, inbox, sent, 'inboxes'] as const; verify(s, [...all]); assert.deepEqual([of(inbox), of(a.inbox), of('inboxes')], [[['shared', 1, 0], ['shared', 3, 1]], [['mine', 2, 0]], [['mine', 2, 0]]]); assert.deepEqual([unread(inbox), unread(a.inbox)], [2, 1]);
+  const whole = page(s, q(inbox))[1]!.conversation!; verify(s, [...all], [whole.id]); s.setRead(whole.ids, true); assert.deepEqual([unread(inbox), unread(a.inbox)], [0, 1]); assert.deepEqual([of(inbox, { filter: 'unread' }), of('inboxes', { filter: 'unread' })], [[], [['mine', 1, 0]]]); verify(s, [...all]);
+  await s.removeAccount(id); verify(s, [a.inbox, 'inboxes']); assert.deepEqual(of('inboxes'), [['mine', 2, 0]]);
+  for (const table of ['conversations', 'conversation_counts']) assert.equal(s.db.get<{ n: number }>(`SELECT COUNT(*) n FROM ${table} WHERE n>0 AND folder_id NOT IN (SELECT id FROM folders)`)!.n, 0, table);
+});
+
 test('nobody can make a conversation endless, or new mail slow, by giving everything the same id', t => {
   const s = opened(t), a = account(s), same = (k: number) => mail('same', k % 5000, { remoteId: `n${k}`, inReplyTo: ref('same')[0], references: Array(500).fill('<same@contoso.com>') });
   const changes = () => s.db.get<{ n: number }>('SELECT total_changes() n')!.n, work: number[] = [];
