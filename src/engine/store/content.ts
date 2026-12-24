@@ -106,7 +106,7 @@ export class ContentStore {
     if (!create && !there) return null;
     let db: Db | null = null;
     // Read all the same, a damaged first page can say anything, even that the file is from a later SQLite.
-    try { db = new Db(this.file(n), { incremental: true, cache: 4000, lock: this.lock(n), lenient }); db.exec(TABLE); }
+    try { db = new Db(this.file(n), { incremental: true, cache: 4000, lock: this.lock(n), lenient, plain: true }); db.exec(TABLE); }
     catch (e) { db?.close(); throw lenient && codeOf(e) === 1 ? Object.assign(new Error((e as Error).message), { errcode: 11 }) : e; }
     this.open.set(n, { db, lenient });
     for (const k of this.open.keys()) { if (this.open.size <= OPEN_FILES) break; this.shut(k); }

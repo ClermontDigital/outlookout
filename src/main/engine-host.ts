@@ -2,7 +2,7 @@ import { app, utilityProcess, safeStorage, shell, type UtilityProcess } from 'el
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import type { OutlookoutEvent } from '../shared/types.ts';
-import { noteOfSafe, openWithNote } from './safe.ts';
+import { markedKey, markKey, noteOfSafe, notKey, openWithNote } from './safe.ts';
 
 type Reply = { id: number; ok: true; value: unknown } | { id: number; ok: false; error: string };
 type FromEngine =
@@ -104,16 +104,16 @@ export class EngineHost extends EventEmitter {
         value = safeStorage.encryptString(String(m.value)).toString('base64');
       } else if (m.what === 'decrypt') {
         if (process.platform === 'darwin' && (this.refused ||= !safeStorage.isEncryptionAvailable())) throw new Error('Your Mac didn\'t let Outlookout read its saved sign-in. Open Outlookout again and choose Always Allow, or sign in again here.');
-        try { value = safeStorage.decryptString(Buffer.from(String(m.value), 'base64')); } catch { throw new Error('The saved sign-in can\'t be read on this computer any more. Please sign in again.'); }
+        try { value = notKey(safeStorage.decryptString(Buffer.from(String(m.value), 'base64'))); } catch { throw new Error('The saved sign-in can\'t be read on this computer any more. Please sign in again.'); }
       }
       else if (m.what === 'lock-key') {
         if (!safeStorage.isEncryptionAvailable()) throw new Error(process.platform === 'darwin' ? 'Your Mac didn\'t let Outlookout keep the key to your mail in its keychain. Quit Outlookout, open it again, and choose Always Allow when your Mac asks.' : 'This computer has no secure place to keep the key to your mail.');
-        value = safeStorage.encryptString(String(m.value)).toString('base64');
+        value = safeStorage.encryptString(markKey(String(m.value))).toString('base64');
       } else if (m.what === 'open-key') {
         if (!safeStorage.isEncryptionAvailable()) throw new Error(process.platform === 'darwin' ? 'Your Mac didn\'t let Outlookout use the key to your mail. Try again, and choose Always Allow when your Mac asks.' : 'Windows didn\'t let Outlookout use the key to your mail.');
-        try { value = safeStorage.decryptString(Buffer.from(String(m.value), 'base64')); } catch { throw new Error('This computer can\'t open the key to your mail any more. That can happen when a password was reset, or when the mail was copied here from another computer.'); }
+        try { value = markedKey(safeStorage.decryptString(Buffer.from(String(m.value), 'base64'))); } catch { throw new Error('This computer can\'t open the key to your mail any more. That can happen when a password was reset, or when the mail was copied here from another computer.'); }
       } else if (m.what === 'spare') value = noteOfSafe(app.getPath('userData'));
-      else if (m.what === 'open-key-with') { const [locked, note] = m.value as [string, string]; value = await openWithNote(locked, note); }
+      else if (m.what === 'open-key-with') { const [locked, note] = m.value as [string, string]; value = markedKey(await openWithNote(locked, note)); }
       else if (m.what === 'open-url') {
         const url = new URL(String(m.value));
         if (url.protocol !== 'https:') throw new Error('Refusing to open that address');

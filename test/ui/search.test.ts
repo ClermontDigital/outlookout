@@ -61,6 +61,11 @@ test('dates and folders are suggested while they are typed', async () => {
   for (const n of await page.locator('.mw-in').allTextContents()) assert.equal(n, 'Sent Items');
 });
 
+test('what was searched for is offered again, and kept with the mail rather than in the window', async () => {
+  await search('Riverbend'); await page.keyboard.press('Enter'); await results(); await page.keyboard.press(`${MOD}+e`); await page.keyboard.press('Escape'); await page.keyboard.press(`${MOD}+e`);
+  await page.getByRole('option', { name: 'Riverbend', exact: true }).first().waitFor(); assert.equal((await call<string[]>('searches.list'))[0], 'Riverbend'); assert.equal(await page.evaluate(() => JSON.stringify({ ...localStorage }).includes('Riverbend')), false);
+});
+
 test('something it can\'t read is named, with the rest still searched for', async () => {
   await search('bridge received:lately'); await results(); await page.locator('.mw-list-note', { hasText: '“lately” isn\'t a date Outlookout can read, so it was left out.' }).waitFor(); await shot('search-note');
   await page.getByRole('button', { name: 'Clear search' }).click();

@@ -157,6 +157,8 @@ export class MailStore {
   categories(): T.Category[] { return JSON.parse(this.kv('categories') ?? 'null') ?? DEFAULT_CATEGORIES; }
   setCategories(c: T.Category[]) { this.setKv('categories', JSON.stringify(c)); this.saveProfile(); }
   groups(): T.ContactGroup[] { return JSON.parse(this.kv('groups') ?? '[]'); }
+  searches(): string[] { return JSON.parse(this.kv('searches') ?? '[]') as string[]; }
+  noteSearch(text: string): string[] { const s = text.trim().slice(0, 300), all = [s, ...this.searches().filter(x => x !== s)].filter(Boolean).slice(0, 8); this.setKv('searches', JSON.stringify(all)); return all; }
   setGroups(g: T.ContactGroup[]) { this.setKv('groups', JSON.stringify(g)); this.saveProfile(); this.onChange({ contacts: true }); }
 
   /** Accounts, folders and settings in a small readable file, so even total loss of the index doesn't mean setting up again. */

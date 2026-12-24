@@ -155,6 +155,9 @@ export interface EngineApi {
   'rules.run': (id: number, folderId: number) => number;
   'categories.list': () => T.Category[];
   'categories.save': (c: T.Category[]) => void;
+  /** What was searched for, newest first. Kept with the mail, because it says as much about people. */
+  'searches.list': () => string[];
+  'searches.add': (text: string) => string[];
 
   'settings.get': () => T.Settings;
   'settings.set': (patch: Partial<T.Settings>) => T.Settings;

@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { kindOf, type Lock } from './db.ts';
+import { isStub, kindOf, type Lock } from './db.ts';
 import { writeAtomic } from './files.ts';
 
 const LETTERS = '0123456789ABCDEFGHJKMNPQRSTVWXYZ', SIZE = 20, SEAL = Buffer.from('OUTLOOKOUT-1\n');
@@ -51,24 +51,30 @@ export class Key {
   }
 }
 
-/** Small files that are read and written in one piece. With a key they are sealed, and what was there before anyone could read is taken away. */
+/** Small files that are read and written in one piece. With a key they are sealed, and a file that isn't is never read: anybody could have put it there. */
 export class Cabinet {
   private dir: string; private key: Key | null;
   constructor(dir: string, key: Key | null) { this.dir = dir; this.key = key; }
   private at(name: string, sealed: boolean) { return path.join(this.dir, name + (sealed ? '.sealed' : '.json')); }
-  has(name: string) { return existsSync(this.at(name, true)) || existsSync(this.at(name, false)); }
+  has(name: string) { return existsSync(this.at(name, !!this.key)); }
   /** Null if there is none. */
   read(name: string): string | null {
-    const get = (sealed: boolean) => { try { return readFileSync(this.at(name, sealed)); } catch (e) { if ((e as { code?: string }).code === 'ENOENT') return null; throw e; } };
-    const b = this.key && get(true); return b ? this.key!.open(name, b).toString() : get(false)?.toString() ?? null;
+    let b: Buffer; try { b = readFileSync(this.at(name, !!this.key)); } catch (e) { if ((e as { code?: string }).code === 'ENOENT') return null; throw e; }
+    return (this.key ? this.key.open(name, b) : b).toString();
   }
+  remove(name: string) { for (const sealed of [true, false]) rmSync(this.at(name, sealed), { force: true }); }
   write(name: string, text: string) { writeAtomic(this.at(name, !!this.key), this.key ? this.key.seal(name, Buffer.from(text)) : text); if (this.key) rmSync(this.at(name, false), { force: true }); }
   /** What is there makes no sense, and may still be of use to somebody. */
   setAside(name: string) { for (const sealed of [true, false]) try { renameSync(this.at(name, sealed), `${this.at(name, sealed)}.damaged`); } catch { /* it isn't there, or stays until it is written again */ } }
-  /** Seal what was written before there was a key. */
+  private open() { return readdirSync(this.dir).flatMap(f => { const name = /^(\w+)\.json$/.exec(f)?.[1]; return name && name !== 'key' ? [name] : []; }); }
+  /** Seal copies of what was written before there was a key. Only while a mailbox is being encrypted. */
+  adopt() { if (this.key) for (const name of this.open()) writeAtomic(this.at(name, true), this.key.seal(name, readFileSync(this.at(name, false)))); }
+  /** Leave nothing behind that anyone can read, not even what a crash left half written. */
   close() {
     if (!this.key) return;
-    for (const f of readdirSync(this.dir)) { const name = /^(\w+)\.json$/.exec(f)?.[1]; if (name && name !== 'key' && !existsSync(this.at(name, true))) this.write(name, readFileSync(path.join(this.dir, f), 'utf8')); else if (name && name !== 'key') rmSync(path.join(this.dir, f), { force: true }); }
+    for (const f of readdirSync(this.dir)) if (/^\w+\.json\.\d+\.tmp$/.test(f) && !f.startsWith('key.')) rmSync(path.join(this.dir, f), { force: true });
+    // One without a sealed copy was never ours to use. It is kept, sealed, in case somebody wants to look.
+    for (const name of this.open()) if (this.has(name)) rmSync(this.at(name, false), { force: true }); else renameSync(this.at(name, false), `${this.at(name, false)}.damaged`);
   }
 }
 
@@ -79,6 +85,8 @@ function sealed(dir: string, key: Key | null): ReturnType<typeof kindOf>[] {
   // One that can't be looked into just now says nothing, and is no reason to stop.
   return files.map(([f, name]) => { try { return kindOf(f, key?.lock(name) ?? null); } catch { return 'none'; } }).filter(k => k === 'sealed' || k === 'other');
 }
+/** Whether something in this mailbox is encrypted with this key. Then nothing from before there was a key can still be waiting to be. */
+export const begun = (dir: string, key: Key) => sealed(dir, key).includes('sealed');
 /** Whether this is plainly not the key of this mailbox. One file on its own may have lost its beginning, but not all of them. */
 export const foreign = (dir: string, key: Key) => { const kinds = sealed(dir, key); return kinds.length > 1 && !kinds.includes('sealed'); };
 
@@ -118,15 +126,18 @@ export class KeyRing {
   /** Called again once all folders are there, so that each has its copy. */
   spread() { if (this.note) for (const f of this.places()) if (!existsSync(f)) try { writeAtomic(f, JSON.stringify(this.note, null, 1)); } catch { /* next time */ } }
 
-  /** Whether nothing has been kept here yet. */
-  private get empty() { return !['mail.db', 'index.db', 'profile.json', 'profile.sealed', 'content', 'backup', 'quarantine'].some(f => existsSync(path.join(this.dir, f))); }
+  /** Whether there is mail here from before there was a key. */
+  private get older() {
+    const has = (d: string, re: RegExp) => { try { return readdirSync(path.join(this.dir, d)).some(f => re.test(f)); } catch { return false; } };
+    return has('', /^(profile|calendar)\.json$/) || has('content', /^\d+\.db$/) || has('backup', /^mail-\d+\.db$/) || existsSync(path.join(this.dir, 'mail.db')) && !isStub(path.join(this.dir, 'mail.db'));
+  }
 
   /**
    * The key, and whether the mailbox may be encrypted with it by now. Null if this computer can't keep one.
    * fresh: the app itself has just started, so what opens the key now is what was written down before.
    */
   async open(fresh: boolean): Promise<{ key: Key | null; use: boolean }> {
-    const { empty } = this, needed = existsSync(path.join(this.dir, 'index.db')) || sealed(this.dir, null).length > 0, notes = this.notes(); let trouble: unknown = null;
+    const { older } = this, needed = existsSync(path.join(this.dir, 'index.db')) || sealed(this.dir, null).length > 0, notes = this.notes(); let trouble: unknown = null;
     for (const n of notes) {
       const { key, spare } = await this.unlock(n).catch(e => { trouble = e; return { key: null, spare: false }; }); if (!key) continue;
       if (foreign(this.dir, key)) { trouble = new Error('The key that is kept here belongs to other mail.'); continue; }
@@ -134,11 +145,11 @@ export class KeyRing {
       // The app has another safe now than when this was locked, so it is locked again with that one.
       if (spare) await this.keep(key, { made: n.made, kept: n.kept, proved: note.proved }).catch(e => { console.error('the key could not be locked again', (e as Error).message); this.save(note); });
       else await this.refresh().catch(() => {}); // it may not have been written down yet when the key was made
-      return { key, use: needed || empty || !!note.proved };
+      return { key, use: needed || !older || !!note.proved };
     }
     if (needed) throw new Locked(notes.length ? (trouble as Error)?.message ?? '' : 'The file with the key is gone.');
     // Nothing depends on a key yet, so one that can't be opened is no loss.
-    try { const key = new Key(); await this.keep(key); this.key = key; return { key, use: empty }; } catch (e) { this.why = (e as Error).message; return { key: null, use: false }; }
+    try { const key = new Key(); await this.keep(key); this.key = key; return { key, use: !older }; } catch (e) { this.why = (e as Error).message; return { key: null, use: false }; }
   }
   /** spare: it took what was kept for when the app's note of the safe is lost. */
   private async unlock(n: Note): Promise<{ key: Key; spare: boolean }> {

@@ -62,14 +62,26 @@ export function kindOf(file: string, lock: Lock | null): 'none' | 'plain' | 'sea
   return 'none';
 }
 
+/** The version that mail.db claims to have once the mail is in index.db, higher than any index will ever have. */
+export const STUB = 1_000_000;
+export function isStub(file: string): boolean { const b = Buffer.alloc(4), fd = openSync(file, 'r'); try { return readSync(fd, b, 0, 4, 60) === 4 && b.readUInt32BE() === STUB; } finally { closeSync(fd); } }
+
 /** In the packaged app the library is a file beside this one, and outside the archive with everything else: the system can't load it from in there. */
 const native = process.env.OUTLOOKOUT_BUNDLED ? { nativeBinding: path.join(__dirname.replace(/app\.asar(?=[\\/]|$)/, 'app.asar.unpacked'), `sqlite-${process.platform}-${process.arch}.node`) } : {};
 const quoted = (lock: Lock | null) => lock ? `'raw:${lock.key}${lock.mark}'` : "''";
-/** Open a file as it is: encrypted if it is, and a new one if there is a key to encrypt it with. */
-export function openRaw(file: string, lock: Lock | null, { lenient, ...opts }: { readonly?: boolean; timeout?: number; /** Read encrypted pages that are damaged as well. Only for saving what is still right in them, where that can be checked by other means. */ lenient?: boolean } = {}): Sqlite.Database {
+/**
+ * Open a file, and make it encrypted if it is new and there is a key. With a key, a file that anyone can read counts as damaged: it isn't what
+ * was written here, and somebody may have put it there so that the mail that goes into it can be read.
+ */
+export function openRaw(file: string, lock: Lock | null, { lenient, plain, ...opts }: { readonly?: boolean; timeout?: number; /** It may be from before there was a key, and is then used as it is. */ plain?: boolean; /** Read encrypted pages that are damaged as well. Only for saving what is still right in them, where that can be checked by other means. */ lenient?: boolean } = {}): Sqlite.Database {
   const raw = new Sqlite(file, { timeout: 4000, ...opts, ...native });
   // The key comes before anything else, and the first thing that is read shows whether it is the right one.
-  try { if (lock && file !== ':memory:' && kindOf(file, lock) !== 'plain') raw.exec(`PRAGMA cipher='chacha20'; ${lenient ? 'PRAGMA hmac_check=0; ' : ''}PRAGMA key=${quoted(lock)}`); return raw; } catch (e) { raw.close(); throw e; }
+  try {
+    if (!lock || file === ':memory:') return raw;
+    if (kindOf(file, lock) !== 'plain') raw.exec(`PRAGMA cipher='chacha20'; ${lenient ? 'PRAGMA hmac_check=0; ' : ''}PRAGMA key=${quoted(lock)}`);
+    else if (!plain) throw Object.assign(new Error('It is not encrypted, though everything here should be'), { errcode: 26 });
+    return raw;
+  } catch (e) { raw.close(); throw e; }
 }
 
 export class Db {
@@ -78,9 +90,9 @@ export class Db {
   private statements = new Map<string, Sqlite.Statement<unknown[]>>();
   private depth = 0;
 
-  constructor(file: string, opts: { shared?: boolean; incremental?: boolean; /** in KB */ cache?: number; lock?: Lock | null; lenient?: boolean } = {}) {
+  constructor(file: string, opts: { shared?: boolean; incremental?: boolean; /** in KB */ cache?: number; lock?: Lock | null; lenient?: boolean; plain?: boolean } = {}) {
     this.file = file;
-    this.raw = openRaw(file, opts.lock ?? null, { lenient: opts.lenient });
+    this.raw = openRaw(file, opts.lock ?? null, { lenient: opts.lenient, plain: opts.plain });
     try {
       // One owner at a time. A second copy of the app, or a backup tool, can't write behind our back.
       if (!opts.shared) this.raw.exec('PRAGMA locking_mode=EXCLUSIVE');
@@ -104,7 +116,7 @@ export class Db {
     return s;
   }
   /** Have another file open beside this one, under a name. Null: only in memory. */
-  attach(file: string | null, name: string, lock: Lock | null) { this.raw.prepare(`ATTACH DATABASE ? AS ${name} KEY ${quoted(file !== null && lock && kindOf(file, lock) !== 'plain' ? lock : null)}`).run(file ?? ':memory:'); }
+  attach(file: string | null, name: string, lock: Lock | null) { this.raw.prepare(`ATTACH DATABASE ? AS ${name} KEY ${quoted(file === null ? null : lock)}`).run(file ?? ':memory:'); }
   exec(sql: string) { this.raw.exec(sql); }
   run(sql: string, ...p: Param[]) { const r = this.prepare(sql, p).run(...p); return { changes: r.changes, lastInsertRowid: Number(r.lastInsertRowid) }; }
   get<T = Row>(sql: string, ...p: Param[]): T | undefined { return this.prepare(sql, p).get(...p) as T | undefined; }

@@ -13,3 +13,5 @@ export const { get: getUi, set: setUi, use: useUi } = store;
 
 export function recall<T>(key: string, or: T): T { try { return JSON.parse(localStorage.getItem(`outlookout.${key}`) ?? '') as T; } catch { return or; } }
 export function remember(key: string, value: unknown) { try { localStorage.setItem(`outlookout.${key}`, JSON.stringify(value)); } catch { /* only a convenience */ } }
+/** Up to 0.2.0 recent searches were kept here, where they aren't encrypted. */
+export function forgetSearches() { try { localStorage.removeItem('outlookout.searches'); } catch { /* there are none */ } }

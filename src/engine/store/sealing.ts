@@ -19,7 +19,7 @@ export const tidy = (file: string) => { for (const s of PARTS) try { rmSync(file
 export function encryptInto(from: string, to: string, lock: Lock) {
   const lead = `${to}.lead`; clear(lead); const raw = openRaw(lead, lock);
   try {
-    raw.exec('CREATE TABLE lead(x)'); raw.prepare("ATTACH DATABASE ? AS old KEY ''").run(from); raw.exec('PRAGMA cache_size=-32000; PRAGMA old.cache_size=-32000; PRAGMA temp_store=MEMORY');
+    raw.exec('PRAGMA trusted_schema=OFF; CREATE TABLE lead(x)'); raw.prepare("ATTACH DATABASE ? AS old KEY ''").run(from); raw.exec('PRAGMA cache_size=-32000; PRAGMA old.cache_size=-32000; PRAGMA temp_store=MEMORY');
     raw.prepare('VACUUM old INTO ?').run(to);
   } finally { raw.close(); tidy(lead); }
   const [a, b] = [openRaw(from, null), openRaw(to, lock)];

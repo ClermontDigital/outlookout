@@ -428,6 +428,7 @@ export function createEngine(o: EngineOptions) {
     'tasks.list': () => pim.tasks(), 'tasks.save': t => pim.saveTask(t), 'tasks.delete': id => pim.deleteTask(id),
     'rules.list': () => manager.rules.list(), 'rules.save': r => manager.rules.save(r), 'rules.delete': id => manager.rules.delete(id), 'rules.run': async (id, f) => { await arrived(manager.rules.missing(id, f)); return manager.rules.run(id, f); },
     'categories.list': () => store.categories(), 'categories.save': c => store.setCategories(c),
+    'searches.list': () => store.searches(), 'searches.add': s => store.noteSearch(s),
     'settings.get': () => store.settings(), 'settings.set': p => { const s = store.setSettings(p); if (p.conversations) void gather(60).catch(fatal); o.emit({ type: 'settings', settings: s }); return s; },
 
     'key.status': keyStatus, 'key.show': () => { if (!o.ring?.key) throw new Error('This computer has no key for your mail.'); return o.ring.key.toString(); }, 'key.kept': () => { o.ring?.wasKept(); o.emit({ type: 'health' }); },

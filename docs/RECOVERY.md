@@ -61,6 +61,9 @@ It asks for the recovery key and only reads the mail folder. It works without th
 It protects your mail if somebody gets the disk, the computer while you're signed out, or a copy of the mail folder. It also shows damage at once, because every 4 KB of a file has its own seal.
 
 - **It doesn't protect against programs that run as you**, or against somebody who uses the computer while you're signed in.
+- **It doesn't protect against somebody who can change files on your computer**, for example by putting back an older copy of the mail folder or replacing Outlookout itself. BitLocker or FileVault does, while the computer is off.
 - **Mail from before 0.3.0** was stored without encryption. Outlookout replaces those files by encrypted ones, but a disk can keep traces of deleted files for a while. Only BitLocker or FileVault covers those, so keep them switched on.
 - **Attachments you open** are written to a temporary folder for the other program, without encryption. Outlookout deletes them when it closes, or at its next start. What you save or export isn't encrypted either.
+- **Notifications** show the sender, the subject and the first words of a message, and Windows or macOS can keep them for a while. You can turn them off in *Options → Notifications*.
+- **If you copy the recovery key**, Windows' clipboard history can keep it, if you have that turned on.
 - **If your computer has no safe place for the key**, your mail stays unencrypted, and *Options → Security* says so.

@@ -2,6 +2,7 @@
 // the key, the mail is never thrown away or taken for damaged.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createCipheriv } from 'node:crypto';
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -13,6 +14,7 @@ import { Db, isDamage, kindOf } from '../../src/engine/store/db.ts';
 import { Cabinet, Key, KeyRing, Locked, type Safe } from '../../src/engine/store/keys.ts';
 import { MailStore, type RemoteMessage } from '../../src/engine/store/mailstore.ts';
 import { sealFile, unsealFile } from '../../src/engine/store/sealing.ts';
+import { markedKey, markKey, notKey, openWithNote } from '../../src/main/safe.ts';
 import { bytesOf, flip, hurt, Look, lockOf } from '../support/mailbox.ts';
 
 type T = { after(fn: () => void): void };
@@ -126,7 +128,7 @@ test('a change to the index that would mean something else is noticed, and the m
   s = new MailStore(dir, { key }); assert.equal(s.vault.replaced, true); await s.reconcile(summarize); assert.deepEqual(readable(s).sort(), all(60).sort()); s.close();
 });
 
-test('one page put in the place of another, or an old one put back, is noticed', { skip }, async t => {
+test('one page put in the place of another is noticed', { skip }, async t => {
   const dir = temp(t); let s = new MailStore(dir, { key }); fill(s, 60); s.close(); const file = path.join(dir, 'content/0001.db'), b = readFileSync(file), other = Buffer.from(b); b.copy(other, 5 * 4096, 6 * 4096, 7 * 4096); writeFileSync(file, other);
   s = new MailStore(dir, { key }); assert.equal(await s.content.verify(1), false); s.close();
 });
@@ -218,7 +220,45 @@ test('on Windows a lost note of the safe is made up for, and a computer that can
   const other = temp(t), liar = safe(); liar.decrypt = async () => new Key().toString(); const r = new KeyRing(other, liar); assert.equal((await r.open(true)).key, null); assert.match(r.why!, /read back|damaged/);
 });
 
-test('small files from before are sealed, and one that is damaged is set aside', t => {
-  const dir = temp(t); writeFileSync(path.join(dir, 'profile.json'), 'Marmalade'); writeFileSync(path.join(dir, 'key.json'), 'stays'); const c = new Cabinet(dir, key); assert.equal(c.read('profile'), 'Marmalade'); c.close(); assert.deepEqual(readdirSync(dir).sort(), ['key.json', 'profile.sealed']); assert.equal(c.read('profile'), 'Marmalade'); assert.equal(c.read('nothing'), null);
-  flip(path.join(dir, 'profile.sealed'), 40); assert.throws(() => c.read('profile'), /damaged/); c.setAside('profile'); assert.equal(c.has('profile'), false); assert.ok(existsSync(path.join(dir, 'profile.sealed.damaged'))); assert.ok(isDamage({ errcode: 11 })); assert.ok(renameSync);
+test('small files from before are sealed while a mailbox is encrypted, and never read afterwards', t => {
+  const dir = temp(t), at = (f: string) => path.join(dir, f), c = new Cabinet(dir, key); writeFileSync(at('profile.json'), 'Marmalade'); writeFileSync(at('key.json'), 'stays'); assert.equal(c.read('profile'), null); c.adopt(); assert.equal(c.read('profile'), 'Marmalade'); assert.ok(existsSync(at('profile.json')));
+  writeFileSync(at('calendar.json'), 'planted'); writeFileSync(at('profile.json.4242.tmp'), 'half'); c.close(); assert.deepEqual(readdirSync(dir).sort(), ['calendar.json.damaged', 'key.json', 'profile.sealed']); assert.equal(c.read('calendar'), null); assert.equal(c.has('calendar'), false); assert.equal(c.read('nothing'), null);
+  flip(at('profile.sealed'), 40); assert.throws(() => c.read('profile'), /damaged/); c.setAside('profile'); assert.equal(c.has('profile'), false); assert.ok(existsSync(at('profile.sealed.damaged')));
+});
+
+test('a file that anyone can read, put into an encrypted mailbox, is neither used nor written to', { skip }, async t => {
+  quiet(t); const old = temp(t); let s = new MailStore(old); s.addAccount({ kind: 'imap', email: 'me@example.com', name: 'Planted', config: {}, secret: 'x' }); s.close(); const planted = readFileSync(path.join(old, 'mail.db')), profile = readFileSync(path.join(old, 'profile.json'));
+  const base = temp(t); s = new MailStore(base, { key }); fill(s, 60); assert.equal(await s.backup(verify), 'ok'); s.close();
+  const attempts: [string, (dir: string) => void][] = [
+    ['an index', d => writeFileSync(path.join(d, 'index.db'), planted)],
+    ['an index from before', d => { rmSync(path.join(d, 'index.db')); writeFileSync(path.join(d, 'mail.db'), planted); }],
+    ['an index from before, and no backup', d => { rmSync(path.join(d, 'index.db')); rmSync(path.join(d, 'backup'), { recursive: true }); writeFileSync(path.join(d, 'mail.db'), planted); }],
+    ['a newer backup', d => { rmSync(path.join(d, 'index.db')); writeFileSync(path.join(d, 'backup', `mail-${Date.now() + 1000}.db`), planted); }],
+    ['only a backup', d => { rmSync(path.join(d, 'index.db')); rmSync(path.join(d, 'backup'), { recursive: true }); mkdirSync(path.join(d, 'backup')); writeFileSync(path.join(d, 'backup', `mail-${Date.now()}.db`), planted); }],
+    ['a list of accounts', d => { for (const f of ['index.db', 'profile.sealed']) rmSync(path.join(d, f)); rmSync(path.join(d, 'backup'), { recursive: true }); writeFileSync(path.join(d, 'profile.json'), profile); }],
+    ['a search file', d => { const f = path.join(d, 'search.db'); rmSync(f); const x = new DatabaseSync(f); x.exec('CREATE TABLE t(x)'); x.close(); }]];
+  for (const [what, plant] of attempts) {
+    const dir = path.join(temp(t), 'box'); cpSync(base, dir, { recursive: true }); plant(dir);
+    s = new MailStore(dir, { key }); await s.reconcile(summarize); assert.ok(!s.accounts().some(a => a.name === 'Planted'), what); assert.deepEqual(readable(s).sort(), all(60).sort(), what); assert.equal(kindOf(path.join(dir, 'index.db'), key.lock('index')), 'sealed', what);
+    s.search.add([{ id: 1, subject: 'Zanzibar', sender: 'Quentin', recipients: '', body: '', files: '' }]); assert.equal(await s.backup(verify), 'ok', what); for (const f of s.vault.leftOpen()) await sealFile(f, key, async () => {}); s.close(); assert.deepEqual(legible(dir), [], what);
+  }
+});
+
+test('what an older version left half finished goes too', { skip }, async t => {
+  const dir = temp(t); let s = new MailStore(dir); fill(s, 60); await s.backup(verify); s.close(); for (const f of ['profile.json.4242.tmp', 'mail.db.new']) copyFileSync(path.join(dir, 'mail.db'), path.join(dir, f));
+  s = new MailStore(dir, { key }); for (const n of s.content.exposed()) await s.content.seal(n, go); assert.equal(await s.backup(verify), 'ok'); assert.equal(s.vault.exposed.length, 0); assert.equal(s.vault.cabinet.has('before'), false); s.close(); assert.deepEqual(legible(dir), []);
+});
+
+test('waiting for a second start is only for mail from before', async t => {
+  const used = async (make: (dir: string) => void) => { const dir = temp(t); make(dir); return (await new KeyRing(dir, safe()).open(true)).use; }, put = (f: string) => (d: string) => { mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); writeFileSync(path.join(d, f), ''); };
+  for (const f of ['mail.db', 'profile.json', 'content/0001.db', 'backup/mail-1.db']) assert.equal(await used(put(f)), false, f);
+  for (const f of ['profile.sealed', 'content/nothing', 'closed-cleanly']) assert.equal(await used(put(f)), true, f);
+  if (!skip) assert.equal(await used(d => { new MailStore(d, { key }).close(); for (const f of ['index.db', 'content', 'backup']) rmSync(path.join(d, f), { recursive: true, force: true }); }), true, 'only what keeps older versions out is left');
+});
+
+test('what the safe holds says what it is, and one that is locked for the whole computer is refused', async () => {
+  assert.equal(markedKey(markKey('K')), 'K'); assert.throws(() => markedKey('{"password":"x"}')); assert.throws(() => notKey(markKey('K'))); assert.equal(notKey('{}'), '{}');
+  const os = Buffer.from('0123456789abcdef0123456789abcdef'), c = createCipheriv('aes-256-gcm', os, Buffer.alloc(12, 1)), locked = Buffer.concat([Buffer.from('v10'), Buffer.alloc(12, 1), c.update('the key'), c.final(), c.getAuthTag()]).toString('base64');
+  const note = (flags: number) => { const b = Buffer.alloc(120); b.writeUInt32LE(flags, 40); return Buffer.concat([Buffer.from('DPAPI'), b]).toString('base64'); };
+  assert.equal(await openWithNote(locked, note(0), async () => os), 'the key'); await assert.rejects(openWithNote(locked, note(4), async () => os), /one person/); await assert.rejects(openWithNote(locked, 'x', async () => os));
 });

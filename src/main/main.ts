@@ -410,6 +410,8 @@ function start() {
     // Only our own top-level pages may call in; a message body never can.
     if (!e.senderFrame || e.senderFrame.parent || !e.senderFrame.url.startsWith(`${APP_ORIGIN}/`)) throw new Error('Not allowed');
     if (!Array.isArray(args)) throw new Error('Bad request');
+    // The recovery key is for the main window only. Others show mail from strangers in an editor, and have no use for it.
+    if (/^key\.(?!status$)/.test(method) && e.sender !== main?.webContents) throw new Error('Please do this in the main window.');
     if (method === 'import.start') args = [args[0], [args[1]].flat().map(asChosen)];
     if (method === 'export.start') args = [args[0], args[1], asChosen(args[2])];
     const fn = Object.hasOwn(host, method) ? (host as Record<string, (...a: unknown[]) => unknown>)[method] : undefined;
