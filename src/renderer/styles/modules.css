@@ -21,7 +21,7 @@
 
 .popup { position: fixed; inset: auto; margin: 0; padding: 8px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--ribbon-bg); color: var(--text); box-shadow: 0 8px 24px rgb(0 0 0 / .22); font-variant-numeric: tabular-nums; }
 .popup:focus { outline: 0; }
-.popup.options { padding: 4px; } .option { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 28px; padding: 2px 8px; border-radius: var(--radius); white-space: nowrap; } .option > span { overflow: hidden; text-overflow: ellipsis; }
+.popup.options { padding: 4px; } .option { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 28px; padding: 2px 8px; border-radius: var(--radius); white-space: nowrap; } .option > span { overflow: hidden; text-overflow: ellipsis; } .option > .address { white-space: normal; overflow-wrap: anywhere; } .option > :has(+ .option-note) { flex: none; max-width: 50%; }
 .option.far { display: block; padding: 3px 8px; } .option.far > small { color: var(--text2); font-size: 12px; } .option-from { margin-top: 4px; padding: 6px 8px 2px; border-top: 1px solid var(--border); color: var(--text2); font-size: 12px; font-weight: 600; } .option-from:first-child { margin: 0; border: 0; }
 .option:hover { background: var(--hover); } .option[aria-selected=true] { background: var(--selected); } .option-note { color: var(--text3); font-size: 12px; white-space: normal; overflow-wrap: anywhere; text-align: end; } .option[aria-selected=true] .option-note { color: var(--text2); }
 

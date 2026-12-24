@@ -6,7 +6,7 @@ import { launch } from './app.ts';
 // Who a message goes to: only ever somebody who was typed in full, or seen and chosen. The answers to look-ups are given here, and their order and timing too.
 let app: ElectronApplication, page: Page;
 const problems: string[] = [];
-interface P { name: string; address: string }
+interface P { name: string; address: string; title?: string }
 /** near: the contacts and recent addresses, far: the directory, both by the start of what is asked. waits are in milliseconds. partly: not every directory could be reached. */
 interface World { near: Record<string, P[]>; far: Record<string, P[]>; nearWait?: number; farWait?: Record<string, number>; partly?: boolean; sent: { to: P[]; cc: P[] }[]; asked: string[] }
 const world = (w: Partial<World> = {}) => app.evaluate((_, w) => { (globalThis as { world?: World }).world = { near: {}, far: {}, ...w, sent: [], asked: [] }; }, w);
@@ -186,4 +186,23 @@ test('a meeting is saved with whoever was typed last, or not at all', async () =
   await page.keyboard.press('Control+Enter'); await dialog().getByText('Kept for the test').waitFor(); assert.deepEqual(await sent(), ['jo.smith']); await m.close();
   // Closed while names are being checked: nothing is saved after all.
   await world({ far: { ada: [p('Ada')] }, farWait: { '*': 800 } }); m = await meeting(); await m.invite.pressSequentially('ada'); await page.keyboard.press('Control+Enter'); await dialog().getByRole('button', { name: 'Checking names…' }).waitFor(); await m.close(); await page.waitForTimeout(1000); assert.deepEqual(await sent(), []);
+});
+
+test('an address is shown to its end wherever somebody is chosen, however long it is', async () => {
+  const end = '@contoso.com.accounts.and.payroll.northern-districts.example', long = (who: string) => `${who}.whitlock-abernathy.of.the.northern.districts${end}`, title = 'Acting Regional Manager, Coastal and Estuarine Surveys, Pipelines and Easements';
+  const ways = { near: { da: [{ name: 'Dana Whitlock', address: long('dana') }, { name: '', address: long('dale') }] }, far: { da: [{ name: 'Damir Whitlock', address: long('damir'), title }, { name: 'Darcy Whitlock', address: long('darcy') }] } };
+  /** Of each row: whose address is cut off, on whichever line it is. */
+  const cut = (rows: ReturnType<Page['locator']>) => rows.evaluateAll((all, end) => all.flatMap(row => {
+    const texts = document.createTreeWalker(row, NodeFilter.SHOW_TEXT); let at: Node | null; while ((at = texts.nextNode()) && !at.nodeValue!.includes(end));
+    if (!at) return [`no address in ${row.textContent}`];
+    const range = document.createRange(); range.selectNodeContents(at); const text = range.getBoundingClientRect();
+    for (let e = at.parentElement!; ; e = e.parentElement!) { const box = e.getBoundingClientRect(); if (getComputedStyle(e).overflowX !== 'visible' && (text.right > box.right + 1 || text.bottom > box.bottom + 1) || e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline') return [at.nodeValue!.split('.')[0]!]; if (e === row) return []; }
+  }), end);
+  await world(ways);
+  await message(async ({ w, to, rows }) => {
+    await to.pressSequentially('da'); await until('all four', async () => await rows.count() === 4); assert.deepEqual(await cut(rows), []);
+    await world({ far: ways.far }); await to.fill('da whitlock'); await to.press('Tab'); await w.locator('.cw-token.many').click(); const both = w.getByRole('menuitem', { name: /Whitlock/ }); await both.nth(1).waitFor(); assert.deepEqual(await cut(both), []); await w.keyboard.press('Escape');
+  });
+  await world(ways); const m = await meeting(); await m.invite.pressSequentially('da'); await until('all four', async () => await m.rows.count() === 4); assert.deepEqual(await cut(m.rows), []); assert.ok(await m.rows.first().locator('span').first().evaluate(e => e.scrollWidth <= e.clientWidth + 1), 'the name isn\'t cut off for it'); await m.invite.fill(''); await m.close();
+  const b = await book(); await b.search.fill('da'); await until('both', async () => await b.rows.count() === 2); assert.deepEqual(await cut(b.rows), []);
 });
