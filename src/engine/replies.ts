@@ -136,6 +136,8 @@ export class Replies {
     this.line.set(id, p); p.then(done, done);
     return p;
   }
+  /** Resolves when no change is on its way any more, however it ended. */
+  async saved() { await Promise.allSettled(this.line.values()); }
   private async write(id: string, asked: AutomaticReplies): Promise<AutomaticReplies> {
     const a = this.o.store.account(id), personal = isPersonal(a.email); check(asked);
     if (this.here(a)) { this.keep(id, asked); return asked; }

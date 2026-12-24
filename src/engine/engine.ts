@@ -439,8 +439,10 @@ export function createEngine(o: EngineOptions) {
       try { return await fn(...args); } catch (e) { if (isDamage(e)) damaged(e); throw isStorage(e) ? new Error(trouble(e)) : e; }
     },
     async stop() {
-      stopping = true; halt.abort();
-      await Promise.all([manager.stop(), Promise.race([jobs.stop(), tick(3000)]), store.vault.halt(), mending?.catch(() => {}), Promise.race([Promise.all(closing), tick(2000)])]);
+      stopping = true;
+      // Mail and automatic replies that are on their way get a moment to arrive. Nothing would try those replies again next time.
+      const mail = manager.stop(); await Promise.race([replies.saved(), tick(4000)]); halt.abort();
+      await Promise.all([mail, Promise.race([jobs.stop(), tick(3000)]), store.vault.halt(), mending?.catch(() => {}), Promise.race([Promise.all(closing), tick(2000)])]);
       if (timer) clearTimeout(timer);
       store.close();
     },

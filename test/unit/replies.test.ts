@@ -173,6 +173,24 @@ test('what is known goes with the account', async t => {
   assert.equal(x.store.kv(`graph:${x.id}:replies`), null); assert.deepEqual(x.replies.on(), []); await assert.rejects(x.replies.set(x.id, ON), /no longer exists/);
 });
 
+test('quitting gives a change that is being saved a moment to get there, but not for ever', async t => {
+  const server = await new GraphServer().start(), dir = mkdtempSync(path.join(tmpdir(), 'outlookout-replies-')), real = globalThis.fetch; server.fail(/^GET/, { status: 503, body: {} }, 1000); // nothing else to do
+  globalThis.fetch = ((url: string, init?: RequestInit) => real(String(url).replace('https://graph.microsoft.com/v1.0', server.url).replace(/^https:\/\/login\.microsoftonline\.com.*/, server.loginUrl), init)) as typeof fetch;
+  const open = () => createEngine({ dataDir: dir, emit: () => {}, encrypt: async s => s, decrypt: async s => s, openUrl: async () => {}, onFatal: x => { throw x; } }); let e = open(), closed = false;
+  t.after(async () => { if (!closed) await e.stop(); globalThis.fetch = real; await server.close(); rmSync(dir, { recursive: true, force: true }); });
+  e.store.setSettings({ microsoftClientId: 'app-1' });
+  const id = e.store.addAccount({ kind: 'graph', email: 'me@contoso.com', name: 'Me', config: {}, secret: JSON.stringify({ refreshToken: server.refresh, accessToken: server.access, expires: Date.now() + HOUR, scopes: 'MailboxSettings.ReadWrite' }) }), sent = () => server.seen(/^PATCH \/me\/mailboxSettings$/).length;
+  const quit = async () => { const began = Date.now(); closed = true; await e.stop(); return Date.now() - began; };
+  // The server asks for a second's patience, and somebody quits in the middle of that. Two changes, one after the other.
+  server.throttle(/^PATCH/, 1); const saving = Promise.allSettled([e.api['replies.set'](id, ON), e.api['replies.set'](id, { ...ON, inside: '<p>Until May</p>' })]); await until(() => sent() === 1);
+  await quit(); assert.deepEqual((await saving).map(x => x.status), ['fulfilled', 'fulfilled']); assert.deepEqual([server.replies.status, server.replies.internalReplyMessage], ['alwaysEnabled', '<p>Until May</p>']);
+  e = open(); closed = false; assert.equal((await e.api['replies.known'](id))!.inside, '<p>Until May</p>', 'and that is known the next time');
+  // One that would take a minute. The person is told that it failed, if anybody is still there.
+  const before = sent(); server.throttle(/^PATCH/, 50); const late = Promise.allSettled([e.api['replies.set'](id, { ...ON, status: 'off' })]); await until(() => sent() === before + 1);
+  const took = await quit(); assert.ok(took > 3500 && took < 8000, `${took} ms`); assert.equal((await late)[0]!.status, 'rejected');
+  e = open(); closed = false; assert.ok(await quit() < 3000, 'nothing being saved, nothing to wait for');
+});
+
 test('the engine: which accounts can, the sample ones, and looking again when the computer wakes', async t => {
   const server = await new GraphServer().start(), dir = mkdtempSync(path.join(tmpdir(), 'outlookout-replies-')), said: OutlookoutEvent[] = [], real = globalThis.fetch;
   // Nothing in here may reach the internet.
