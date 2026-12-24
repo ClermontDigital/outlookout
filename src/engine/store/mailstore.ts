@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { mkdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { dayStart, dayText } from '../../shared/days.ts';
 import { isShared } from '../../shared/accounts.ts';
@@ -13,7 +13,7 @@ import { Conversations, grouped } from './conversations.ts';
 import { Grouping } from './grouping.ts';
 import { Db, isDamage, isStorage, keptIn, OWN, trouble, type Param, type Row } from './db.ts';
 import { Diary } from './diary.ts';
-import { writeAtomic } from './files.ts';
+import type { Key } from './keys.ts';
 import { parseSearch, type ParsedSearch } from './query.ts';
 import { SearchIndex } from './search.ts';
 import { linksOf, Threads, type Links } from './threads.ts';
@@ -106,24 +106,23 @@ export class MailStore {
   private undoStack: Undo[] = [];
   /** Never one from before a restart: a notice on screen can still hold that. */
   private undoId = Date.now();
-  private profileFile: string;
   /** The copy of what is in the calendar, contacts and tasks only here. */
   diary!: Diary;
   private settingsCache: T.Settings | null = null;
 
   /** hung: the engine was stopped last time because it had stopped answering. */
-  constructor(dir: string, opts: { shardLimit?: number; hung?: boolean } = {}) {
+  constructor(dir: string, opts: { shardLimit?: number; hung?: boolean; /** What to encrypt everything with. */ key?: Key | null } = {}) {
     this.dir = dir;
     mkdirSync(dir, { recursive: true }); keptIn(dir);
-    this.profileFile = path.join(dir, 'profile.json');
-    this.vault = new Vault(dir);
+    this.vault = new Vault(dir, opts.key);
     this.db = this.vault.open();
+    const { key } = this.vault;
     this.grouping = new Grouping(this.db);
     this.threads = new Threads(this.db, this.grouping, folders => { if (this.grouping.ready) this.onChange({ conversations: folders }); });
     this.conversations = new Conversations(this.db, () => this.inboxes(), () => this.binned());
     try {
-      this.content = new ContentStore(path.join(dir, 'content'), this.vault.quarantineDir, opts.shardLimit);
-      this.search = new SearchIndex(this.db, path.join(dir, 'search.db'));
+      this.content = new ContentStore(path.join(dir, 'content'), this.vault.quarantineDir, opts.shardLimit, key);
+      this.search = new SearchIndex(this.db, path.join(dir, 'search.db'), key?.lock('search'));
       this.careful = new Careful(dir, JSON.parse(this.kv('unreadable') ?? '{}'), s => this.setKv('unreadable', JSON.stringify(s)), Boolean(opts.hung));
       this.content.onDamage = n => void this.repairContent(n);
       this.content.highest = Math.max(0, ...this.shards());
@@ -132,9 +131,9 @@ export class MailStore {
       if (this.vault.replaced) this.restoreProfile();
       this.ensureLocal();
       this.carryOver();
-      this.diary = new Diary(this.db, path.join(dir, 'calendar.json'));
+      this.diary = new Diary(this.db, this.vault.cabinet);
       this.restoreDiary();
-    } catch (e) { if (isDamage(e)) this.vault.suspect(); this.db.close(); throw e; }
+    } catch (e) { if (isDamage(e)) this.vault.suspect(); this.db.close(); this.vault.release(); throw e; }
   }
 
   // ---- key/value and settings -------------------------------------------------------------------
@@ -169,15 +168,15 @@ export class MailStore {
   saveProfile() {
     const all = (t: string) => this.db.all(`SELECT * FROM ${t}`);
     // The index already has it, so not being able to write this copy just now must not make the action itself fail.
-    try { writeAtomic(this.profileFile, JSON.stringify({ version: 1, accounts: all('accounts'), folders: this.db.all('SELECT id, account_id, parent_id, name, role, remote_id, position, favorite, complete FROM folders'), rules: all('rules'), kv: this.db.all("SELECT * FROM kv WHERE key IN ('settings','categories','groups','removed-accounts')") }, null, 1)); this.profileWaiting = false; }
+    try { this.vault.cabinet.write('profile', JSON.stringify({ version: 1, accounts: all('accounts'), folders: this.db.all('SELECT id, account_id, parent_id, name, role, remote_id, position, favorite, complete FROM folders'), rules: all('rules'), kv: this.db.all("SELECT * FROM kv WHERE key IN ('settings','categories','groups','removed-accounts')") }, null, 1)); this.profileWaiting = false; }
     catch (e) { this.profileWaiting = true; console.error('could not save the account list copy', (e as Error).message); }
   }
   private profileWaiting = false;
   private removedAccounts(): string[] { return JSON.parse(this.kv('removed-accounts') ?? '[]'); }
   private restoreProfile() {
-    if (!existsSync(this.profileFile)) return;
     try {
-      const p = JSON.parse(readFileSync(this.profileFile, 'utf8')) as { accounts: Row[]; folders?: Row[]; rules: Row[]; kv: Row[] };
+      const text = this.vault.cabinet.read('profile'); if (text === null) return;
+      const p = JSON.parse(text) as { accounts: Row[]; folders?: Row[]; rules: Row[]; kv: Row[] };
       // Mail kept only here is complete by definition; a server's folders are gone through again.
       const locals = new Set(p.accounts.filter(x => x.kind === 'local').map(x => x.id)), a = (f: Row) => Number(locals.has(f.account_id)), target = (r: Row): number | null => (JSON.parse(r.actions) as { moveTo?: number }).moveTo ?? null;
       this.db.tx(() => {
@@ -1322,7 +1321,7 @@ export class MailStore {
     this.content.close();
     this.db.exec('PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE)');
     this.db.close();
-    this.vault.closed();
+    this.vault.closed(); this.vault.release();
   }
 }
 

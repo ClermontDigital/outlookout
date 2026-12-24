@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
-import type { Db } from './db.ts';
-import { isDamage, trouble } from './db.ts';
+import { isDamage, kindOf, trouble, type Db, type Lock } from './db.ts';
+import { encryptInPlace } from './sealing.ts';
 
 const tick = () => new Promise<void>(r => setImmediate(r));
 export interface SearchDoc { id: number; subject: string; sender: string; recipients: string; body: string; files: string }
@@ -12,11 +12,14 @@ export class SearchIndex {
   readonly file: string;
   /** Why search can't be used until the next start, if it can't. Everything else works without it. */
   off: string | null = null;
-  constructor(db: Db, file: string) { this.db = db; this.file = file; this.attach(false); }
+  private lock: Lock | null;
+  constructor(db: Db, file: string, lock: Lock | null = null) { this.db = db; this.file = file; this.lock = lock; this.attach(false); }
 
   private attach(fresh: boolean): void {
     try {
       if (fresh) for (const s of ['', '-wal', '-shm']) rmSync(this.file + s, { force: true });
+      // From before there was a key. If it can't be encrypted now, it is made again: anyone could read the words of every message in it.
+      else if (this.lock && kindOf(this.file, this.lock) === 'plain') try { encryptInPlace(this.file, this.lock); } catch (e) { console.error('the search file is made again', (e as Error).message); return this.attach(true); }
       this.setup(this.file);
     } catch (e) {
       try { this.db.exec('DETACH DATABASE search'); } catch { /* it didn't get that far */ }
@@ -28,7 +31,7 @@ export class SearchIndex {
     }
   }
   private setup(file: string | null) {
-    this.db.run('ATTACH DATABASE ? AS search', file ?? ':memory:');
+    this.db.attach(file, 'search', this.lock);
     this.db.exec(`PRAGMA search.journal_mode=WAL; PRAGMA search.synchronous=NORMAL;
       CREATE VIRTUAL TABLE IF NOT EXISTS search.fts USING fts5(subject, sender, recipients, body, files, content='', contentless_delete=1, tokenize="unicode61 remove_diacritics 2 tokenchars '_'", prefix='2 3');
       CREATE TABLE IF NOT EXISTS search.info(key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID;`);

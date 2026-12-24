@@ -1,3 +1,4 @@
+import type { Lock } from '../store/db.ts';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,9 +14,9 @@ export function workerFile(): string {
 }
 
 /** Check a database file from end to end without holding up anything else. An empty list means it is sound, null that it couldn't be checked. */
-export function runVerify(file: string): Promise<string[] | null> {
+export function runVerify(file: string, lock: Lock | null = null): Promise<string[] | null> {
   return new Promise(resolve => {
-    const w = new Worker(workerFile(), { workerData: { kind: 'verify', file } satisfies Work });
+    const w = new Worker(workerFile(), { workerData: { kind: 'verify', file, lock } satisfies Work });
     let result: string[] | null = null;
     w.on('message', (m: string[] | null) => { result = m; });
     w.on('error', e => { console.error('the check could not be completed', e.message); resolve(null); });

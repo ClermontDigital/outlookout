@@ -1,15 +1,20 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { statfs } from 'node:fs/promises';
-import { backup } from 'node:sqlite';
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs';
+import { open, statfs } from 'node:fs/promises';
 import path from 'node:path';
 import type { HealthEvent } from '../../shared/types.ts';
-import { Db, isDamage } from './db.ts';
+import { codeOf, Db, isDamage, isStorage, kindOf, type Lock } from './db.ts';
 import { copyFlushed, flush, renamePatiently, writeAtomic } from './files.ts';
+import { Cabinet, type Key } from './keys.ts';
 import { migrate } from './schema.ts';
+import { encryptInto } from './sealing.ts';
 
 /** What is wrong with a database file; empty when it is sound, null when it couldn't be looked at. */
-export type Verify = (file: string) => Promise<string[] | null>;
+export type Verify = (file: string, lock: Lock | null) => Promise<string[] | null>;
 const DAY = 86_400_000, PARTS = ['', '-wal', '-shm'];
+/** The first page that SQLite never uses, because that is where it locks a file. On Windows nobody else can read it meanwhile. */
+const LOCKED_AT = 2 ** 30, PAGE = 4096;
+/** Higher than any index will ever have. */
+const STUB = 1_000_000;
 
 /**
  * Opens the index, proves it is sound, and puts back a good copy when it isn't.
@@ -18,6 +23,9 @@ const DAY = 86_400_000, PARTS = ['', '-wal', '-shm'];
  * held by another program) it throws, and the app tries again later with everything still in place. A replacement is
  * prepared and checked under another name and moved into place in one step, already marked as needing its mail put back,
  * so being interrupted at any point only means that the work continues at the next start.
+ *
+ * With a key the index is index.db, encrypted. What versions before 0.3.0 used, mail.db, is then an almost empty file that says it is from
+ * a newer version, because those would take an index they can't read for damage. It is also what keeps a second copy of the app out.
  */
 export class Vault {
   readonly dir: string;
@@ -25,7 +33,11 @@ export class Vault {
   private backupDir: string;
   private cleanMark: string;
   private suspectMark: string;
-  private logFile: string;
+  /** The key this mailbox is encrypted with. Null while it isn't. */
+  key: Key | null;
+  /** Where the small files are. */
+  cabinet: Cabinet;
+  private gate: Db | null = null;
   /** The index was restored or recreated, and what is in the content files hasn't all been put back into it yet. */
   restored = false;
   /** The index was replaced during this start. */
@@ -37,18 +49,19 @@ export class Vault {
   private halting = false;
   private running: Promise<'ok' | 'damaged' | 'no-space' | 'failed'> | null = null;
 
-  constructor(dir: string) {
-    this.dir = dir;
+  constructor(dir: string, key: Key | null = null) {
+    this.dir = dir; this.key = key; this.cabinet = new Cabinet(dir, key);
     this.backupDir = path.join(dir, 'backup');
     this.quarantineDir = path.join(dir, 'quarantine');
     this.cleanMark = path.join(dir, 'closed-cleanly');
     this.suspectMark = path.join(dir, 'check-index');
-    this.logFile = path.join(dir, 'health.json');
     mkdirSync(this.backupDir, { recursive: true });
-    try { const h = JSON.parse(readFileSync(this.logFile, 'utf8')); this.events = h.events; this.lastCheck = h.lastCheck; } catch { /* first run */ }
+    try { const h = JSON.parse(this.cabinet.read('health') ?? ''); this.events = h.events; this.lastCheck = h.lastCheck; } catch { /* first run */ }
   }
 
-  get indexFile() { return path.join(this.dir, 'mail.db'); }
+  private get lock() { return this.key?.lock('index') ?? null; }
+  private get oldFile() { return path.join(this.dir, 'mail.db'); }
+  get indexFile() { return this.key ? path.join(this.dir, 'index.db') : this.oldFile; }
 
   note(level: HealthEvent['level'], text: string) {
     const last = this.events[0];
@@ -57,23 +70,64 @@ export class Vault {
     this.saveLog();
     this.onEvent();
   }
-  private saveLog() { try { writeAtomic(this.logFile, JSON.stringify({ events: this.events, lastCheck: this.lastCheck })); } catch { /* the log is a convenience */ } }
+  private saveLog() { try { this.cabinet.write('health', JSON.stringify({ events: this.events, lastCheck: this.lastCheck })); } catch { /* the log is a convenience */ } }
   checked() { this.lastCheck = Date.now(); this.saveLog(); }
   /** Damage turned up while the index was in use: check every byte of it at the next start, whatever else happens. */
   suspect() { try { writeFileSync(this.suspectMark, ''); } catch { rmSync(this.cleanMark, { force: true }); } }
 
   open(): Db {
+    if (this.key && !existsSync(this.indexFile) && this.old()) this.convert();
+    try { if (this.key) this.shut(); return this.openIndex(); } catch (e) { this.release(); throw e; }
+  }
+  /** Whether mail.db is an index from before there was a key, whatever state it is in. */
+  private old(): boolean {
+    if (!existsSync(this.oldFile)) return false;
+    let db: Db | null = null; try { db = new Db(this.oldFile); return Number(db.get('PRAGMA user_version')!.user_version) !== STUB; } catch (e) { if (isDamage(e)) return !this.backups().some(b => kindOf(b.file, this.lock) === 'sealed'); throw this.taken(e); } finally { db?.close(); }
+  }
+  /** Encrypt an index that is there already. Everything that can be wrong with it is put right first, as at any other start. If it can't be done now, it stays as it is until the next one. */
+  private convert() {
+    const { key } = this, next = path.join(this.dir, 'index.db.new'), clear = () => { for (const s of [...PARTS, '.lead']) rmSync(next + s, { force: true }); };
+    this.key = null; this.cabinet = new Cabinet(this.dir, null); let old: Db | null = null;
+    try {
+      old = this.openIndex(); old.exec('PRAGMA wal_checkpoint(TRUNCATE)'); old.close(); old = null; this.closed(); clear();
+      const disk = statfsSync(this.dir), size = statSync(this.oldFile).size; if (disk.bavail * disk.bsize < size * 1.2 + 200 * 2 ** 20) throw Object.assign(new Error('There is not enough free disk space to encrypt your mail yet.'), { code: 'ENOSPC' });
+      encryptInto(this.oldFile, next, key!.lock('index')); flush(next); renamePatiently(next, path.join(this.dir, 'index.db')); clear();
+    } catch (e) {
+      old?.close(); clear(); if (isDamage(e)) this.suspect(); else if (!isStorage(e)) throw e; // damaged after all: the next start goes through every byte of it
+      this.later = (e as { code?: string }).code === 'ENOSPC' ? (e as Error).message : `Your mail could not be encrypted yet (${(e as Error).message}). It is tried again at the next start.`; this.note('problem', this.later); return;
+    }
+    this.key = key; this.cabinet = new Cabinet(this.dir, key); this.converted = true;
+  }
+  /** Why a mailbox that should be encrypted by now isn't. */
+  later: string | null = null;
+  /** The index was encrypted during this start. */
+  converted = false;
+  /** Leave nothing behind that anyone can read or that an older version would take for its own, and keep other copies of the app out. */
+  private shut() {
+    if (existsSync(this.oldFile)) try { this.gate = new Db(this.oldFile); if (Number(this.gate.get('PRAGMA user_version')!.user_version) !== STUB) this.release(); } catch (e) { this.release(); if (!isDamage(e)) throw this.taken(e); }
+    if (!this.gate) {
+      // Either the encrypted index is there and has everything, or there never was another one.
+      for (const s of PARTS) rmSync(this.oldFile + s, { force: true });
+      this.gate = new Db(this.oldFile); this.gate.exec(`CREATE TABLE note(text TEXT); INSERT INTO note VALUES('Your mail is in index.db and in the folder content. It is encrypted, and Outlookout 0.3.0 or later opens it.'); PRAGMA user_version=${STUB}`);
+    }
+    try { this.cabinet.close(); } catch (e) { if (!isStorage(e)) throw e; } // next time
+  }
+  release() { this.gate?.close(); this.gate = null; }
+  private taken(e: unknown) { return codeOf(e) === 5 ? new Error('Another copy of Outlookout is already using this mailbox.') : e; }
+
+  private openIndex(): Db {
     const clean = existsSync(this.cleanMark), suspect = existsSync(this.suspectMark);
     if (existsSync(this.indexFile)) {
       const db = this.openExisting(clean, suspect);
       if (db) return this.ready(db);
-    } else if (!this.backups().length && !this.hasContent() && !existsSync(this.quarantineDir) && !existsSync(path.join(path.dirname(this.indexFile), 'profile.json'))) {
-      const db = new Db(this.indexFile); migrate(db); return this.ready(db); // brand new mailbox
+    } else if (!this.backups().length && !this.hasContent() && !existsSync(this.quarantineDir) && !this.cabinet.has('profile')) {
+      const db = this.db(this.indexFile); migrate(db); return this.ready(db); // brand new mailbox
     }
     this.replace();
     this.replaced = true;
-    return this.ready(new Db(this.indexFile));
+    return this.ready(this.db(this.indexFile));
   }
+  private db(file: string) { return new Db(file, { lock: this.lock }); }
   private ready(db: Db) {
     this.restored = Boolean(db.get("SELECT 1 FROM kv WHERE key='needs-reconcile'"));
     // Only now: a start that failed half-way must not make the next one skip its checks.
@@ -87,7 +141,7 @@ export class Vault {
   private openExisting(clean: boolean, suspect: boolean): Db | null {
     let db: Db | null = null;
     try {
-      db = new Db(this.indexFile);
+      db = this.db(this.indexFile);
       // After a normal exit there is nothing to prove. After a crash or power cut, check before trusting it.
       let problems = suspect ? db.check('full') : clean ? [] : db.check('quick');
       if (problems.length && suspect) {
@@ -104,8 +158,7 @@ export class Vault {
     } catch (e) {
       if (!isDamage(e)) {
         db?.close();
-        if (((e as { errcode?: number }).errcode ?? 0) % 256 === 5) throw new Error('Another copy of Outlookout is already using this mailbox.');
-        throw e;
+        throw this.taken(e);
       }
       this.note('problem', `The mail index could not be read (${(e as Error).message.slice(0, 160)}).`);
     }
@@ -115,20 +168,20 @@ export class Vault {
 
   /** Put the newest sound backup in the index's place, or an empty index when every backup has been read and is no good. */
   private replace() {
-    const next = `${this.indexFile}.new`, clear = (file: string) => { for (const s of PARTS) rmSync(file + s, { force: true }); };
+    const next = `${this.indexFile}.new`, clear = (file: string) => { for (const s of [...PARTS, '.lead']) rmSync(file + s, { force: true }); };
     let from: { at: number } | null = null, writing = false;
     for (const b of this.backups()) {
       clear(next);
-      copyFlushed(b.file, next); // no room for it is no reason to go without
       let db: Db | null = null;
-      try { db = new Db(next); if (!db.check('quick').length) { this.prepare(db, true); writing = Boolean(db.get('SELECT 1 FROM drafts')); from = b; } }
+      // No room for it is no reason to go without. One from before there was a key is encrypted on the way.
+      try { if (this.lock && kindOf(b.file, this.lock) === 'plain') { encryptInto(b.file, next, this.lock); flush(next); } else copyFlushed(b.file, next); db = this.db(next); if (!db.check('quick').length) { this.prepare(db, true); writing = Boolean(db.get('SELECT 1 FROM drafts')); from = b; } }
       catch (e) { if (!isDamage(e)) throw e; }
       finally { db?.close(); }
       if (from) break;
       mkdirSync(this.quarantineDir, { recursive: true });
       renamePatiently(b.file, path.join(this.quarantineDir, `mail-backup-${b.at}.db`));
     }
-    if (!from) { clear(next); const db = new Db(next); try { this.prepare(db, false); } finally { db.close(); } }
+    if (!from) { clear(next); const db = this.db(next); try { this.prepare(db, false); } finally { db.close(); } }
     // What is left of the old index's log must never be applied to the new one.
     this.setAside();
     flush(next); renamePatiently(next, this.indexFile); clear(next);
@@ -170,8 +223,8 @@ export class Vault {
     const at = Date.now(), tmp = path.join(this.backupDir, `mail-${at}.db.partial`);
     try {
       tidy();
-      try { await backup(db.raw, tmp, { rate: 400, progress: () => { if (this.halting) throw new Error('stopping'); } }); } catch (e) { if (this.halting) return 'failed'; throw e; }
-      const problems = await verify(tmp);
+      try { await (this.lock ? this.copyLive(db, tmp) : db.raw.backup(tmp, { progress: () => { if (this.halting) throw new Error('stopping'); return 400; } })); } catch (e) { if (this.halting) return 'failed'; throw e; }
+      const problems = await verify(tmp, this.lock);
       if (this.halting) return 'failed';
       if (!problems) { this.note('problem', 'A backup of the mail index was made but could not be checked, so it was not kept. Outlookout will try again.'); return 'failed'; }
       if (problems.length) {
@@ -180,10 +233,39 @@ export class Vault {
         this.note('problem', `A routine check found damage in the mail index (${problems[0]!.slice(0, 160)}).`); return 'damaged';
       }
       flush(tmp); renameSync(tmp, path.join(this.backupDir, `mail-${at}.db`));
+      for (const b of this.exposed) rmSync(b.file, { force: true });
       this.prune();
       return 'ok';
     } finally { try { tidy(); } catch { /* next time */ } }
   }
+
+  /**
+   * Copy the file of an encrypted index that stays in use. Whatever is committed meanwhile goes to its log, and only from there into the file
+   * once this is done, so the file stands still. The pages are copied as they are, and the check of the copy opens every one of them.
+   */
+  private async copyLive(db: Db, to: string) {
+    db.exec('PRAGMA wal_autocheckpoint=0');
+    try {
+      if (db.get('PRAGMA main.wal_checkpoint(TRUNCATE)')!.busy) throw new Error('The mail index is in use.');
+      const from = await open(db.file, 'r'), size = db.bytes();
+      try {
+        const out = await open(to, 'w');
+        try {
+          const b = Buffer.alloc(2 ** 20);
+          for (let at = 0; at < size;) {
+            if (this.halting) throw new Error('stopping');
+            if (at === LOCKED_AT) { await out.write(Buffer.alloc(PAGE), 0, PAGE, at); at += PAGE; continue; }
+            const want = Math.min(b.length, (at < LOCKED_AT ? Math.min(size, LOCKED_AT) : size) - at), { bytesRead } = await from.read(b, 0, want, at); if (!bytesRead) throw new Error('The mail index is shorter than it says.');
+            for (let done = 0; done < bytesRead;) done += (await out.write(b, done, bytesRead - done, at + done)).bytesWritten; at += bytesRead;
+          }
+          await out.sync();
+        } finally { await out.close(); }
+      } finally { await from.close(); }
+    } finally { if (db.raw.open) db.exec('PRAGMA wal_autocheckpoint=1000'); }
+  }
+
+  /** What was kept before there was a key, and anyone can still read. Backups are of no use any more once there is an encrypted one. */
+  get exposed() { return this.key ? this.backups().filter(b => kindOf(b.file, this.lock) === 'plain') : []; }
 
   /** After an account is removed: the newest backup no longer has it, so nothing older may stay around. */
   forgetOlder() {

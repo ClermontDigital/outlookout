@@ -318,7 +318,7 @@ test('no list of conversations goes through a whole folder, and one new message 
     for (const at of [0, n >> 1, n - 3]) { s.page(query, Math.max(0, at), 100); s.ids(query, Math.max(0, at), 5); } s.locate(query, s.page(query, 0, 1)[0]?.id ?? 0); s.locate(query, 1, true);
   }
   const reads = [...seen].filter(x => /^SELECT|^WITH/.test(x) && /messages|conversations|grouped/.test(x)); assert.ok(reads.length > 10);
-  for (const sql of reads) for (const { detail } of s.db.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`)) assert.doesNotMatch(detail, /SCAN (?!json_each|o\b|l\b|h\b|.*VIRTUAL TABLE)|TEMP B-TREE FOR ORDER BY/, sql);
+  for (const sql of reads) for (const { detail } of s.db.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...(sql.match(/\?/g) ?? []).map(() => null))) assert.doesNotMatch(detail, /SCAN (?!json_each|o\b|l\b|h\b|.*VIRTUAL TABLE)|TEMP B-TREE FOR ORDER BY/, sql);
   const cost = () => { const was = s.db.get<{ n: number }>('SELECT total_changes() n')!.n; s.upsert(a.inbox, [reply(`new${was}`, 99_999, [`${a.id}0`], { remoteId: `new${was}`, subject: 'T 0' })]); return s.db.get<{ n: number }>('SELECT total_changes() n')!.n - was; };
   const few = cost(); for (let i = 0; i < 100; i++) cost(); assert.equal(cost(), few, 'the same in a long conversation'); assert.ok(few <= 8, String(few));
 });

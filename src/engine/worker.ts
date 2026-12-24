@@ -1,22 +1,22 @@
-import { DatabaseSync } from 'node:sqlite';
 import { parentPort, workerData } from 'node:worker_threads';
+import { isDamage, openRaw, type Lock } from './store/db.ts';
 import { PstReader, type PstItem, type PstPlan } from './importers/pst-items.ts';
 
-export type Work = { kind: 'verify'; file: string } | { kind: 'pst'; path: string; from: number; skip: number[]; shared: Int32Array };
+export type Work = { kind: 'verify'; file: string; lock: Lock | null } | { kind: 'pst'; path: string; from: number; skip: number[]; shared: Int32Array };
 export type PstMessage = { type: 'scan'; done: number; total: number } | ({ type: 'plan' } & PstPlan) | { type: 'items'; items: PstItem[] } | { type: 'end' } | { type: 'fail'; message: string; code?: string };
 /** Places in the shared memory: the item being read, a sign of life, batches used by the other side, whether we are waiting for it, and whether it wants us to stop. */
 export const AT = 0, BEAT = 1, USED = 2, WAITING = 3, STOP = 4;
 
 /** What is wrong with a database file, or null if it couldn't be looked at. */
-function verify(file: string): string[] | null {
+function verify(file: string, lock: Lock | null): string[] | null {
   try {
-    const db = new DatabaseSync(file, { readOnly: true });
+    const db = openRaw(file, lock, { readonly: true });
     try {
       const rows = db.prepare('PRAGMA integrity_check(10)').all() as { integrity_check: string }[];
       const orphans = db.prepare('PRAGMA foreign_key_check').all() as { table: string; parent: string }[];
       return [...rows.map(r => r.integrity_check).filter(r => r !== 'ok'), ...orphans.slice(0, 10).map(o => `A row in ${o.table} points at a missing row in ${o.parent}`)];
     } finally { db.close(); }
-  } catch (e) { return [11, 26].includes(((e as { errcode?: number }).errcode ?? 0) & 0xff) ? [(e as Error).message] : null; } // damaged, or not a database
+  } catch (e) { return isDamage(e) ? [(e as Error).message] : null; } // damaged, or not a database
 }
 
 /** At most two batches are ever on their way, so memory stays level however slowly they are used. */
@@ -42,4 +42,4 @@ function pst({ path, from, skip, shared }: Extract<Work, { kind: 'pst' }>) {
 }
 
 const work = workerData as Work | null;
-if (work?.kind === 'verify') parentPort!.postMessage(verify(work.file)); else if (work?.kind === 'pst') pst(work);
+if (work?.kind === 'verify') parentPort!.postMessage(verify(work.file, work.lock)); else if (work?.kind === 'pst') pst(work);
