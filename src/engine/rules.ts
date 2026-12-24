@@ -50,11 +50,12 @@ export class Rules {
   }
   private refused = new Set<string>();
   /** All of it or none: half could mark mail as read that then stays where nobody expects it. */
-  private act(r: Rule, m: MessageRec): boolean {
+  private act(r: Rule, m: MessageRec, also?: () => void): boolean {
     const a = r.actions;
     try {
       if (!m.content && this.away(r, m.accountId)) throw new Error('It hasn’t been downloaded, and without that it can’t go to another account.');
       this.store.db.tx(() => {
+        also?.();
         if (a.markRead) this.store.setRead([m.id], true, false);
         if (a.flag) this.store.setFlag([m.id], 1);
         if (a.category) this.store.setCategoriesOf([m.id], [...m.categories, a.category]);
@@ -70,8 +71,8 @@ export class Rules {
       return false;
     }
   }
-  /** Returns the ids that are still where they arrived. */
-  apply(ids: number[], body = ''): number[] {
+  /** Returns the ids that are still where they arrived. also: what has to be written down together with it. */
+  apply(ids: number[], body = '', also?: () => void): number[] {
     const rules = this.working();
     if (!rules.length) return ids;
     return this.store.aside(() => ids.filter(first => {
@@ -79,7 +80,7 @@ export class Rules {
       for (const r of rules) {
         const m = this.store.message(id); if (!m) return false;
         if (!this.matches(r, m, body)) continue;
-        const away = this.away(r, m.accountId), done = this.act(r, m);
+        const away = this.away(r, m.accountId), done = this.act(r, m, also);
         if (r.stop || r.actions.delete) break;
         // In another account it is another message, and the rules after this one are about that. The old one is in Deleted Items.
         if (away && done) id = this.store.db.get<{ id: number }>('SELECT MAX(id) id FROM messages WHERE folder_id=? AND content_hash=?', r.actions.moveTo!, m.content!.hash)?.id ?? id;

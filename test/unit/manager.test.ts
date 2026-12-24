@@ -117,7 +117,7 @@ test('new mail: rules run first, then only what stayed in the inbox is announced
 });
 
 test('a rule that looks at the text still does its work when Outlookout is closed before the text is here', async t => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'outlookout-rules-')); let there = false; const fetchBody = async (m: { subject: string }) => { if (!there) throw new MailError('offline', 'No connection'); return Buffer.from(`Subject: ${m.subject}\r\n\r\nunsubscribe here`); };
+  const dir = mkdtempSync(path.join(tmpdir(), 'outlookout-rules-')); let there = false; const fetchBody = async (m: { subject: string }) => { if (!there) throw new MailError('offline', 'No connection'); return Buffer.from(`Subject: ${m.subject}\r\nContent-Type: text/html\r\n\r\n<p>${'word '.repeat(300)}</p><p>unsubscribe here</p>`); };
   const x = setup(t, { fetchBody }, dir), inbox = x.store.role(x.id, 'inbox'), keep = x.store.createFolder(x.id, null, 'Newsletters');
   x.manager.rules.save({ name: 'News', enabled: true, stop: false, conditions: { body: 'unsubscribe' }, actions: { moveTo: keep.id } });
   x.manager.start(); await until(() => x.ctx()); const ids = x.store.upsert(inbox.id, [1, 2, 3, 4].map(incoming)); x.ctx().arrived(ids, inbox, false);
@@ -127,6 +127,17 @@ test('a rule that looks at the text still does its work when Outlookout is close
   const events: OutlookoutEvent[] = [], again = new Manager({ store: x.store, emit: e => events.push(e), encrypt: async s => s, decrypt: async s => s, onFatal: assert.ifError, makeProvider: async () => ({ sync: async () => {}, wait: (ms, signal) => new Promise(r => { const n = setTimeout(r, 200); signal.addEventListener('abort', () => { clearTimeout(n); r(); }); }), execute: async () => {}, fetchBody, send: async () => ({ savedToSent: false }), close: async () => {} }) }); t.after(() => again.stop());
   const waits = () => x.store.db.all("SELECT key FROM kv WHERE key LIKE 'sort:%'").length; assert.equal(waits(), 4); again.start(); await until(() => !waits());
   assert.deepEqual(x.store.messages(ids).map(m => [m.id, m.folderId]).sort(), [[ids[0], keep.id], [ids[1], x.store.role(x.id, 'archive').id], [ids[2], keep.id]]); assert.deepEqual(events.filter(e => e.type === 'new-mail'), []);
+});
+
+test('a rule is done with a message once, whatever goes wrong right after, and leaves alone what was deleted while it was being read', async t => {
+  const big = Buffer.from(`Subject: Hello\r\n\r\n${'unsubscribe here, or stay with us\r\n'.repeat(200_000)}`), x = setup(t, { fetchBody: async () => big }), inbox = x.store.role(x.id, 'inbox'), { store } = x, log = console.error; console.error = () => {}; t.after(() => { console.error = log; });
+  x.manager.rules.save({ name: 'News', enabled: true, stop: false, conditions: { body: 'unsubscribe' }, actions: { flag: true } }); x.manager.start(); await until(() => x.ctx());
+  const waits = () => store.db.all("SELECT key FROM kv WHERE key LIKE 'sort:%'").length, setKv = store.setKv.bind(store); let full = false;
+  const [a] = store.upsert(inbox.id, [incoming(1)]) as [number]; store.setFlag = (f => (ids: number[], ...rest: never[]) => { const r = f.call(store, ids, ...rest as []); full = true; return r; })(store.setFlag as (ids: number[], ...rest: never[]) => never) as never;
+  store.setKv = (k, v) => { if (full && k.startsWith('sort:')) throw Object.assign(new Error('database or disk is full'), { code: 'ERR_SQLITE_ERROR', errcode: 13 }); setKv(k, v); };
+  x.ctx().arrived([a], inbox, false); await until(() => store.message(a)!.flag === 1); await new Promise(r => setTimeout(r, 100)); assert.equal(waits(), 0, 'what it has done and that it has done it are one thing'); full = false;
+  const [b] = store.upsert(inbox.id, [incoming(2)]) as [number], save = store.saveBodies.bind(store); store.saveBodies = d => { save(d); queueMicrotask(() => { if (d.some(m => m.id === b)) store.remove([b]); }); };
+  x.ctx().arrived([b], inbox, false); await until(() => store.message(b)!.bodyState === 1 && !waits()); assert.deepEqual([store.message(b)!.flag, store.message(b)!.folderId], [0, store.role(x.id, 'trash').id]);
 });
 
 test('two rules for one message: when the first takes it to another account, the second is about it there', async t => {

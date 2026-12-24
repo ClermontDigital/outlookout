@@ -5,7 +5,7 @@ import { ago, LONGEST } from './clock.ts';
 import { MailError, type Context, type Envelope, type Provider } from './provider.ts';
 import { isDamage, isStorage, trouble, type Row } from './store/db.ts';
 import type { FolderRec, MailStore, Secret } from './store/mailstore.ts';
-import { parseMail } from './mime.ts';
+import { parseMail, textOf } from './mime.ts';
 import { Refusals } from './refusals.ts';
 import { Rules } from './rules.ts';
 import type { SecretHolder } from './sync/oauth.ts';
@@ -201,9 +201,13 @@ class Runner {
     const { store } = this.o, inbox = store.role(this.id, 'inbox').id, done: number[] = [];
     for (const { id, raw } of got) {
       this.awaitingRules.delete(id);
-      const m = store.message(id); if (m?.folderId !== inbox) { done.push(id); continue; }
-      try { this.announce(this.rules.apply([id], raw && (await store.careful.read(m.content?.hash, () => parseMail(raw))).text)); done.push(id); }
-      catch (e) { if (isDamage(e)) throw e; if (!isStorage(e)) done.push(id); this.announce([id]); }
+      const m = store.message(id);
+      try {
+        const text = m && raw ? textOf(await store.careful.read(m.content?.hash, () => parseMail(raw))) : undefined;
+        // The note goes together with what the rule does, so that it is never done twice. And reading a large one takes a moment, in which it can be moved.
+        if (store.message(id)?.folderId === inbox) this.announce(this.rules.apply([id], text, () => store.setKv(this.waits(id), null)));
+        done.push(id);
+      } catch (e) { if (isDamage(e)) throw e; if (!isStorage(e)) done.push(id); this.announce([id]); }
     }
     if (done.length) store.db.tx(() => { for (const id of done) store.setKv(this.waits(id), null); });
   }
@@ -273,7 +277,7 @@ class Runner {
       const o = this.closing ? undefined : store.due(this.id)[0];
       if (!o) { await sleep(1000, signal); continue; }
       const id = o.message_id as number, envelope = JSON.parse(o.envelope) as Envelope, raw = store.raw(id);
-      if (!raw) { again(id, 'failed', 'The contents of this message could not be read.'); continue; }
+      if (!raw) { again(id, 'failed', 'The contents of this message can’t be read any more. If it isn’t in Sent Items, please write it again.'); continue; }
       store.db.run("UPDATE outbox SET state='sending', error=NULL WHERE message_id=?", id); this.touch(id);
       try {
         const sending = this.use().then(p => p.send(raw, { from: envelope.from, to: envelope.to, unclear: envelope.unclear })); this.sending = sending.catch(() => {});
