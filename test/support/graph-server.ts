@@ -223,7 +223,7 @@ export class GraphServer {
     if (this.revoked || form.get('refresh_token') !== this.refresh) return { status: 400, body: { error: 'invalid_grant', error_description: 'AADSTS700082: The refresh token has expired due to inactivity.' } };
     const asked = (form.get('scope') ?? '').split(' ').filter(s => s.includes('.'));
     if (asked.some(s => !this.approved.has(s))) return { status: 400, body: { error: 'invalid_grant', error_description: 'AADSTS65001: The user or administrator has not consented to use the application with ID \'app-1\'. Send an interactive authorization request for this user and resource.', suberror: 'consent_required' } };
-    this.refresh = `refresh-${++this.n}`; this.held = new Set(asked);
+    this.refresh = `refresh-${randomUUID()}`; this.held = new Set(asked);
     return { status: 200, body: { access_token: this.access, refresh_token: this.refresh, expires_in: 3600, token_type: 'Bearer', scope: asked.join(' ') } };
   }
 
