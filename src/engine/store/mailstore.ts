@@ -3,6 +3,7 @@ import { mkdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { dayStart, dayText } from '../../shared/days.ts';
 import { isShared } from '../../shared/accounts.ts';
+import { DEFAULT_SETTINGS } from '../../shared/settings.ts';
 import type * as T from '../../shared/types.ts';
 import { unturned } from '../../shared/unsafe.ts';
 import { isDue, LONGEST } from '../clock.ts';
@@ -78,12 +79,6 @@ const CALLED: [T.FolderRole, RegExp][] = [['inbox', /^inbox$/], ['drafts', /^dra
 const simple = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
 const ORDER: Record<string, number> = { inbox: 0, drafts: 1, sent: 2, trash: 3, archive: 4, junk: 20000, outbox: 20001 };
 
-export const DEFAULT_SETTINGS: T.Settings = {
-  theme: 'colorful', customThemes: [], skin: 'modern', density: 'normal', animations: true, ribbon: 'classic', readingPane: 'right',
-  folderPaneWidth: 230, listWidth: 380, listHeight: 320, zoom: 100, textSize: 100, folderPaneOpen: true, remoteImages: 'ask', markReadSeconds: 0, undoSendSeconds: 10,
-  notifications: true, signatures: [], signatureFor: {}, replyFont: 'Aptos, Calibri, "Segoe UI", sans-serif', replySize: 11,
-  weekStart: 1, workStart: 8, workEnd: 17, conversations: false, conversationsElsewhere: true, updates: true, microsoftClientId: '', googleClientId: '', googleClientSecret: '',
-};
 export const DEFAULT_CATEGORIES: T.Category[] = [['Blue', '#3A96DD'], ['Green', '#5FBE7D'], ['Orange', '#FF8C00'], ['Purple', '#8764B8'], ['Red', '#E74856'], ['Yellow', '#E8C500']].map(([n, color]) => ({ name: `${n} category`, color: color! }));
 
 /** Something someone did to messages. ids: those it still speaks for. */

@@ -1,6 +1,6 @@
 // Moving, renaming and deleting folders, and what follows them: the mail inside, rules, favourites, labels and changes still waiting for the server.
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
