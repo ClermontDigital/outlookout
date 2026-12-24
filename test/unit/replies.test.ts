@@ -79,6 +79,23 @@ test('switching off changes nothing else, and both texts and who gets them are k
   await x.replies.set(x.id, { ...off, inside: '<p>For next time</p>' }); assert.deepEqual([x.server.replies.status, x.server.replies.internalReplyMessage, x.server.replies.externalReplyMessage], ['disabled', '<p>For next time</p>', '<p>Out</p>']);
 });
 
+test('only what somebody changed is sent, so what was written elsewhere while the dialog was open stays', async t => {
+  const x = await setup(t), start = soon(HOUR), end = soon(DAY), later = end + DAY; await x.replies.set(x.id, range(start, end)); const seen = await x.replies.get(x.id);
+  // On the phone, meanwhile. Outlookout may or may not have heard of it.
+  const phone = () => Object.assign(x.server.replies, { internalReplyMessage: 'From the phone', end: later, status: 'scheduled' });
+  for (const heard of [false, true]) {
+    phone(); if (heard) await x.replies.get(x.id);
+    const off = await x.replies.set(x.id, { ...seen, status: 'off' }, seen); assert.deepEqual(x.sent().at(-1), { status: 'disabled' }); assert.deepEqual([off.status, off.inside, x.replies.known(x.id)!.inside, x.server.replies.internalReplyMessage], ['off', 'From the phone', 'From the phone', 'From the phone']);
+    phone(); const r = await x.replies.set(x.id, { ...seen, outside: '<p>New</p>' }, seen); assert.deepEqual(x.sent().at(-1), { externalReplyMessage: '<p>New</p>' }); assert.deepEqual([r.status, r.inside, r.outside, r.end], ['scheduled', 'From the phone', '<p>New</p>', later]);
+    phone(); await x.replies.set(x.id, { ...seen, outsiders: 'all' }, seen); assert.deepEqual(x.sent().at(-1), { externalAudience: 'all' });
+    // When they go out is one thing: half of it would mean something nobody chose.
+    phone(); await x.replies.set(x.id, { ...seen, end: end + HOUR }, seen); assert.deepEqual(Object.keys(x.sent().at(-1)).sort(), ['scheduledEndDateTime', 'scheduledStartDateTime', 'status']); assert.deepEqual([x.server.replies.start, x.server.replies.end], [start, end + HOUR]);
+  }
+  phone(); const n = x.sent().length; assert.equal((await x.replies.set(x.id, seen, seen)).inside, 'From the phone', 'OK without a change says how it is'); assert.equal(x.sent().length, n);
+  // After a failure nobody knows what is there, and then everything that was asked for counts.
+  await x.replies.set(x.id, { ...seen, status: 'off' }, null); assert.deepEqual([x.server.replies.status, x.server.replies.internalReplyMessage, x.sent().at(-1).externalReplyMessage], ['disabled', seen.inside, seen.outside]);
+});
+
 test('somebody who switches them on for the first time gets a time range that makes sense', () => {
   const at = (day: number, h: number, m = 0, month = 11) => new Date(2026, month, day, h, m).getTime(), from = (now: number, a = 8, b = 17) => { const r = away(now, a, b); return [r.start, r.end]; };
   assert.deepEqual(from(at(23, 14, 20)), [at(23, 15), at(24, 8)]); assert.deepEqual(from(at(23, 14)), [at(23, 15), at(24, 8)]);
@@ -198,7 +215,9 @@ test('a personal account has one text, which everybody gets', async t => {
   const x = await setup(t, 'dana@outlook.com'), r = await x.replies.set(x.id, { ...ON, inside: '<p>On holiday</p>', personal: true });
   assert.deepEqual([x.server.replies.internalReplyMessage, x.server.replies.externalReplyMessage, x.server.replies.externalAudience], ['<p>On holiday</p>', '<p>On holiday</p>', 'all']); assert.deepEqual([r.personal, r.inside, r.outside], [true, '<p>On holiday</p>', '<p>On holiday</p>']);
   x.server.replies.internalReplyMessage = '<html><body>\n</body></html>'; assert.equal((await x.replies.get(x.id)).inside, '<p>On holiday</p>', 'wherever it was written');
-  x.server.replies.externalReplyMessage = ''; x.server.replies.internalReplyMessage = '<p>Inside</p>'; assert.equal((await x.replies.get(x.id)).inside, '<p>Inside</p>');
+  x.server.replies.externalReplyMessage = ''; x.server.replies.internalReplyMessage = '<p>Inside</p>'; const seen = await x.replies.get(x.id); assert.equal(seen.inside, '<p>Inside</p>');
+  // Switched on without touching the text: everybody gets it, wherever it was. Switched off, nothing else is touched.
+  x.server.replies.status = 'disabled'; await x.replies.set(x.id, { ...seen, status: 'on' }, { ...seen, status: 'off' }); assert.deepEqual([x.server.replies.internalReplyMessage, x.server.replies.externalReplyMessage], ['<p>Inside</p>', '<p>Inside</p>']); await x.replies.set(x.id, { ...seen, status: 'off' }, seen); assert.deepEqual(x.sent().at(-1), { status: 'disabled' });
 });
 
 test('an organisation whose name looks like Microsoft’s own mail keeps what it writes for its own people inside', async t => {

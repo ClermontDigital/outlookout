@@ -388,7 +388,7 @@ export function createEngine(o: EngineOptions) {
 
     'contacts.list': s => pim.contacts(s), 'contacts.save': c => pim.saveContact(c), 'contacts.delete': id => pim.deleteContact(id), 'contacts.suggest': p => pim.suggest(p),
     'directory.search': (text, id) => directory.search(text, id), 'directory.person': address => directory.person(address),
-    'replies.get': id => replies.get(id), 'replies.set': (id, r) => replies.set(id, r), 'replies.known': id => replies.known(id), 'replies.on': () => replies.on(),
+    'replies.get': id => replies.get(id), 'replies.set': (id, r, seen) => replies.set(id, r, seen), 'replies.known': id => replies.known(id), 'replies.on': () => replies.on(),
     'groups.list': () => pim.groups(), 'groups.save': g => pim.saveGroup(g), 'groups.delete': id => pim.deleteGroup(id),
     'events.range': (a, b) => pim.events(a, b), 'events.get': id => pim.getEvent(id), 'events.series': (id, following) => pim.eventSeries(id, following), 'events.search': text => pim.searchEvents(text),
     'events.save': (e, part) => pim.saveEvent(e, part), 'events.delete': (id, part) => pim.deleteEvent(id, part), 'events.restore': id => pim.restoreEvent(id), 'events.respond': (id, answer) => invites.answerEvent(id, answer),

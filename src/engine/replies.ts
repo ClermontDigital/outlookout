@@ -39,6 +39,16 @@ function toGraph(r: AutomaticReplies) {
     ...(r.status === 'scheduled' ? { scheduledStartDateTime: utc(r.start!), scheduledEndDateTime: utc(r.end!) } : {}),
   };
 }
+/** What goes together: half of when they are sent would mean something nobody chose. */
+const PARTS = [['status', 'scheduledStartDateTime', 'scheduledEndDateTime'], ['externalAudience'], ['internalReplyMessage'], ['externalReplyMessage']], TEXTS = ['internalReplyMessage', 'externalReplyMessage'];
+/** Only what is different from what the person was looking at, so that what was written elsewhere in the meantime stays. What isn't sent stays as it is, says Microsoft. */
+function changes(r: AutomaticReplies, seen: AutomaticReplies | null, personal: boolean): Record<string, unknown> {
+  const all: Record<string, unknown> = toGraph(r), had: Record<string, unknown> | null = seen && toGraph(seen); if (!had) return all;
+  const parts = PARTS.filter(p => p.some(k => JSON.stringify(all[k]) !== JSON.stringify(had[k])));
+  // The one text of a personal account may be in either place. When it goes out, it has to be in both.
+  if (personal && r.status !== 'off' && parts.length) parts.push(TEXTS);
+  return Object.fromEntries(parts.flat().filter(k => k in all).map(k => [k, all[k]]));
+}
 function check(r: AutomaticReplies) {
   if (r.status !== 'scheduled') return;
   if (!Number.isFinite(r.start) || !Number.isFinite(r.end) || r.start === null || r.end === null) throw new Error('Choose when your automatic replies start and end.');
@@ -137,24 +147,28 @@ export class Replies {
     await this.line.get(id)?.catch(() => {});
     try { return await this.fetch(a); } catch (e) { throw explain(e); }
   }
-  /** Resolves to what the server has made of it, once it has. One change at a time, so the last one asked for is the one that stays. */
-  set(id: string, r: AutomaticReplies): Promise<AutomaticReplies> {
-    const p = (this.line.get(id) ?? Promise.resolve()).catch(() => {}).then(() => this.write(id, r)), done = () => { if (this.line.get(id) === p) this.line.delete(id); };
+  /**
+   * Resolves to what the server has made of it, once it has. One change at a time, so the last one asked for is the one that stays.
+   * seen: what the person changed it from, if that isn't what is known here. null: send everything, whatever was there.
+   */
+  set(id: string, r: AutomaticReplies, seen?: AutomaticReplies | null): Promise<AutomaticReplies> {
+    const p = (this.line.get(id) ?? Promise.resolve()).catch(() => {}).then(() => this.write(id, r, seen)), done = () => { if (this.line.get(id) === p) this.line.delete(id); };
     this.line.set(id, p); p.then(done, done);
     return p;
   }
   /** Resolves when no change is on its way any more, however it ended. */
   async saved() { await Promise.allSettled(this.line.values()); }
-  private async write(id: string, asked: AutomaticReplies): Promise<AutomaticReplies> {
+  private async write(id: string, asked: AutomaticReplies, seen?: AutomaticReplies | null): Promise<AutomaticReplies> {
     const a = this.o.store.account(id), personal = isPersonal(a.email); check(asked);
     if (this.here(a)) { this.keep(id, asked); return asked; }
     if (!this.asks(a)) throw new Error('Automatic replies can\'t be set here for this account.');
     // Outside a personal account there is only outside, so that text goes in both places.
     const r = personal ? { ...asked, outside: asked.inside, outsiders: asked.outsiders === 'none' ? 'all' as const : asked.outsiders } : asked, turn = () => this.turns.set(id, (this.turns.get(id) ?? 0) + 1);
-    const was = this.known(id), rewritten = !was || r.inside !== was.inside || r.outside !== was.outside || r.outsiders !== was.outsiders;
+    const was = this.known(id), from = seen === undefined ? was : seen;
     const send = async (r: AutomaticReplies) => {
-      const full = toGraph(r), body = await this.o.graph(id).call('PATCH', '/me/mailboxSettings', { body: { automaticRepliesSetting: r.status === 'off' && !rewritten ? { status: full.status } : full }, timeout: 20_000 });
-      const next = fromGraph({ ...full, ...(body.body?.automaticRepliesSetting ?? {}) }, personal, r); turn(); this.keep(id, next);
+      const part = changes(r, from, personal); if (!Object.keys(part).length) return this.fetch(a);
+      const { body } = await this.o.graph(id).call('PATCH', '/me/mailboxSettings', { body: { automaticRepliesSetting: part }, timeout: 20_000 });
+      const next = fromGraph({ ...toGraph(was ?? r), ...part, ...(body?.automaticRepliesSetting ?? {}) }, personal, r); turn(); this.keep(id, next);
       this.asked.set(id, { at: Date.now(), wait: EVERY, failed: 0 });
       return next;
     };

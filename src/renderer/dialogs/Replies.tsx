@@ -46,7 +46,7 @@ function Text({ html, label, disabled, onChange }: { html: string; label: string
 
 /** Outlook's Automatic Replies. The server sends them, so nothing here counts until it has answered. */
 export function Replies({ accountId, onClose }: { accountId: string; onClose: () => void }) {
-  const account = useStore(s => s.accounts).find(a => a.id === accountId), id = useId(), body = useRef<HTMLDivElement>(null), open = useRef(true), busy = useRef(false);
+  const account = useStore(s => s.accounts).find(a => a.id === accountId), id = useId(), body = useRef<HTMLDivElement>(null), open = useRef(true), busy = useRef(false), unsure = useRef(false);
   const [can, setCan] = useState<'yes' | 'ask' | 'no' | null>(null), [turn, setTurn] = useState(0), [error, setError] = useState(''), [saving, setSaving] = useState(false);
   const [was, setWas] = useState<AutomaticReplies | null>(null), [v, setV] = useState<Form | null>(null), [tab, setTab] = useState<'inside' | 'outside'>('inside'), [copied, setCopied] = useState(0);
   const [now, setNow] = useState(Date.now), put = (p: Partial<Form>) => setV(x => x && { ...x, ...p });
@@ -83,11 +83,12 @@ export function Replies({ accountId, onClose }: { accountId: string; onClose: ()
         if (answer === 'same') { outside = v.inside; put({ outside }); setCopied(copied + 1); } else if (answer !== 'empty') { if (answer) writeIn(none ? 'inside' : 'outside'); return; }
       }
       setSaving(true); setError('');
-      const asked: AutomaticReplies = { status: !v.on ? 'off' : v.ranged ? 'scheduled' : 'on', start: v.start, end: v.end, outsiders: v.who, inside: v.inside, outside }, got = await call('replies.set', accountId, asked);
-      if (v.on && !personal && got.outsiders !== v.who) toast(`Your organisation decides who outside it gets automatic replies. At the moment that’s ${{ none: 'nobody', contacts: 'only your contacts', all: 'anyone' }[got.outsiders]}.`, { error: true });
+      const asked: AutomaticReplies = { status: !v.on ? 'off' : v.ranged ? 'scheduled' : 'on', start: v.start, end: v.end, outsiders: v.who, inside: v.inside, outside }, got = await call('replies.set', accountId, asked, unsure.current ? null : was);
+      // Different although nobody changed it here: then it was changed elsewhere meanwhile, which is no news about the organisation.
+      if (v.on && !personal && got.outsiders !== v.who && (unsure.current || v.who !== was!.outsiders)) toast(`Your organisation decides who outside it gets automatic replies. At the moment that’s ${{ none: 'nobody', contacts: 'only your contacts', all: 'anyone' }[got.outsiders]}.`, { error: true });
       saidReplies(account, got);
       if (open.current) onClose();
-    } catch (e) { if (open.current) setError((e as Error).message); else toast((e as Error).message, { error: true }); }
+    } catch (e) { unsure.current = true; /* it may have got there: from now on everything is sent */ if (open.current) setError((e as Error).message); else toast((e as Error).message, { error: true }); }
     finally { busy.current = false; if (open.current) setSaving(false); }
   };
   // Moving the start past the end takes the end along, as in the calendar.
