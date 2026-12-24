@@ -17,9 +17,10 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 24 }
       - run: npm audit --audit-level=high
-  # On Windows side by side: while the repository is private, those machines are half as fast. A Mac does it all in one go, because its time costs the most.
+  # On Windows side by side: while the repository is private, those machines have two cores. One copy of the app at a time is
+  # all they can take; with two they stand still for seconds. A Mac does it all in one go, because its time costs the most.
   suite:
-    strategy: { fail-fast: false, matrix: { include: [{ os: windows-latest, part: unit }, { os: windows-latest, part: encrypted }, { os: windows-latest, part: app }, { os: macos-latest, part: all }] } }
+    strategy: { fail-fast: false, matrix: { include: [{ os: windows-latest, part: unit }, { os: windows-latest, part: encrypted }, { os: windows-latest, part: app, share: 1/2 }, { os: windows-latest, part: app, share: 2/2 }, { os: macos-latest, part: all, share: 1/1 }] } }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -32,7 +33,7 @@ jobs:
         if: matrix.part == 'unit' || matrix.part == 'all'
       - run: npm run test:encrypted # the same once more, with every mailbox encrypted
         if: (success() || failure()) && (matrix.part == 'encrypted' || matrix.part == 'all')
-      - run: npm run build && node -e "require('electron')" && node --test --test-concurrency=2 --test-timeout=300000 "test/ui/*.test.ts" # each starts a whole app, several times, and three at once are too much for these machines
+      - run: npm run build && node -e "require('electron')" && node --test --test-concurrency=${{ matrix.part == 'all' && 2 || 1 }} --test-shard=${{ matrix.share || '1/1' }} --test-timeout=300000 "test/ui/*.test.ts" # each starts a whole app, several times
         if: (success() || failure()) && (matrix.part == 'app' || matrix.part == 'all') # so one failing unit test does not hide what happens in the app
   # What main asks for before anything is merged, under the names it knows. It has to fail by itself: one that is skipped would count as passed.
   test:

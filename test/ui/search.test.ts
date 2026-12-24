@@ -52,7 +52,7 @@ test('leaving a search before its last letters were looked for does not bring it
 
 test('dates and folders are suggested while they are typed', async () => {
   await search('received:'); const hints = page.getByRole('option').filter({ hasText: 'Received' });
-  await until('the dates', async () => (await hints.count()) === 8); await shot('search-dates');
+  await until('the dates', async () => (await hints.count()) === 8).catch(async e => { throw new Error(`${e.message}, with “${await box().inputValue()}” in the box and ${await page.getByRole('option').count()} suggestions`); }); await shot('search-dates');
   await page.keyboard.type('last'); await until('fewer dates', async () => (await hints.count()) === 3);
   await page.waitForTimeout(500); assert.match((await status())!, /^Items/, 'half a date is not searched for');
   await page.getByRole('option', { name: /Received last month/ }).click(); await results(); assert.equal((await box().inputValue()).trim(), 'received:last month');

@@ -7,9 +7,10 @@ import { launch } from './app.ts';
 let app: ElectronApplication, page: Page;
 const problems: string[] = [];
 interface P { name: string; address: string; title?: string }
-/** near: the contacts and recent addresses, far: the directory, both by the start of what is asked. waits are in milliseconds. partly: not every directory could be reached. */
-interface World { near: Record<string, P[]>; far: Record<string, P[]>; nearWait?: number; farWait?: Record<string, number>; partly?: boolean; sent: { to: P[]; cc: P[] }[]; asked: string[] }
+/** near: the contacts and recent addresses, far: the directory, both by the start of what is asked. waits are in milliseconds. partly: not every directory could be reached. held: the directory answers only after `letGo`, however slow the computer is. */
+interface World { near: Record<string, P[]>; far: Record<string, P[]>; nearWait?: number; farWait?: Record<string, number>; partly?: boolean; held?: boolean; sent: { to: P[]; cc: P[] }[]; asked: string[] }
 const world = (w: Partial<World> = {}) => app.evaluate((_, w) => { (globalThis as { world?: World }).world = { near: {}, far: {}, ...w, sent: [], asked: [] }; }, w);
+const letGo = (held = false) => app.evaluate((_, held) => { (globalThis as unknown as { world: World }).world.held = held; }, held);
 const read = <K extends keyof World>(k: K) => app.evaluate((_, k) => (globalThis as unknown as { world: World }).world[k], k) as Promise<World[K]>;
 const sent = async () => (await read('sent')).map(m => [...m.to, ...m.cc].map(a => a.address.split('@')[0]!).join(' '));
 const call = <T,>(method: string, ...args: unknown[]) => page.evaluate(([m, a]) => window.outlookout.call(m as never, a as never), [method, args] as const) as Promise<T>;
@@ -29,7 +30,7 @@ before(async () => {
       const w = g.world, q = String(args[0]);
       if (method === 'host.confirm') return true;
       if (method === 'contacts.suggest') { await rest(w.nearWait); return of(w.near, q); }
-      if (method === 'directory.search') { w.asked.push(q); await rest(w.farWait?.[q] ?? w.farWait?.['*'] ?? 10); return { people: of(w.far, q).map(p => ({ accountId: 'x', id: p.address, title: '', department: '', office: '', company: '', phones: [], ...p })), complete: !w.partly }; }
+      if (method === 'directory.search') { w.asked.push(q); await rest(w.farWait?.[q] ?? w.farWait?.['*'] ?? 10); while (w.held) await rest(10); return { people: of(w.far, q).map(p => ({ accountId: 'x', id: p.address, title: '', department: '', office: '', company: '', phones: [], ...p })), complete: !w.partly }; }
       if (method === 'host.compose' && (args[0] as { to?: P[] }).to) { w.sent.push({ to: (args[0] as { to: P[] }).to, cc: [] }); return null; }
       if (method === 'events.save') { w.sent.push({ to: (args[0] as { attendees: P[] }).attendees, cc: [] }); throw new Error('Kept for the test.'); }
       if (method === 'compose.send') { const d = await real(e, 'compose.load', [args[0]]) as { to: P[]; cc: P[] }; w.sent.push({ to: d.to, cc: d.cc }); throw new Error('Kept for the test.'); }
@@ -170,11 +171,11 @@ test('somebody whose name is opened again while names are being checked isn\'t l
 });
 
 test('a name that is moved to Cc while it is being looked up is filled in there, and who is chosen meanwhile counts', async () => {
-  await world({ near: { kit: [p('Kit Moss'), p('Kit Marsh')] }, far: { jonah: [p('Jonah Petrakis')], kit: [p('Kit')] }, farWait: { '*': 1000 } });
+  await world({ near: { kit: [p('Kit Moss'), p('Kit Marsh')] }, far: { jonah: [p('Jonah Petrakis')], kit: [p('Kit')] }, held: true });
   await message(async ({ w, to, chips, send, notice }) => {
-    await to.fill('jonah'); await to.press('Enter'); await w.locator('.cw-token').first().click({ button: 'right' }); await w.getByRole('menuitem', { name: 'Move to Cc' }).click(); await until('Jonah in Cc', async () => /^Jonah Petrakis </.test((await chips())[0]!));
+    await to.fill('jonah'); await to.press('Enter'); await w.locator('.cw-token').first().click({ button: 'right' }); await w.getByRole('menuitem', { name: 'Move to Cc' }).click(); await letGo(); await until('Jonah in Cc', async () => /^Jonah Petrakis </.test((await chips())[0]!));
     // The menu is open when the directory turns out to have somebody by exactly this name.
-    await to.fill('kit'); await to.press('Enter'); await w.locator('.cw-token.many').click(); await w.getByRole('menuitem', { name: /Kit Marsh/ }).waitFor(); await until('the other Kit', async () => (await chips()).some(c => /^Kit </.test(c)));
+    await letGo(true); await to.fill('kit'); await to.press('Enter'); await w.locator('.cw-token.many').click(); await w.getByRole('menuitem', { name: /Kit Marsh/ }).waitFor(); await letGo(); await until('the other Kit', async () => (await chips()).some(c => /^Kit </.test(c)));
     await w.getByRole('menuitem', { name: /Kit Marsh/ }).click(); await until('Kit Marsh', async () => (await chips()).some(c => /^Kit Marsh </.test(c))); await w.waitForTimeout(1600); await send(); await notice.getByText('Kept for the test').waitFor(); assert.deepEqual(await sent(), ['kit.marsh jonah.petrakis']);
   });
 });
@@ -185,7 +186,7 @@ test('a meeting is saved with whoever was typed last, or not at all', async () =
   await world(ways); m = await meeting(); await m.invite.pressSequentially('jo'); await m.rows.first().waitFor(); await page.keyboard.press('Control+Enter'); await m.told.getByText('“jo” was filled in as Jo Smith <jo.smith@contoso.com>. Check that this is who you mean, then save again.').waitFor(); assert.deepEqual(await sent(), []);
   await page.keyboard.press('Control+Enter'); await dialog().getByText('Kept for the test').waitFor(); assert.deepEqual(await sent(), ['jo.smith']); await m.close();
   // Closed while names are being checked: nothing is saved after all.
-  await world({ far: { ada: [p('Ada')] }, farWait: { '*': 800 } }); m = await meeting(); await m.invite.pressSequentially('ada'); await page.keyboard.press('Control+Enter'); await dialog().getByRole('button', { name: 'Checking names…' }).waitFor(); await m.close(); await page.waitForTimeout(1000); assert.deepEqual(await sent(), []);
+  await world({ far: { ada: [p('Ada')] }, held: true }); m = await meeting(); await m.invite.pressSequentially('ada'); await page.keyboard.press('Control+Enter'); await dialog().getByRole('button', { name: 'Checking names…' }).waitFor(); await m.close(); await letGo(); await page.waitForTimeout(1000); assert.deepEqual(await sent(), []);
 });
 
 test('an address is shown to its end wherever somebody is chosen, however long it is', async () => {
