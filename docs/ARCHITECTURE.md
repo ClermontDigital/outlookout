@@ -108,8 +108,9 @@ A mailbox opened with someone's own sign-in is an account of its own, with its o
 
 Microsoft's servers send them, so they go out whether or not Outlookout is open. `replies.ts` keeps what was last heard for each account in `kv` (`graph:<account>:replies`) and works out from the clock when they start and stop, so the bar at the top is right at once after a restart and without a connection.
 
-- **A change is never queued.** It counts once the server has confirmed it, and otherwise the person is told that it couldn't be saved. After a failure the server is asked again soon, because the change may have arrived all the same.
-- **Changes made elsewhere** are noticed by asking at the start, every 15 minutes, and when the computer wakes or someone presses Send/Receive. An answer that was under way during a change is thrown away.
+- **A change is never queued.** It counts once the server has confirmed it, and otherwise the person is told that it couldn't be saved. After a failure the server is asked again soon, because the change may have arrived all the same. Quitting waits up to four seconds for one that is on its way.
+- **Only what somebody changed is sent**, compared with what the dialog showed them. So a text written on a phone in the meantime stays. After a failure nobody knows what is there, and then all of it is sent.
+- **Changes made elsewhere** are noticed by asking at the start, every 15 minutes, and when the computer wakes or someone presses Send/Receive. An answer that was under way during a change is thrown away. If the server refuses to say, nothing is claimed any more: the bar goes, and the server is left alone for six hours unless somebody asks.
 - **Times** are always sent as UTC, and read in whatever zone the answer names.
 - **The text** is cleaned like quoted mail before it reaches the editor. If nobody changes it, it goes back exactly as it came.
 - **Shared mailboxes and other providers** can't be set from here. `dialogs/RepliesTiles.tsx` says where they can.

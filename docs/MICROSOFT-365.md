@@ -155,7 +155,7 @@ These depend on behaviour Microsoft doesn't fully document, so try them with a t
 10. Make an event that repeats every week, move one date, and delete the later ones with **This and all following**. Check both in Outlook, also for a week after the clocks change.
 11. Open a draft in Outlookout, change it in Outlook on the web, then change it in Outlookout as well and close it. Both versions should be in Drafts, with Outlookout's marked *From this computer*. Then edit a draft in Outlookout alone: there should be only one.
 12. Move a contact to another contact folder in Outlook, and check that it's still in Outlookout.
-13. Turn automatic replies on in Outlookout, look at them in Outlook on the web, and turn them off there.
+13. Turn automatic replies on in Outlookout with a time range, look at them in Outlook on the web, and turn them off there. Compare the start and end: in [Microsoft's own example](https://learn.microsoft.com/graph/api/user-update-mailboxsettings), 18:00 UTC is sent and the answer says 02:00 UTC. Outlookout shows what the answer says, so if the times differ from the ones you chose, that is where it comes from.
 14. Look up a colleague you've never written to.
 15. Open a shared mailbox you have full access to. Its folders and mail should appear, and its calendar. Leave Outlookout open for an hour and check that mail arriving in it still shows up, and that a new event made by someone else does too.
 16. Read, flag, move and delete a message in the shared mailbox, and look at it in Outlook on the web. Then empty its Deleted Items.
