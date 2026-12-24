@@ -84,11 +84,20 @@ test('a copy that can’t be replaced says why', mac, async t => {
   chmodSync(home, 0o555); assert.match((await why(exe))!, home.startsWith('/Volumes/') ? /^Drag/ : /aren’t allowed to change the folder/); chmodSync(home, 0o755); // on another disk it is most likely the image it came in
   chmodSync(path.join(home, 'Outlookout.app'), 0o555); assert.match((await why(exe))!, /Somebody else who uses this Mac/); chmodSync(path.join(home, 'Outlookout.app'), 0o755);
 });
-test('a version that needs a newer macOS than this Mac has isn’t put in place', mac, async t => {
-  disks(t, () => 2); const dir = folder(t, execFileSync('getconf', ['DARWIN_USER_TEMP_DIR'], { encoding: 'utf8' }).trim()), home = path.join(dir, 'home'), exe = path.join(home, 'Outlookout.app/Contents/MacOS/Outlookout'), image = path.join(dir, 'new.dmg'), inside = path.join(dir, 'inside'), next = path.join(inside, 'Outlookout.app/Contents'); mkdirSync(path.dirname(exe), { recursive: true }); mkdirSync(path.join(next, 'MacOS'), { recursive: true });
-  writeFileSync(path.join(next, 'MacOS/Outlookout'), '#!/bin/sh\nexit 0\n', { mode: 0o755 }); writeFileSync(path.join(next, 'Info.plist'), `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>${Object.entries({ CFBundleIdentifier: APP_ID, CFBundleShortVersionString: '0.2.1', CFBundleExecutable: 'Outlookout', LSMinimumSystemVersion: '15.2' }).map(([k, v]) => `<key>${k}</key><string>${v}</string>`).join('')}</dict></plist>`);
+/** A new version for the last checks on a Mac, in an image: the least that is a program, with a file of machine code beside app.asar, as a database of its own would be. */
+function image(t: TestContext, spoil = (_native: string) => {}) {
   // The system's own temporary folder, because an image can't be opened inside a disk that is one itself.
-  execFileSync('codesign', ['--force', '--sign', '-', path.dirname(next)], { stdio: 'ignore' }); execFileSync('hdiutil', ['create', '-quiet', '-fs', 'HFS+', '-srcfolder', inside, image]);
-  const on = (system: string) => { const i = installerFor('darwin', exe, dir, system); return i.prepare(image, '0.2.1', new AbortController().signal).finally(() => i.undo()); };
-  await assert.rejects(on('15.1.9'), /Version 0\.2\.1 needs macOS 15\.2 or later, and this Mac has 15\.1\.9/); await on('15.2'); await on('26.0'); assert.deepEqual(readdirSync(home), ['Outlookout.app']);
+  const dir = folder(t, execFileSync('getconf', ['DARWIN_USER_TEMP_DIR'], { encoding: 'utf8' }).trim()), home = path.join(dir, 'home'), exe = path.join(home, 'Outlookout.app/Contents/MacOS/Outlookout'), file = path.join(dir, 'new.dmg'), inside = path.join(dir, 'inside'), app = path.join(inside, 'Outlookout.app'), native = path.join(app, 'Contents/Resources/app.asar.unpacked/node_modules/sqlite/sqlite.node'), sign = (what: string) => execFileSync('codesign', ['--force', '--sign', '-', what], { stdio: 'ignore' });
+  for (const f of [exe, native, path.join(app, 'Contents/MacOS/Outlookout')]) mkdirSync(path.dirname(f), { recursive: true }); disks(t, () => 2);
+  writeFileSync(path.join(app, 'Contents/MacOS/Outlookout'), '#!/bin/sh\nexec "$(dirname "$0")/../Resources/app.asar.unpacked/node_modules/sqlite/sqlite.node"\n', { mode: 0o755 }); writeFileSync(path.join(app, 'Contents/Info.plist'), `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>${Object.entries({ CFBundleIdentifier: APP_ID, CFBundleShortVersionString: '0.2.1', CFBundleExecutable: 'Outlookout', LSMinimumSystemVersion: '15.2' }).map(([k, v]) => `<key>${k}</key><string>${v}</string>`).join('')}</dict></plist>`);
+  execFileSync('clang', ['-x', 'c', '-o', native, '-'], { input: 'int main(void) { return 0; }' }); sign(native); sign(app); spoil(native);
+  // On the build machines this fails now and then because something is still looking at the files.
+  for (let n = 1; ; n++) try { execFileSync('hdiutil', ['create', '-quiet', '-ov', '-fs', 'HFS+', '-srcfolder', inside, file]); break; } catch (e) { if (n === 5) throw e; execFileSync('sleep', ['2']); }
+  return { home, on: (system: string) => { const i = installerFor('darwin', exe, dir, system); return i.prepare(file, '0.2.1', new AbortController().signal).finally(() => i.undo()); } };
+}
+test('a version that needs a newer macOS than this Mac has isn’t put in place', mac, async t => {
+  const { home, on } = image(t); await assert.rejects(on('15.1.9'), /Version 0\.2\.1 needs macOS 15\.2 or later, and this Mac has 15\.1\.9/); await on('15.2'); await on('26.0'); assert.deepEqual(readdirSync(home), ['Outlookout.app']);
+});
+test('what a version has beside app.asar is checked like the rest of it', mac, async t => {
+  const { home, on } = image(t, native => writeFileSync(native, 'x', { flag: 'a' })); await assert.rejects(on('26.0'), /couldn’t be installed/); assert.deepEqual(readdirSync(home), ['Outlookout.app']);
 });
