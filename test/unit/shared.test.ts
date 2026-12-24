@@ -286,6 +286,16 @@ test('the permission for shared mailboxes taken back: one’s own mailbox goes o
   for (const p of PERMISSIONS.shared) c.server.approved.add(p); await c.call('sync.now'); await until(async () => (await c.account()).status.state === 'idle', 'it to come back by itself');
 });
 
+test('a rule that files into it takes the whole message there, or leaves it as it was and says so', async t => {
+  const c = await start(t), { box } = c.server.share(INFO), a = await c.call<Account>('accounts.addShared', c.me, INFO), to = await c.folder(a.id, 'inbox'); await until(async () => (await c.call<Account[]>('accounts.list')).every(x => x.status.state === 'idle') && c.s.role(c.me, 'inbox').remoteId, 'both');
+  const rule = await c.call<{ id: number }>('rules.save', { name: 'For the desk', enabled: true, stop: true, conditions: { subject: 'Hours' }, actions: { moveTo: to.id, markRead: true, flag: true } }); await c.call('sync.now'); await until(() => c.s.role(c.me, 'inbox').complete, 'my Inbox');
+  c.server.add('inbox', { subject: 'Hours on Sunday' }); await c.call('sync.now'); await until(() => box.in('inbox').length === 1 && c.server.in('deleteditems').length === 1, 'it to be there'); assert.deepEqual([c.subjects(a.id, 'inbox'), c.subjects(c.me, 'inbox'), box.in('inbox')[0]!.props.isRead], [['Hours on Sunday'], [], true]);
+  c.server.fail(/\$value/, { status: 403, body: { error: { code: 'ErrorAccessDenied' } } }, Infinity); const key = c.server.add('inbox', { subject: 'Hours on Monday' }); await c.call('sync.now');
+  await until(() => c.s.vault.events.some(e => /The rule “For the desk” could not do its work with “Hours on Monday”, so that is still where it was\. It hasn’t been downloaded/.test(e.text)), 'to be told'); const m = c.s.page({ folder: c.s.role(c.me, 'inbox').id, filter: 'all', sort: 'date', desc: true }, 0, 9);
+  assert.deepEqual(m.map(x => [x.subject, x.isRead, x.flag]), [['Hours on Monday', false, 0]]); assert.equal(c.s.nextOp(c.me), null); assert.equal(c.server.messages.get(key)!.props.isRead, false);
+  c.server.faults = []; await c.call('sync.now'); assert.equal(await c.call('rules.run', rule.id, c.s.role(c.me, 'inbox').id), 1, 'Run now downloads it first'); await until(() => box.in('inbox').length === 2, 'the second one'); assert.deepEqual(c.subjects(c.me, 'inbox'), []);
+});
+
 for (const whose of ['shared', 'own'] as const) test(`a draft the server won’t have (${whose} mailbox) stays here in its latest version, says so, counts as something to lose, and can be sent`, async t => {
   const c = await start(t), x = c.server.share(INFO), a = whose === 'own' ? await c.account('me@contoso.com') : await c.call<Account>('accounts.addShared', c.me, INFO), box = whose === 'own' ? c.server : x.box; await until(async () => (await c.account(a.email)).status.state === 'idle', 'the mailbox');
   const d = await c.call<Draft>('compose.create', { mode: 'new', accountId: a.id, to: [ANN] }), unsaved = () => c.call('accounts.unsaved', c.me), drafts = () => c.s.page({ folder: c.s.role(a.id, 'drafts').id, filter: 'all', sort: 'date', desc: true }, 0, 9);

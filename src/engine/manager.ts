@@ -180,7 +180,7 @@ class Runner {
   private arrived(ids: number[], folder: FolderRec, first: boolean) {
     this.bodyNudge.abort();
     if (first || folder.role !== 'inbox' || !ids.length || isShared(this.o.store.account(this.id))) return;
-    if (this.rules.needBody) { for (const id of ids) { this.awaitingRules.add(id); this.fetchSoon(id); } return; }
+    if (this.rules.needBody(this.id)) { for (const id of ids) { this.awaitingRules.add(id); this.fetchSoon(id); } return; }
     this.announce(this.rules.apply(ids));
   }
   private announce(ids: number[]) {
@@ -214,7 +214,10 @@ class Runner {
             if (isStorage(e)) { pause = 1; throw e; }
             const err = e instanceof MailError ? e : new MailError('retry', 'This message could not be downloaded. Trying again shortly.');
             if (urgent.length) { this.missed.delete(m.id); this.missed.set(m.id, performance.now()); if (this.missed.size > 20) this.missed.delete(this.missed.keys().next().value!); }
-            if (err.kind === 'gone' || err.kind === 'rejected') store.bodyFailed(m.id, err.kind === 'gone' ? 'This message is no longer on the server.' : err.message, this.refusals.refused(m.id, m.folderId));
+            if (err.kind === 'gone' || err.kind === 'rejected') {
+              store.bodyFailed(m.id, err.kind === 'gone' ? 'This message is no longer on the server.' : err.message, this.refusals.refused(m.id, m.folderId));
+              if (this.awaitingRules.delete(m.id)) this.announce(this.rules.apply([m.id])); // as far as they can do without
+            }
             else { if (urgent.length) store.bodyFailed(m.id, err.message, err.retryAfter ?? 15_000); else if (err.kind === 'retry') store.bodyFailed(m.id, err.message, 60_000); pause = err.retryAfter ?? (err.kind === 'retry' ? 1000 : 15_000); }
           }
         }

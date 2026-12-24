@@ -398,7 +398,7 @@ export function createEngine(o: EngineOptions) {
     },
     'reminders.list': () => reminders.due(Date.now()), 'reminders.snooze': (keys, until) => { reminders.set(keys, until); remind(); }, 'reminders.dismiss': keys => { reminders.set(keys, null); remind(); },
     'tasks.list': () => pim.tasks(), 'tasks.save': t => pim.saveTask(t), 'tasks.delete': id => pim.deleteTask(id),
-    'rules.list': () => manager.rules.list(), 'rules.save': r => manager.rules.save(r), 'rules.delete': id => manager.rules.delete(id), 'rules.run': (id, f) => manager.rules.run(id, f),
+    'rules.list': () => manager.rules.list(), 'rules.save': r => manager.rules.save(r), 'rules.delete': id => manager.rules.delete(id), 'rules.run': async (id, f) => { await arrived(manager.rules.missing(id, f)); return manager.rules.run(id, f); },
     'categories.list': () => store.categories(), 'categories.save': c => store.setCategories(c),
     'settings.get': () => store.settings(), 'settings.set': p => { const s = store.setSettings(p); if (p.conversations) void gather(60).catch(fatal); o.emit({ type: 'settings', settings: s }); return s; },
 
