@@ -1,4 +1,5 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import type { Lock } from './db.ts';
 
 /**
@@ -30,9 +31,9 @@ const keys = (page: Buffer, lock: Lock, number = 1) => { const nonce = page.suba
 export const genuine = (page: Buffer, number: number, lock: Lock) => timingSafeEqual(poly1305(page.subarray(0, END + 16), keys(page, lock, number).once), page.subarray(END + 16));
 /** The first page as it would be without encryption, or null if anything in it is wrong. */
 export const openFirst = (sealed: Buffer, lock: Lock): Buffer | null => genuine(sealed, 1, lock) ? read(sealed, 1, lock) : null;
-/** Any page as it would be without encryption, whether or not it is still what was written. */
-export function read(sealed: Buffer, number: number, lock: Lock): Buffer {
-  const page = Buffer.from(sealed), { nonce, counter, once } = keys(page, lock, number); stir(page.subarray(number === 1 ? FROM : 0, END), once.subarray(32), nonce, counter + 1); if (number === 1) PLAIN.copy(page); return page;
+/** Any page as it would be without encryption, whether or not it is still what was written. upTo: if only its beginning is needed. */
+export function read(sealed: Buffer, number: number, lock: Lock, upTo = END): Buffer {
+  const page = Buffer.from(sealed), { nonce, counter, once } = keys(page, lock, number); stir(page.subarray(number === 1 ? FROM : 0, upTo), once.subarray(32), nonce, counter + 1); if (number === 1) PLAIN.copy(page); return page;
 }
 export function sealFirst(plain: Buffer, lock: Lock): Buffer {
   const page = Buffer.from(plain); randomBytes(16).copy(page, END); page[END + 15]! &= 0x7f; // so that counting never starts again from the beginning
@@ -40,3 +41,23 @@ export function sealFirst(plain: Buffer, lock: Lock): Buffer {
 }
 /** The first page of a new file of the same kind, for one with this many pages. No page in it counts as free: this is only for reading what is there. */
 export function resize(plain: Buffer, pages: number): Buffer { const p = Buffer.from(plain); p.writeUInt32BE(pages, 28); p.copy(p, 92, 24, 28); p.fill(0, 32, 40); return p; }
+
+/** The page where SQLite locks a file. It never has anything in it, and on Windows it can't be read while the file is open. */
+export const LOCK_PAGE = 2 ** 30 / PAGE + 1;
+/** Whether a page begins like one that anyone can read. One in sixty of those that are encrypted does so by chance. */
+const legible = (p: Buffer, pages: number) => [2, 5, 10, 13].includes(p[0]!) && p.readUInt16BE(3) < PAGE / 2 || p.readUInt32BE() <= pages || p[0]! > 0 && p[0]! < 6 && p.readUInt32BE(1) <= pages;
+/**
+ * What a file is whose beginning is damaged: its other pages still tell. Without the key, whether it is encrypted at all. 'none': there is
+ * nothing in it that says anything, as when a power cut has left only zeros.
+ */
+export function judge(file: string, lock: Lock | null): 'none' | 'plain' | 'sealed' | 'other' {
+  const fd = openSync(file, 'r');
+  try {
+    const pages = Math.floor(fstatSync(fd).size / PAGE), many = Math.min(32, pages - 1), page = Buffer.alloc(PAGE); let seen = 0, open = 0;
+    for (let i = 0; i < many; i++) {
+      const n = 2 + Math.floor(i * (pages - 1) / many); if (n === LOCK_PAGE || readSync(fd, page, 0, PAGE, (n - 1) * PAGE) < PAGE || page.every(b => !b)) continue;
+      if (lock && genuine(page, n, lock)) return 'sealed'; seen++; if (legible(page, pages)) open++;
+    }
+    return !seen ? 'none' : open * 2 >= seen ? 'plain' : 'other';
+  } finally { closeSync(fd); }
+}

@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { createEngine } from '../../src/engine/engine.ts';
 import { summarize } from '../../src/engine/mime.ts';
 import { ContentStore } from '../../src/engine/store/content.ts';
 import { Db, isDamage, kindOf } from '../../src/engine/store/db.ts';
@@ -261,4 +262,70 @@ test('what the safe holds says what it is, and one that is locked for the whole 
   const os = Buffer.from('0123456789abcdef0123456789abcdef'), c = createCipheriv('aes-256-gcm', os, Buffer.alloc(12, 1)), locked = Buffer.concat([Buffer.from('v10'), Buffer.alloc(12, 1), c.update('the key'), c.final(), c.getAuthTag()]).toString('base64');
   const note = (flags: number) => { const b = Buffer.alloc(120); b.writeUInt32LE(flags, 40); return Buffer.concat([Buffer.from('DPAPI'), b]).toString('base64'); };
   assert.equal(await openWithNote(locked, note(0), async () => os), 'the key'); await assert.rejects(openWithNote(locked, note(4), async () => os), /one person/); await assert.rejects(openWithNote(locked, 'x', async () => os));
+});
+
+test('whoever is going through a mail file while it is replaced by an encrypted one misses nothing', { skip }, async t => {
+  const dir = temp(t), text = (n: number) => Buffer.from(`Subject: ${n}\r\n\r\n${n}`), label = { account: 'a', folder: 'Inbox', role: null, remoteId: null, received: 0, isRead: true, flag: 0 };
+  // The numbers have gaps, because some were deleted over the years.
+  let c = new ContentStore(path.join(dir, 'content'), path.join(dir, 'quarantine')); const refs = c.put(Array.from({ length: 2000 }, (_, i) => ({ raw: text(i), origin: label }))); c.remove(refs.filter((_, i) => i < 700)); c.close();
+  c = new ContentStore(path.join(dir, 'content'), path.join(dir, 'quarantine'), undefined, key); const pages = c.walk(1), seen = new Set<string>(), add = (p: { hash: string }[]) => { for (const x of p) seen.add(x.hash); };
+  add((await pages.next()).value as { hash: string }[]); assert.equal(seen.size, 500); c.remove([refs[1999]!]); assert.equal(await c.seal(1, go), true); for await (const p of pages) add(p); assert.equal(seen.size, 1299); assert.equal((await c.holds(1, refs.map(r => r.hash))).size, 1299); c.close();
+});
+
+/** A mailbox from before there was a key, with something in it that is nowhere else. */
+async function earlier(t: T, limit?: number) {
+  const dir = temp(t); await new KeyRing(dir, safe()).open(true); const s = new MailStore(dir, { shardLimit: limit }); fill(s, 60); s.db.run("INSERT INTO tasks(account_id, subject) VALUES(?, 'Water the plants')", s.localId()); assert.equal(await s.backup(verify), 'ok'); s.diary.save(); s.close(); return dir;
+}
+const whole = (s: MailStore, what: string) => {
+  assert.deepEqual(readable(s).sort(), all(60).sort(), what); assert.deepEqual([s.accounts().map(a => a.name).sort(), s.settings().theme, s.db.get('SELECT COUNT(*) n FROM tasks')!.n], [['Me', 'On this computer'], 'clermont-digital', 1], what);
+};
+
+test('a mailbox from before keeps everything when its index is gone, empty or destroyed at the moment it is to be encrypted', { skip }, async t => {
+  quiet(t); const base = await earlier(t);
+  for (const [what, harm] of [['gone', f => rmSync(f)], ['empty', f => writeFileSync(f, '')], ['only zeros', f => writeFileSync(f, Buffer.alloc(statSync(f).size))], ['cut off', f => writeFileSync(f, readFileSync(f).subarray(0, 9000))]] as [string, (f: string) => void][]) {
+    const dir = path.join(temp(t), 'box'); cpSync(base, dir, { recursive: true }); harm(path.join(dir, 'mail.db')); const r = await new KeyRing(dir, safe()).open(true); assert.equal(r.use, true, what);
+    let s = new MailStore(dir, { key: r.key }); await s.reconcile(summarize); whole(s, what); for (const n of s.content.exposed()) await s.content.seal(n, go); assert.equal(await s.backup(verify), 'ok', what); await s.tidy(); s.close();
+    s = new MailStore(dir, { key: r.key }); whole(s, `${what}, one start later`); assert.equal(kindOf(path.join(dir, 'index.db'), r.key!.lock('index')), 'sealed'); s.close();
+  }
+});
+
+test('damage at the beginning of files never looks like a missing key', { skip }, async t => {
+  quiet(t); const base = await earlier(t, 30_000), files = (dir: string) => readdirSync(path.join(dir, 'content')).filter(f => /^\d+\.db$/.test(f)).map(f => path.join(dir, 'content', f)), start = (f: string) => { const b = readFileSync(f); b.fill(0, 0, 512); writeFileSync(f, b); };
+  assert.ok(files(base).length > 2);
+  for (const [what, harm] of [['one mail file', d => start(files(d)[0]!)], ['every mail file', d => files(d).forEach(start)], ['a backup', d => start(path.join(d, 'backup', readdirSync(path.join(d, 'backup')).find(f => /^mail-/.test(f))!))], ['two that are nothing but zeros', d => files(d).slice(0, 2).forEach(f => writeFileSync(f, Buffer.alloc(statSync(f).size)))]] as [string, (d: string) => void][]) for (const known of [true, false]) {
+    const dir = path.join(temp(t), 'box'); cpSync(base, dir, { recursive: true }); if (!known) for (const f of ['key.json', 'content/key.json', 'backup/key.json']) rmSync(path.join(dir, f), { force: true }); harm(dir);
+    const r = await new KeyRing(dir, safe()).open(true); assert.equal(r.use, known, what); const s = new MailStore(dir, { key: r.use ? r.key : null }); assert.equal(s.db.get('SELECT COUNT(*) n FROM messages')!.n, 60, what); s.close();
+  }
+  // The same once it is encrypted: the right key opens it, whichever files have lost their beginning, and another one doesn't.
+  const dir = temp(t), { key: right } = await new KeyRing(dir, safe()).open(true); let s = new MailStore(dir, { key: right }); fill(s, 60); s.close(); start(path.join(dir, 'index.db')); start(path.join(dir, 'content/0001.db'));
+  await assert.rejects(new KeyRing(dir, safe('another')).open(true), Locked); await assert.rejects(new KeyRing(dir, safe('another')).enter(new Key().toString()), /not the one for this mail/); assert.throws(() => new MailStore(dir, { key: new Key() }), Locked);
+  s = new MailStore(dir, { key: await new KeyRing(dir, safe('another')).enter(right!.toString()) }); await s.reconcile(summarize); assert.deepEqual(readable(s).sort(), all(60).sort()); s.close(); assert.equal((await new KeyRing(dir, safe('another')).open(true)).use, true);
+});
+
+test('an old mailbox that is copied over a new one is gone on with, or its mail is added, and none of it is deleted', { skip }, async t => {
+  quiet(t); const old = temp(t); let s = new MailStore(old); fill(s, 60); s.db.run("INSERT INTO tasks(account_id, subject) VALUES(?, 'Water the plants')", s.localId()); await s.backup(verify); s.diary.save(); s.close(); const d = new DatabaseSync(path.join(old, 'content/0001.db')); d.exec('UPDATE blobs SET stored=stored-86400000*30'); d.close();
+  for (const used of [false, true]) {
+    const dir = temp(t), { key: k } = await new KeyRing(dir, safe()).open(true); s = new MailStore(dir, { key: k }); if (used) { s.addAccount({ kind: 'graph', email: 'new@example.com', name: 'New', config: {} }); s.setSettings({ theme: 'solar-juice' }); } await s.backup(verify); s.close();
+    cpSync(old, dir, { recursive: true, force: true }); const r = await new KeyRing(dir, safe()).open(true); assert.equal(r.use, true); s = new MailStore(dir, { key: r.key });
+    if (used) { assert.deepEqual(s.strangers(), [1]); assert.match(s.vault.events.map(e => e.text).join(), /copied over this one/); } await s.reconcile(summarize);
+    for (const n of s.content.exposed()) await s.content.seal(n, go); assert.equal(await s.backup(verify), 'ok'); await s.tidy(); for (const f of s.vault.leftOpen()) await sealFile(f, r.key!, async () => {});
+    if (used) { assert.deepEqual(readable(s).sort(), all(60).sort()); assert.deepEqual(s.accounts().map(a => a.name).sort(), ['New', 'On this computer']); assert.equal(s.settings().theme, 'solar-juice'); assert.ok(readdirSync(path.join(dir, 'quarantine')).some(f => /^copied-\d+\.db\.sealed$/.test(f))); } else whole(s, 'copied over an empty one');
+    s.close(); assert.deepEqual(legible(dir), []); s = new MailStore(dir, { key: r.key }); assert.equal(readable(s).length, 60); assert.deepEqual(s.strangers(), []); s.close();
+  }
+});
+
+test('when encrypting ends the app twice, the mail stays as it was and can be used, and a day later it is tried again', { skip }, async t => {
+  quiet(t); const dir = await earlier(t), mark = path.join(dir, 'encrypting'), run = () => spawnSync(process.execPath, ['--no-warnings', path.join(import.meta.dirname, '../support/stop-writer.ts'), dir, key.toString(), '6'], { stdio: 'ignore' });
+  for (const n of [1, 2]) { run(); assert.equal((JSON.parse(readFileSync(mark, 'utf8')) as number[])[0], n); assert.equal(existsSync(path.join(dir, 'index.db')), false); }
+  let s = new MailStore(dir, { key }); whole(s, 'left as it was'); assert.equal(s.vault.key, null); assert.match(s.vault.later!, /interrupted twice/); s.close();
+  writeFileSync(mark, JSON.stringify([2, Date.now() - 86_500_000])); s = new MailStore(dir, { key }); whole(s, 'a day later'); assert.equal(s.vault.converted, true); s.close(); assert.equal(existsSync(mark), false);
+});
+
+test('one thing that can\'t be encrypted now doesn\'t keep the others from it, and nothing half done is left', { skip }, async t => {
+  quiet(t); const dir = await earlier(t, 30_000), file = path.join(dir, 'quarantine', 'content-9-1.db'); mkdirSync(path.dirname(file)); writeFileSync(file, 'Marmalade'); await assert.rejects(sealFile(file, key, async () => { throw new Error('no'); }), /no/); assert.deepEqual(readdirSync(path.dirname(file)), ['content-9-1.db']);
+  for (const f of ['content/0001.db.new', 'content/0001.db.sample', 'index.db.new', 'quarantine/content-9-1.db.sealed.new']) writeFileSync(path.join(dir, f), 'left by a crash');
+  const e = createEngine({ dataDir: dir, key, emit: () => {}, encrypt: async x => x, decrypt: async x => x, openUrl: async () => {}, onFatal: x => { throw x; } }), s = e.store, seal = s.content.seal.bind(s.content); assert.ok(s.content.exposed().length > 2);
+  s.vault.backup = async () => { throw Object.assign(new Error('held'), { code: 'EBUSY' }); }; s.content.seal = async (n, rest) => { if (n === 2) throw Object.assign(new Error('held'), { code: 'EBUSY' }); return seal(n, rest); }; assert.deepEqual(everything(dir).filter(f => /\.(new|sample)$/.test(f)), []);
+  await e.start(); for (const at = Date.now(); s.vault.leftOpen().length; await new Promise(r => setTimeout(r, 100))) assert.ok(Date.now() - at < 40_000, 'it takes too long'); await new Promise(r => setTimeout(r, 200));
+  assert.deepEqual(s.content.exposed(), [2]); assert.match(s.vault.events.map(x => x.text).join('\n'), /could not be encrypted yet.*Another program/); await e.stop();
 });

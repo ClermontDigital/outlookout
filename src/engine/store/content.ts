@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync, statfsSync, writeSync } from 'node:fs';
+import { open as openFile } from 'node:fs/promises';
 import path from 'node:path';
 import { constants, gunzipSync, gzipSync } from 'node:zlib';
 import { codeOf, Db, isDamage, kindOf, type Lock } from './db.ts';
 import { flush, renamePatiently } from './files.ts';
-import { genuine, openFirst, PAGE, resize, sealFirst } from './firstpage.ts';
+import { genuine, judge, openFirst, PAGE, resize, sealFirst } from './firstpage.ts';
 import type { Key } from './keys.ts';
+import { salvage } from './salvage.ts';
 
 /** Where a message came from. Stored beside its content, so the index can be rebuilt from these files alone. */
 export interface Origin {
@@ -76,6 +78,8 @@ export class ContentStore {
   constructor(dir: string, quarantine: string, limit = 2 ** 30, key: Key | null = null) {
     this.dir = dir; this.quarantine = quarantine; this.limit = limit; this.key = key;
     mkdirSync(dir, { recursive: true });
+    // What a crash left half written while a file was being replaced.
+    for (const f of readdirSync(dir)) if (/^\d+\.db\.(new|sample)(-wal|-shm|-journal)?$/.test(f)) try { rmSync(path.join(dir, f), { force: true }); } catch { /* next time */ }
   }
   private lock(n: number): Lock | null { return this.key?.lock(`content/${n}`) ?? null; }
   /** The files that still have to be encrypted, the newest first: that is where the latest mail is. */
@@ -268,7 +272,8 @@ export class ContentStore {
     const file = this.file(n), next = `${file}.new`, clear = () => { for (const s of PARTS) rmSync(next + s, { force: true }); }, touched = new Set<string>();
     const disk = statfsSync(this.dir); if (disk.bavail * disk.bsize < statSync(file).size * 1.1 + 100 * 2 ** 20) throw Object.assign(new Error('There is not enough free disk space to encrypt your mail.'), { code: 'ENOSPC' });
     type Item = { rowid: number; hash: string; size: number; data: Uint8Array; origin: string; stored: number };
-    const put = (r: Item) => out!.run('INSERT INTO blobs(hash, size, data, origin, stored) VALUES(?,?,?,?,?) ON CONFLICT(hash) DO UPDATE SET data=excluded.data, origin=excluded.origin, stored=excluded.stored', r.hash, r.size, r.data, r.origin, r.stored);
+    // Everything keeps its number: somebody may be going through the file by them just now, and must not miss anything when it is replaced.
+    const put = (r: Item) => out!.run('INSERT OR REPLACE INTO blobs(rowid, hash, size, data, origin, stored) VALUES(?,?,?,?,?,?)', r.rowid, r.hash, r.size, r.data, r.origin, r.stored);
     clear(); let out: Db | null = new Db(next, { incremental: true, cache: 4000, lock: this.lock(n) }); this.touched.set(n, touched);
     try {
       // It is thrown away if anything gets in between, so only at the end does it have to be on the disk.
@@ -279,9 +284,12 @@ export class ContentStore {
         out.tx(() => { for (const r of rows) put(r); }); last = rows.at(-1)!.rowid;
         if (!await rest() || this.bad.has(n)) return false;
       }
+      // Getting all of that onto a slow disk can take long, so it is done while everything else goes on.
+      out.exec('PRAGMA wal_checkpoint(TRUNCATE)'); const f = await openFile(next, 'r+'); try { await f.sync(); } finally { await f.close(); } if (!await rest() || this.bad.has(n)) return false;
       // From here on nothing else happens until the new file is in place.
       out.tx(() => { for (const h of touched) { const r = this.use(n, db => db.get<Item>('SELECT rowid, hash, size, data, origin, stored FROM blobs WHERE hash=?', h)); if (r) put(r); else out!.run('DELETE FROM blobs WHERE hash=?', h); } });
-      const count = (db: Db) => db.get<{ n: number }>('SELECT COUNT(*) n FROM blobs NOT INDEXED')!.n; if (this.use(n, count) !== count(out)) { this.damaged(n); return false; }
+      const count = (db: Db) => db.get<{ n: number }>('SELECT COUNT(*) n FROM blobs INDEXED BY sqlite_autoindex_blobs_1')!.n; // much quicker than going through the items, and those have just been gone through
+      if (this.use(n, count) !== count(out)) { this.damaged(n); return false; }
       out.exec('PRAGMA wal_checkpoint(TRUNCATE)'); out.close(); out = null; flush(next);
       this.shut(n);
       // What is left of the old file's log must never be applied to the new one.
@@ -302,7 +310,7 @@ export class ContentStore {
     clear(); let fd: number | null = null, lock = this.lock(n);
     try {
       // Its beginning can't say any more whether it is encrypted. The pages after it can.
-      if (lock) { const next = Buffer.alloc(PAGE * 7); fd = openSync(file, 'r'); const got = readSync(fd, next, 0, next.length, PAGE); closeSync(fd); fd = null; if (![0, 1, 2, 3, 4, 5, 6].some(i => (i + 1) * PAGE <= got && genuine(next.subarray(i * PAGE, (i + 1) * PAGE), i + 2, lock!))) lock = null; }
+      if (lock && judge(file, lock) !== 'sealed') lock = null;
       const db = new Db(sample, { incremental: true, cache: 1000, lock }); try { db.exec(TABLE); } finally { db.close(); }
       const one = Buffer.alloc(PAGE); fd = openSync(sample, 'r'); readSync(fd, one, 0, PAGE, 0); closeSync(fd); fd = null;
       const plain = lock ? openFirst(one, lock) : one; if (!plain) return false; const made = resize(plain, pages), page = lock ? sealFirst(made, lock) : made;
@@ -324,9 +332,9 @@ export class ContentStore {
     const read = (sql: string, p: string | number): Item | null | 'broken' => {
       try { const db = this.shard(n); if (!db) throw new ContentAway(n); return db.get<Item>(sql, p) ?? null; } catch (e) { if (isDamage(e)) return 'broken'; throw e; }
     };
-    const got = new Set<string>(), batch: { raw: Buffer; origin: Origin; gz: Uint8Array }[] = []; let bytes = 0;
+    const got = new Set<string>(), batch: { raw: Buffer; origin: Origin; gz: Uint8Array }[] = []; let bytes = 0, broken = false;
     const flush = () => { for (const s of this.put(batch.splice(0))) saved.set(s.hash, s.shard); bytes = 0; };
-    const keep = (r: Item) => {
+    const keep = (r: Pick<Item, 'hash' | 'data' | 'origin'>) => {
       if (dropped.has(r.hash)) return; const raw = whole(r.hash, r.data); if (!raw) return;
       got.add(r.hash); batch.push({ raw, origin: readOrigin(r.origin), gz: r.data }); if (batch.length >= 100 || (bytes += r.data.length) > 4e6) flush();
     };
@@ -337,7 +345,7 @@ export class ContentStore {
       for (let last = dir === '>' ? 0 : Number.MAX_SAFE_INTEGER, skips = 0, steps = 0; ;) {
         if (++steps % 50 === 0) await tick();
         const r = read(`SELECT rowid, hash, data, origin FROM blobs WHERE rowid${dir}? ORDER BY rowid ${dir === '>' ? '' : 'DESC'} LIMIT 1`, last);
-        if (r === 'broken') { if (++skips > 5000 || dir === '<') break; last++; continue; }
+        if (r === 'broken') { broken = true; if (++skips > 5000 || dir === '<') break; last++; continue; }
         if (!r) break;
         last = r.rowid;
         if (got.has(r.hash)) { if (dir === '<') break; continue; }
@@ -351,6 +359,9 @@ export class ContentStore {
       if (r && r !== 'broken') keep(r);
       if (++steps % 50 === 0) await tick();
     }
+    // What could not be reached that way may still be there: then every page is looked at by itself.
+    const wanted = (hash: string) => !got.has(hash) && !dropped.has(hash);
+    if (!opens || broken || expected.some(wanted)) for await (const r of salvage(file, kindOf(file, this.lock(n)) !== 'plain' && judge(file, this.lock(n)) === 'sealed' ? this.lock(n) : null, wanted)) keep(r);
     if (batch.length) flush();
     return { saved, dropped, finish: () => {
       this.shut(n); this.dropped.delete(n); this.highest = Math.max(this.highest, n);

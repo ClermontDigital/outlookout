@@ -1,4 +1,5 @@
-import { closeSync, existsSync, fstatSync, openSync, readSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readSync, rmSync, statfsSync, statSync, writeSync } from 'node:fs';
+import path from 'node:path';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { openRaw, type Lock, type Row } from './db.ts';
 import { flush, renamePatiently } from './files.ts';
@@ -40,7 +41,13 @@ export function encryptInPlace(file: string, lock: Lock) {
 const STREAM = Buffer.from('OUTLOOKOUT-2\n'), PIECE = 2 ** 20;
 /** Seal a file of any kind and size as it is, such as a damaged one that is kept, and take the open one away. In pieces, and each one knows its place and whether it is the last. */
 export async function sealFile(from: string, key: Key, rest: () => Promise<void>) {
-  const to = `${from}.sealed`, tmp = `${to}.new`, secret = Buffer.from(key.lock('set-aside').key, 'hex'), a = openSync(from, 'r'), b = openSync(tmp, 'w');
+  const to = `${from}.sealed`, tmp = `${to}.new`, secret = Buffer.from(key.lock('set-aside').key, 'hex'), disk = statfsSync(path.dirname(from));
+  if (disk.bavail * disk.bsize < statSync(from).size * 1.01 + 100 * 2 ** 20) throw Object.assign(new Error('There is not enough free disk space to encrypt your mail.'), { code: 'ENOSPC' });
+  try { await sealInto(from, tmp, secret, rest); flush(tmp); renamePatiently(tmp, to); } catch (e) { tidy(tmp); throw e; }
+  rmSync(from, { force: true });
+}
+async function sealInto(from: string, to: string, secret: Buffer, rest: () => Promise<void>) {
+  const a = openSync(from, 'r'); let b: number; try { b = openSync(to, 'w'); } catch (e) { closeSync(a); throw e; }
   try {
     const size = fstatSync(a).size, buf = Buffer.alloc(PIECE); let n = 0, at = 0; writeSync(b, STREAM);
     do {
@@ -49,7 +56,6 @@ export async function sealFile(from: string, key: Key, rest: () => Promise<void>
       if (!got) break; await rest();
     } while (at < size);
   } finally { closeSync(a); closeSync(b); }
-  flush(tmp); renamePatiently(tmp, to); rmSync(from, { force: true });
 }
 /** The other way round, into another file. Throws if a single byte is not as it was. */
 export function unsealFile(from: string, to: string, key: Key) {

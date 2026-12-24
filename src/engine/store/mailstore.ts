@@ -122,7 +122,7 @@ export class MailStore {
       this.content.onDamage = n => void this.repairContent(n);
       this.content.highest = Math.max(0, ...this.shards());
       this.content.onNew = n => { if (!this.known().has(n)) this.setKnown([...this.known(), n]); };
-      if (this.kv('mail-files') === null) this.setKnown(this.vault.restored ? [] : this.content.list());
+      if (this.kv('mail-files') === null) this.setKnown(this.vault.restored ? [] : this.shards()); // one that nothing refers to is gone through first
       if (this.vault.replaced) this.restoreProfile();
       this.ensureLocal();
       this.carryOver();

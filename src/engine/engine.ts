@@ -166,13 +166,15 @@ export function createEngine(o: EngineOptions) {
   async function protect() {
     const { key } = store.vault; if (!key || store.vault.restored || checking) return;
     let began = performance.now(), done = 0; const rest = async () => { await tick(Math.max(5, performance.now() - began)); began = performance.now(); return !stopping; };
-    try {
-      // The old backups first: each of them has the whole list of messages.
-      if (store.vault.exposed.length && await backup() === 'ok') done++;
-      for (const n of store.content.exposed()) { if (stopping) return; if (await store.content.seal(n, rest)) { done++; o.emit({ type: 'health' }); } }
-      for (const f of store.vault.leftOpen()) { if (stopping) return; await sealFile(f, key, async () => { await rest(); }); done++; }
-      if (done && !unprotected()) store.vault.note('ok', 'All the mail that Outlookout keeps on this computer is encrypted now.');
-    } catch (e) { if (!isStorage(e)) throw e; store.vault.note('problem', `Some of your mail could not be encrypted yet. ${trouble(e)}`); }
+    // One that can't be done now is no reason to leave the others as they are.
+    let wrong: unknown = null; const each = async (fn: () => Promise<boolean>) => { if (stopping) return; try { if (await fn()) { done++; o.emit({ type: 'health' }); } } catch (e) { if (!isStorage(e)) throw e; wrong ??= e; } };
+    // The old backups first: each of them has the whole list of messages.
+    await each(async () => store.vault.exposed.length > 0 && await backup() === 'ok');
+    for (const n of store.content.exposed()) await each(() => store.content.seal(n, rest));
+    for (const f of store.vault.leftOpen()) await each(async () => { await sealFile(f, key, async () => { await rest(); }); return true; });
+    if (stopping) return;
+    if (wrong) store.vault.note('problem', `Some of your mail could not be encrypted yet. ${trouble(wrong)}`);
+    else if (done && !unprotected()) store.vault.note('ok', 'All the mail that Outlookout keeps on this computer is encrypted now.');
     if (done) o.emit({ type: 'health' });
   }
   const unprotected = () => store.vault.exposed.length + store.content.exposed().length + store.vault.leftOpen().length;

@@ -1,7 +1,7 @@
 // What happens to people's mail when something goes wrong: damage, a full disk, a locked file, a crash at a bad moment.
 // The rule: only proven damage starts a repair, and nothing is set aside until what replaces it is safely recorded.
 import assert from 'node:assert/strict';
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -33,6 +33,24 @@ const full = () => Object.assign(new Error('database or disk is full'), { errcod
 const quiet = (t: T) => { const was = console.error; console.error = () => {}; t.after(() => { console.error = was; }); };
 const until = async (what: () => unknown, ms = 15_000) => { for (const t = Date.now(); !what();) { if (Date.now() - t > ms) throw new Error(`waited too long for ${what}`); await new Promise(r => setTimeout(r, 20)); } };
 const canLock = process.platform !== 'win32' && process.getuid?.() !== 0;
+
+test('an index that a power cut has left empty is not taken for a new mailbox', async t => {
+  for (const kept of [true, false]) {
+    const dir = temp(t); let s = new MailStore(dir); const a = account(s), { ids } = keep(s, 12); s.setSettings({ undoSendSeconds: 20 }); if (kept) assert.equal(await s.backup(verify), 'ok'); s.close(); writeFileSync(path.join(dir, INDEX), '');
+    s = new MailStore(dir); assert.equal(s.vault.restored, true); await s.reconcile(summarize); await s.tidy(); assert.equal(count(s, 'body_state=1'), ids.length); assert.ok(s.accounts().some(x => x.id === a.id)); assert.equal(s.settings().undoSendSeconds, 20); s.close();
+  }
+});
+
+test('damage to the pages of a mail file that lead to all the others costs only what is on them', async t => {
+  const dir = temp(t); let s = new MailStore(dir); const { ids } = keep(s, 120), big = s.insert(s.localId(), s.message(ids[0]!)!.folderId, { ...mail(500), remoteId: null }); s.saveBodies([{ id: big, raw: raw(500, 30_000) }]); ids.push(big); s.close(); const file = path.join(dir, 'content/0001.db'), clean = readFileSync(file);
+  const d = new Look(file), root = (name: string) => d.prepare('SELECT rootpage n FROM sqlite_schema WHERE name=?').get(name)!.n as number, items = root('blobs'), table = root('sqlite_autoindex_blobs_1'); d.close(); assert.equal(bytesOf(file)[(items - 1) * 4096], 5, 'this page has to be one that leads to others');
+  for (const pages of [[items], [table], [items, table], [1, items, table]]) for (const what of [0, 0xa5]) {
+    writeFileSync(file, clean); for (const p of pages) { const fd = openSync(file, 'r+'); writeSync(fd, Buffer.alloc(4096, what), 0, 4096, (p - 1) * 4096); closeSync(fd); }
+    const box = path.join(temp(t), 'box'); cpSync(dir, box, { recursive: true }); s = new MailStore(box); await s.repairContent(1); assert.equal(ids.filter(id => s.raw(id)?.includes(s.message(id)!.subject)).length, ids.length, `${pages} ${what}`);
+    // Without an index that knows what should be in there as well.
+    s.close(); rmSync(box, { recursive: true }); cpSync(dir, box, { recursive: true }); loseIndex(box); s = new MailStore(box); await s.reconcile(summarize); assert.equal(count(s, 'body_state=1'), ids.length, `${pages} ${what}, no index`); s.close();
+  }
+});
 
 test('one damaged message costs only that message, and the damaged file is kept', async t => {
   const dir = temp(t); let s = new MailStore(dir); const { ids } = keep(s, 12), hash = s.message(ids[4]!)!.content!.hash; s.close(); hurt(dir, hash);
