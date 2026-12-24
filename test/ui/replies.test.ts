@@ -105,6 +105,15 @@ test('fonts, sizes, lists and the rest, also with the keyboard; pictures stay ou
   await ok(); await gone(); const { inside } = await state(work); assert.match(inside, /Away <(b|span)[^>]*>until May/); assert.match(inside, /<span style="[^"]*Verdana[^>]*>.*big/); assert.match(inside, /18pt/); assert.match(inside, /<ul[^>]*><li[^>]*>.*one.*<li[^>]*>.*two.*pasted/s); assert.doesNotMatch(inside, /<img/);
 });
 
+test('Tab leaves the text, so nobody is stuck in it; in a list or a table it works as it does there', async () => {
+  await call('replies.set', work.id, reply({ inside: '', outsiders: 'none' })); await open(work); const box = 'Reply to people inside my organisation', now = async (what: string) => until(`the focus on ${what}, not ${await focused()}`, async () => await focused() === what, 5000);
+  await text('inside').click(); await page.keyboard.type('Away'); await page.keyboard.press('Tab'); await now('Cancel'); await page.keyboard.press('Shift+Tab'); await now(box); await page.keyboard.press('Shift+Tab'); await now('Link'); await page.keyboard.press('Tab'); await now(box);
+  await page.keyboard.press('End'); await page.keyboard.press('Enter'); await dialog().locator('[data-text=inside]').getByRole('button', { name: 'Bullets', exact: true }).click(); await page.keyboard.type('one'); await page.keyboard.press('Enter'); await page.keyboard.type('two'); await page.keyboard.press('Tab'); assert.equal(await text('inside').locator('li li, ul ul').count() > 0, true, 'further in'); assert.equal(await focused(), box);
+  await page.keyboard.press('Shift+Tab'); assert.equal(await text('inside').locator('li li, ul ul').count(), 0, 'and back'); await page.keyboard.press('Shift+Tab'); assert.equal(await focused(), box, 'out of the list'); await page.keyboard.press('Tab'); await now('Cancel');
+  await page.keyboard.press('Shift+Tab'); await now(box); await text('inside').evaluate(el => { const c = new DataTransfer(); c.setData('text/html', '<table><tr><td>Priya</td><td></td></tr></table>'); el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: c, bubbles: true, cancelable: true })); });
+  await text('inside').locator('td').first().click(); await page.keyboard.press('Tab'); await page.keyboard.type('ext 12'); assert.equal((await text('inside').locator('td').nth(1).innerText()).trim(), 'ext 12'); await ok(); await gone(); assert.doesNotMatch((await state(work)).inside, /\t/);
+});
+
 test('nobody gets an empty reply by accident', async () => {
   await call('replies.set', work.id, reply({ status: 'off', inside: '<p>Hello</p>', outside: '', outsiders: 'all' })); await open(work); const d = dialog(), q = page.getByRole('dialog', { name: 'Send a reply without any text?' });
   await d.getByRole('radio', { name: 'Send automatic replies', exact: true }).check(); await ok(); await q.waitFor(); await q.getByRole('button', { name: 'Write something' }).click(); await until('the place to write', async () => await focused() === 'Reply to people outside my organisation'); assert.equal((await state(work)).status, 'off');
@@ -153,6 +162,6 @@ test('where it can not be set here, it says why and where it can', async () => {
 });
 
 test('signatures are still written in the same box', async () => {
-  await tell({ type: 'command', command: 'dialog:options {"page":"compose"}' }); const d = page.getByRole('dialog', { name: 'Options' }); await d.getByRole('button', { name: 'New signature' }).click(); const box = d.getByRole('textbox', { name: 'Signature' }); await box.click(); await page.keyboard.press('End'); await d.getByRole('button', { name: 'Bold' }).click(); await page.keyboard.type(' Surveyor');
+  await tell({ type: 'command', command: 'dialog:options {"page":"compose"}' }); const d = page.getByRole('dialog', { name: 'Options' }); await d.getByRole('button', { name: 'New signature' }).click(); const box = d.getByRole('textbox', { name: 'Signature' }); await box.click(); await page.keyboard.press('End'); await d.getByRole('button', { name: 'Bold' }).click(); await page.keyboard.type(' Surveyor'); await page.keyboard.press('Tab'); await until('the focus to go on from the signature', async () => await focused() !== 'Signature', 5000); await page.keyboard.press('Shift+Tab'); assert.equal(await focused(), 'Signature');
   await until('it to be kept', async () => /Surveyor/.test((await call<Settings>('settings.get')).signatures[0]?.html ?? '')); assert.doesNotMatch((await call<Settings>('settings.get')).signatures[0]!.html, /outlookout-body|<html/); assert.equal(await d.getByRole('button', { name: 'Picture' }).count(), 1); await page.keyboard.press('Escape');
 });

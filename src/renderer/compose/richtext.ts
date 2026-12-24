@@ -49,11 +49,11 @@ export class RichText {
   private next: { node: Node; offset: number; chosen: Map<string, string | boolean> } | null = null;
   private last = '';
   private stop = new AbortController();
-  private keepData: boolean;
+  private inDialog: boolean;
 
-  /** keepData leaves embedded pictures as they are, for signatures, which have nowhere to attach files. */
-  constructor(root: HTMLElement, pictures: Pictures, on: Events, keepData = false) {
-    this.keepData = keepData;
+  /** inDialog: a short text among other fields. Embedded pictures stay as they are, for there is nowhere to attach files, and Tab goes on to the next field. */
+  constructor(root: HTMLElement, pictures: Pictures, on: Events, inDialog = false) {
+    this.inDialog = inDialog;
     this.root = root; this.pictures = pictures; this.on = on;
     const listen = <K extends keyof HTMLElementEventMap>(type: K, fn: (e: HTMLElementEventMap[K]) => void) => root.addEventListener(type, fn, { signal: this.stop.signal });
     listen('input', () => { this.next = null; this.settle(); this.on.change(); });
@@ -195,7 +195,7 @@ export class RichText {
 
   /** Turn pictures written into the html itself into attachments; many mail programs won't show them otherwise. */
   private storeEmbedded(root: ParentNode) {
-    if (!this.keepData) for (const img of root.querySelectorAll('img')) {
+    if (!this.inDialog) for (const img of root.querySelectorAll('img')) {
       const src = img.getAttribute('src') ?? '', m = /^data:(image\/[a-z]+);base64,(.+)$/is.exec(src);
       if (!m || src === BLANK) continue;
       try {
@@ -294,7 +294,7 @@ export class RichText {
         cell.parentElement!.after(row); this.on.change();
         this.select(rangeAt(row.firstElementChild!, 0));
       } else { const r = document.createRange(); r.selectNodeContents(cells[i]); if (!cells[i].textContent) r.collapse(true); this.select(r); }
-    } else if (!e.shiftKey) { e.preventDefault(); this.exec('insertText', '\t'); }
+    } else if (!e.shiftKey && !this.inDialog) { e.preventDefault(); this.exec('insertText', '\t'); }
   }
 }
 
