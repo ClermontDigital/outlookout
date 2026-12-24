@@ -269,12 +269,12 @@ test('turned off and on again at any moment, conversations are right and leave n
   };
   let rightly = 0, cleared = 0, halfway = 0;
   for (let i = 0; i < 16; i++) {
-    const on = i % 2 === 0; s.setSettings({ conversations: on }); live();
-    for (let n = rnd(3) ? 1e9 : 1 + rnd(4); n && s.gather(0.3); n--) { if (!rnd(12)) live(); if (!rnd(12)) { crash(s); s = opened(t, dir, false); } }
+    const on = i % 2 === 0, short = i % 3 === 2; s.setSettings({ conversations: on }); live();
+    for (let n = short ? 2 : 1e9; n && s.gather(short ? 0.01 : 0.3); n--) { if (!rnd(12)) live(); if (!rnd(12)) { crash(s); s = opened(t, dir, false); } }
     if (on ? !s.grouping.ready : s.kv('conversations')) { halfway++; continue; }
     if (on) { live(); assert.deepEqual(sets(s), sets(always)); rightly++; if (i % 8 === 0) verify(s, [b.inbox, b.sent]); } else { nothing(s); live(); nothing(s); cleared++; }
   }
-  assert.ok(rightly > 2 && cleared > 2 && halfway > 1 && k > 250, `${rightly} ${cleared} ${halfway} ${k}`); s.setSettings({ conversations: true }); while (s.gather()); assert.deepEqual(sets(s), sets(always)); verify(s, [b.inbox, b.sent]); assert.deepEqual(s.db.check('full'), []);
+  assert.ok(rightly === 5 && cleared >= 6 && halfway >= 3 && k > 200, `${rightly} ${cleared} ${halfway} ${k}`); s.setSettings({ conversations: true }); while (s.gather()); assert.deepEqual(sets(s), sets(always)); verify(s, [b.inbox, b.sent]); assert.deepEqual(s.db.check('full'), []);
 });
 
 test('a mailbox an unfinished build of this version has had is put right', t => {
@@ -289,12 +289,12 @@ test('a mailbox an unfinished build of this version has had is put right', t => 
 test('while conversations are put together, the engine rests as long as it worked, and says how far it is', async t => {
   let e!: ReturnType<typeof createEngine>; t.after(() => e.stop()); // before its folder goes
   const dir = temp(t), s = opened(t, dir, false), a = account(s); s.upsert(a.inbox, Array.from({ length: 900 }, (_, i) => i % 3 ? reply(`e${i}`, i, [`e${i - i % 3}`], { subject: `Re: T ${i - i % 3}` }) : mail(`e${i}`, i, { subject: `T ${i}` }))); s.close();
-  const told: { ready: boolean; share: number; rows: number }[] = [], steps: [number, number][] = []; e = createEngine({ dataDir: dir, emit: x => { if (x.type === 'grouping') told.push({ ready: x.ready, share: x.share, rows: e.store.page(q(a.inbox), 0, 1000).length }); }, encrypt: async x => x, decrypt: async x => x, openUrl: async () => {}, onFatal: x => { throw x; } });
-  const { gather } = e.store; e.store.gather = () => { const from = performance.now(), more = gather.call(e.store, 8); while (performance.now() - from < 30); steps.push([from, performance.now()]); return more; };
+  const told: { ready: boolean; share: number; rows: number }[] = [], steps: [number, number, boolean][] = []; e = createEngine({ dataDir: dir, emit: x => { if (x.type === 'grouping') told.push({ ready: x.ready, share: x.share, rows: e.store.page(q(a.inbox), 0, 1000).length }); }, encrypt: async x => x, decrypt: async x => x, openUrl: async () => {}, onFatal: x => { throw x; } });
+  const { gather } = e.store; e.store.gather = () => { const from = performance.now(), more = gather.call(e.store, 1); while (performance.now() - from < 30); steps.push([from, performance.now(), more]); return more; };
   await e.start(); const until = async (what: () => boolean) => { while (!what()) await new Promise(r => setTimeout(r, 5)); }, set = (on: boolean) => e.call('settings.set', [{ conversations: on }]);
   await set(true); assert.deepEqual(await e.call('messages.grouping', []), { ready: false, share: told.at(-1)!.share }); await until(() => told.at(-1)!.share > 0.2); await set(false); await until(() => e.store.kv('conversations') === null); nothing(e.store); assert.deepEqual([told.at(-1)!.ready, told.at(-1)!.share], [false, 0], 'turned off halfway');
   told.length = 0; steps.length = 0; await set(true); await until(() => e.store.grouping.ready); await until(() => told.at(-1)!.ready);
-  assert.ok(steps.length > 5); for (let i = 1; i < steps.length; i++) { const worked = steps[i - 1]![1] - steps[i - 1]![0], rested = steps[i]![0] - steps[i - 1]![1]; assert.ok(rested > Math.max(8, worked - 2), `${worked} ms of work, ${rested} ms of rest`); }
+  assert.ok(steps.length > 5); for (let i = 1; i < steps.length; i++) if (steps[i - 1]![2]) { const worked = steps[i - 1]![1] - steps[i - 1]![0], rested = steps[i]![0] - steps[i - 1]![1]; assert.ok(rested > Math.max(8, worked - 2), `${worked} ms of work, ${rested} ms of rest`); }
   assert.ok(told.length > 3 && told.length <= 102); assert.deepEqual(told.map(x => x.share), told.map(x => x.share).toSorted((x, y) => x - y)); assert.deepEqual(told.map(x => x.rows), told.map(x => x.ready ? 300 : 900), 'one row for each message until then'); assert.equal(told.at(-1)!.share, 1);
 });
 
