@@ -168,6 +168,13 @@ test('a personal account has one text, which everybody gets', async t => {
   x.server.replies.externalReplyMessage = ''; x.server.replies.internalReplyMessage = '<p>Inside</p>'; assert.equal((await x.replies.get(x.id)).inside, '<p>Inside</p>');
 });
 
+test('an organisation whose name looks like Microsoft’s own mail keeps what it writes for its own people inside', async t => {
+  for (const email of ['dana@live.abc.ca', 'dana@outlook.edu']) {
+    const x = await setup(t, email), r = await x.replies.set(x.id, { ...ON, inside: '<p>Ask Priya, extension 12</p>', outside: '<p>Away</p>' });
+    assert.deepEqual([x.server.replies.internalReplyMessage, x.server.replies.externalReplyMessage, x.server.replies.externalAudience, r.personal], ['<p>Ask Priya, extension 12</p>', '<p>Away</p>', 'none', undefined], email);
+  }
+});
+
 test('what is known goes with the account', async t => {
   const x = await setup(t); await x.replies.set(x.id, ON); assert.ok(x.store.kv(`graph:${x.id}:replies`)); await x.store.removeAccount(x.id);
   assert.equal(x.store.kv(`graph:${x.id}:replies`), null); assert.deepEqual(x.replies.on(), []); await assert.rejects(x.replies.set(x.id, ON), /no longer exists/);

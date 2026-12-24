@@ -13,7 +13,7 @@ export const ownAccounts = <A extends Pick<Account, 'config'>>(accounts: A[]): A
 export const withCalendar = (accounts: Account[]) => accounts.filter(a => a.calendar !== 'none');
 export const writableCalendars = (accounts: Account[]) => accounts.filter(a => !a.calendar);
 
-const PERSONAL = /@(outlook|hotmail|live|msn|passport)\.[a-z]{2,3}(\.[a-z]{2})?$/i;
+const PERSONAL = /@(outlook|hotmail|live|msn|passport)\.(com|(com?\.)?[a-z]{2})$/i;
 /** An address of Microsoft's own mail service for private people: no organisation, no shared mailboxes. */
 export const isPersonal = (email: string) => PERSONAL.test(email);
 /** Whether this account's sign-in can open shared mailboxes: only organisations have those. In the sample, that's the office. */

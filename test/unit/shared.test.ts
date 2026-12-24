@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext as T } from 'node:test';
 import { randomBytes } from 'node:crypto';
-import { ownAccounts, withCalendar, writableCalendars } from '../../src/shared/accounts.ts';
+import { isPersonal, opensShared, ownAccounts, withCalendar, writableCalendars } from '../../src/shared/accounts.ts';
 import type { Account, CalendarEvent, Draft, Folder, MessageDetail, OutlookoutEvent } from '../../src/shared/types.ts';
 import { createEngine } from '../../src/engine/engine.ts';
 import { buildMail, newMessageId } from '../../src/engine/mime.ts';
@@ -66,6 +66,13 @@ test('what can’t be right is said at once, without asking Microsoft', async t 
   for (const [id, email, text] of [[c.me, 'info', /whole address/], [c.me, '', /whole address/], [c.me, 'ME@contoso.com', /your own mailbox/], [c.me, 'INFO@contoso.com', /info@contoso\.com is open already/], [c.me, 'me@example.org', /one of your own accounts/], [own.id, 'sales@contoso.com', /your own account/], [imap, 'sales@contoso.com', /work or school account/], [home, 'sales@contoso.com', /work or school account/]] as [string, string, RegExp][]) await assert.rejects(c.call('accounts.addShared', id, email), refusal(text));
   assert.equal(await c.call('accounts.can', own.id, 'shared'), 'no'); assert.equal(await c.call('accounts.can', home, 'shared'), 'no'); assert.equal(await c.call('accounts.can', imap, 'shared'), 'no');
   c.server.fail(/sales@contoso/, 'drop', 9); await assert.rejects(c.call('accounts.addShared', c.me, 'sales@contoso.com'), refusal(/Can't reach Microsoft 365\. Check your internet connection/));
+});
+
+test('only addresses of Microsoft’s own for private people count as personal, not organisations whose name looks like one', () => {
+  for (const at of ['outlook.com', 'Outlook.com', 'hotmail.co.uk', 'live.com.au', 'hotmail.fr', 'outlook.co.th', 'live.ca', 'msn.com', 'hotmail.com.br']) assert.ok(isPersonal(`dana@${at}`), at);
+  for (const at of ['live.abc.ca', 'outlook.edu', 'live.org', 'live.net', 'outlook.gov.au', 'live.ac.uk', 'live.info', 'contoso.com', 'mail.live.example', 'outlook.com.example.org', 'mylive.com']) {
+    assert.ok(!isPersonal(`dana@${at}`), at); assert.ok(opensShared({ kind: 'graph', email: `dana@${at}`, config: {} }), at);
+  }
 });
 
 test('without permission it asks for it in the browser, and that can be cancelled', async t => {

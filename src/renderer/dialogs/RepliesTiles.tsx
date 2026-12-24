@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { APP_NAME } from '../../shared/brand.ts';
-import { isShared } from '../../shared/accounts.ts';
+import { isPersonal, isShared } from '../../shared/accounts.ts';
 import { switchedOn } from '../../shared/replies.ts';
 import type { Account } from '../../shared/types.ts';
 import { Icon } from '../lib/icons.tsx';
@@ -13,7 +13,7 @@ export function elsewhere(a: Account): string {
   const at = a.email.split('@')[1]?.toLowerCase() ?? '';
   if (isShared(a)) return 'This is a shared mailbox, and only an administrator can set its automatic replies: in the Microsoft 365 admin centre, under Teams & groups > Shared mailboxes. There, choose the mailbox, then Automatic replies.';
   if (a.config.auth === 'google' || /^(gmail|googlemail)\./.test(at)) return `${APP_NAME} can’t set automatic replies for Gmail. Open Gmail in your browser and choose Settings > See all settings > General > Vacation responder.`;
-  if (a.config.auth === 'microsoft' || /^(outlook|hotmail|live|msn)\./.test(at)) return `${APP_NAME} can’t set automatic replies for an account that is connected with IMAP. Open Outlook in your browser and choose Settings > Account > Automatic replies.`;
+  if (a.config.auth === 'microsoft' || isPersonal(a.email)) return `${APP_NAME} can’t set automatic replies for an account that is connected with IMAP. Open Outlook in your browser and choose Settings > Account > Automatic replies.`;
   return `${APP_NAME} can’t set automatic replies for this account, because your email provider sends them. Sign in on your provider’s website and look in its settings for “automatic replies”, “out of office” or “vacation”.`;
 }
 
