@@ -48,6 +48,8 @@ class Runner {
   /** A shared mailbox that can't be opened any more, and its mail that waits for that to change. */
   private closed = false;
   private locked = new Set<number>();
+  /** What was noted in Mailbox Health about changes that were refused, and when. */
+  private said = new Map<string, number>();
 
   constructor(id: string, o: RunnerOptions, rules: Rules) { this.id = id; this.o = o; this.rules = rules; }
 
@@ -170,7 +172,9 @@ class Runner {
         // The server won't have it. Drop the change, say so, and re-read those folders so what's shown is the truth.
         console.error('change refused', op.kind, (e as Error).message);
         const why = e instanceof MailError ? e.message : 'The server did not accept it.', whole = ['draft', 'append'].includes(op.kind) && op.messageId ? store.message(op.messageId) : null;
-        store.vault.note('problem', `${WHAT[op.kind.split('-')[0]!] ?? 'A change'}${whole?.subject ? ` (“${whole.subject}”)` : ''} could not be saved to ${store.account(this.id).email}${whole ? ', so it is only on this computer' : ''}. ${why}`);
+        const said = `${WHAT[op.kind.split('-')[0]!] ?? 'A change'}${whole?.subject ? ` (“${whole.subject}”)` : ''} could not be saved to ${store.account(this.id).email}${whole ? ', so it is only on this computer' : ''}. ${why}`;
+        // Where somebody may only read, everything they do is refused. Once an hour says as much as every time.
+        if (ago(this.said.get(said) ?? 0) > 60 * 60_000) { this.said.set(said, Date.now()); store.vault.note('problem', said); }
         if (op.kind === 'move') store.undoMove(op); else store.refused(op, why);
         store.opDone(op.id);
         for (const f of [op.payload.from, op.payload.to, op.messageId ? store.message(op.messageId)?.folderId : null]) if (typeof f === 'number') store.setFolderState(f, { cursor: null, modseq: null, complete: false });

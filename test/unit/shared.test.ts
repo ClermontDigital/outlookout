@@ -303,6 +303,12 @@ test('renamed here, it still writes under its own name', async t => {
   await c.send(a.id); await until(() => c.server.delivered.length, 'it to go'); assert.match(c.server.delivered[0]!.raw.toString(), /^From: "?Contoso Info"? <info@contoso\.com>/m); assert.equal(c.s.db.get<{ n: string }>('SELECT from_name n FROM messages WHERE account_id=?', a.id)!.n, 'Contoso Info');
 });
 
+test('where somebody may only read, each kind of change is noted once, however much they do', async t => {
+  const c = await start(t), { box } = c.server.share(INFO); for (let n = 0; n < 3; n++) box.add('inbox', { subject: `Question ${n}` }); const a = await c.call<Account>('accounts.addShared', c.me, INFO); await until(() => c.subjects(a.id, 'inbox').length === 3, 'its mail'); c.server.fail(/(PATCH|POST) \/users\/.*messages/, { status: 403, body: { error: { code: 'ErrorAccessDenied' } } }, Infinity);
+  for (const m of c.s.page({ folder: (await c.folder(a.id, 'inbox')).id, filter: 'all', sort: 'date', desc: true }, 0, 9)) { await c.call('messages.setRead', [m.id], true); await c.call('messages.setFlag', [m.id], 1); await until(() => !c.s.pendingOps(a.id), 'the refusal'); }
+  assert.deepEqual(c.s.vault.events.flatMap(e => /^(.*) could not be saved to info@contoso\.com/.exec(e.text)?.[1] ?? []).sort(), ['A flag', 'Marking a message as read or unread']);
+});
+
 for (const whose of ['shared', 'own'] as const) test(`a draft the server won’t have (${whose} mailbox) stays here in its latest version, says so, counts as something to lose, and can be sent`, async t => {
   const c = await start(t), x = c.server.share(INFO), a = whose === 'own' ? await c.account('me@contoso.com') : await c.call<Account>('accounts.addShared', c.me, INFO), box = whose === 'own' ? c.server : x.box; await until(async () => (await c.account(a.email)).status.state === 'idle', 'the mailbox');
   const d = await c.call<Draft>('compose.create', { mode: 'new', accountId: a.id, to: [ANN] }), unsaved = () => c.call('accounts.unsaved', c.me), drafts = () => c.s.page({ folder: c.s.role(a.id, 'drafts').id, filter: 'all', sort: 'date', desc: true }, 0, 9);
