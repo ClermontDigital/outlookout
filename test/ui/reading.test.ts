@@ -106,6 +106,19 @@ test('F4 finds words in the open message', async () => {
   await call('compose.discard', id);
 });
 
+test('finding words asks again when the message was not ready, and one that never answers holds nothing up', async () => {
+  const id = await show('Harbour once more', '<p>The harbour master opens the harbour gate.</p>'), bar = page.locator('.mw-find'), says = bar.getByRole('status');
+  /** The next calls into the message go wrong like this. */
+  const spoil = (how: 'refused' | 'silent', times: number) => app.evaluate(({ BrowserWindow }, [how, times]) => {
+    const d = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('view=main'))!.webContents.debugger, what = how === 'refused' ? 'attach' : 'sendCommand', real = d[what]; let left = times as number;
+    Object.assign(d, { [what]: (...a: unknown[]) => { if (!left) return (real as (...a: unknown[]) => unknown).apply(d, a); left--; if (how === 'refused') throw new Error('not now'); return new Promise(() => {}); } });
+  }, [how, times] as const);
+  await page.keyboard.press('F4'); await bar.waitFor(); await page.waitForTimeout(300);
+  await spoil('refused', 3); await bar.getByRole('textbox').fill('harbour'); await until('the matches', async () => await says.textContent() === '1 of 2', 10_000);
+  await spoil('silent', 1); await bar.getByRole('textbox').fill('gate'); await until('the match', async () => await says.textContent() === '1 of 1', 15_000);
+  await page.keyboard.press('Escape'); await call('compose.discard', id);
+});
+
 test('Arabic and Hebrew read from the right: in the list, the message and while writing', async () => {
   const id = await show('Re: מה שלומך, Ana?', '<p>שלום לכולם, מה שלומכם?</p><p>Hello there.</p>');
   /** Where the letters of an element start and end, against the box they are in: more room on the left means they stand on the right. */
