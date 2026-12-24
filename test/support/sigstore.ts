@@ -12,6 +12,7 @@ export interface Maker { repository?: string; repositoryId?: string; workflow?: 
 
 export async function sigstore() {
   const [ca, ct, tl] = [pair(), pair(), pair()], ctlog = await initializeCTLog(ct), authority = await initializeCA(ca, ctlog), quiet = await initializeCA(ca, undefined as never), clock = await initializeTSA(pair()), tlog = await initializeTLog('https://rekor.sigstore.dev', tl);
+  Object.assign(clock, { getCurrentTime: () => new Date(Math.floor(Date.now() / 1000) * 1000) }); // whole seconds: one time in ten the reader stumbles over how it writes the thousandths
   const der = (k: KeyObject) => k.export({ type: 'spki', format: 'der' }), validFor = { start: '2020-01-01T00:00:00Z' }, chain = (...all: unknown[]) => ({ certificates: all.map(c => ({ rawBytes: Buffer.from(c as Uint8Array).toString('base64') })) });
   const log = (baseUrl: string, k: KeyObject) => ({ baseUrl, hashAlgorithm: 'SHA2_256', publicKey: { rawBytes: der(k).toString('base64'), keyDetails: 'PKIX_ECDSA_P256_SHA_256', validFor }, logId: { keyId: createHash('sha256').update(der(k)).digest('base64') } });
   const keys = {
@@ -28,12 +29,14 @@ export async function sigstore() {
     const certificate = Buffer.from(await (by.without === 'certificate log' ? quiet : authority).issueCertificate({ publicKey: der(key.publicKey) as never, subjectAltName: by.identity ?? `https://github.com/${repository}/${workflow}@${ref}`, extensions: [claim(1, issuer, true), claim(8, issuer), claim(12, `https://github.com/${repository}`), claim(14, by.branch ?? ref), claim(15, by.repositoryId ?? REPOSITORY_ID)] }) as Uint8Array);
     const pem = `-----BEGIN CERTIFICATE-----\n${certificate.toString('base64').replace(/.{64}/g, '$&\n')}\n-----END CERTIFICATE-----\n`;
     const [entry] = Object.values(await tlog.log({ apiVersion: '0.0.1', kind: 'dsse', spec: { envelopeHash: { algorithm: 'sha256', value: '0'.repeat(64) }, payloadHash: { algorithm: 'sha256', value: sha256(payload) }, signatures: [{ signature: signature.toString('base64'), verifier: Buffer.from(pem).toString('base64') }] } })) as { body: string; integratedTime: number; logIndex: number; verification: { signedEntryTimestamp: string; inclusionProof: { logIndex: number; treeSize: number; rootHash: string; checkpoint: string } } }[];
-    const e = entry!, p = e.verification.inclusionProof, time = () => clock.timestamp({ artifactHash: createHash('sha256').update(signature).digest(), hashAlgorithmOID: '2.16.840.1.101.3.4.2.1', nonce: 1, policyOID: '1.3.6.1.4.1.57264.2', certReq: false });
+    const e = entry!, p = e.verification.inclusionProof, stamp = () => clock.timestamp({ artifactHash: createHash('sha256').update(signature).digest(), hashAlgorithmOID: '2.16.840.1.101.3.4.2.1', nonce: 1, policyOID: '1.3.6.1.4.1.57264.2', certReq: false });
+    // One in ten has a time such as 53.01 in it, as it should be written, and the library only reads 53 and 53.010. What GitHub gives has no such stamp.
+    const time = async () => { for (;;) { const t = Buffer.from(await stamp() as Uint8Array); if (/\d{14}(\.\d{3})?Z/.test(t.toString('latin1'))) return t; } };
     return {
       mediaType: 'application/vnd.dev.sigstore.bundle.v0.3+json',
       verificationMaterial: {
         certificate: { rawBytes: certificate.toString('base64') },
-        ...by.without === 'log' && { timestampVerificationData: { rfc3161Timestamps: [{ signedTimestamp: Buffer.from(await time() as Uint8Array).toString('base64') }] } },
+        ...by.without === 'log' && { timestampVerificationData: { rfc3161Timestamps: [{ signedTimestamp: (await time()).toString('base64') }] } },
         tlogEntries: by.without === 'log' ? [] : [{ logIndex: String(e.logIndex), logId: { keyId: keys.tlogs[0]!.logId.keyId }, kindVersion: { kind: 'dsse', version: '0.0.1' }, integratedTime: String(e.integratedTime), ...by.without !== 'time' && { inclusionPromise: { signedEntryTimestamp: e.verification.signedEntryTimestamp } }, inclusionProof: { logIndex: String(p.logIndex), treeSize: String(p.treeSize), rootHash: Buffer.from(p.rootHash, 'hex').toString('base64'), hashes: [], checkpoint: { envelope: p.checkpoint } }, canonicalizedBody: e.body }],
       },
       dsseEnvelope: { payload: payload.toString('base64'), payloadType: TYPE, signatures: [{ sig: signature.toString('base64') }] },
