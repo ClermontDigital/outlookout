@@ -181,7 +181,9 @@ else {
   /** A release with something wrong in it, made from the newer version. */
   const bad = async (name: string, version: string, spoil: (app: string) => Promise<unknown>) => {
     const folder = path.join(work, name), inside = path.join(folder, 'image'); rmSync(folder, { recursive: true, force: true }); mkdirSync(inside, { recursive: true }); await unpack(path.join(work, NEW, NAME), path.join(inside, 'Outlookout.app')); await spoil(path.join(inside, 'Outlookout.app'));
-    await run('hdiutil', ['create', '-quiet', '-fs', 'APFS', '-volname', 'Outlookout', '-srcfolder', inside, path.join(folder, NAME)]); rmSync(inside, { recursive: true, force: true }); await publish(folder, version);
+    // On the build machines this fails now and then because something is still looking at the files.
+    const made = path.join(folder, NAME), image = () => run('hdiutil', ['create', '-ov', '-fs', 'APFS', '-volname', 'Outlookout', '-srcfolder', inside, made]); for (let n = 1; ; n++) { try { await image(); break; } catch (e) { if (n === 5) throw e; say(`Making the image again: ${(e as Error).message.split('\n').filter(Boolean).at(-1)}`); await wait(3000 * n); } }
+    rmSync(inside, { recursive: true, force: true }); await publish(folder, version);
   };
   const named = (a: string, version: string) => run('plutil', ['-replace', 'CFBundleShortVersionString', '-string', version, path.join(a, 'Contents/Info.plist')]), sign = (a: string) => run('codesign', ['--force', '--sign', '-', '--preserve-metadata=entitlements,flags,identifier', a]);
   /** It says why, the old one is still there and works, and nothing is left lying about. */

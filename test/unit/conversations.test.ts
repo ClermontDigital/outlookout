@@ -195,14 +195,14 @@ function before(dir: string) { const s = new MailStore(dir), refs = s.db.all<{ i
 function old(t: T, n: number) {
   const dir = temp(t), s = opened(t, dir), a = account(s), g = account(s, 'graph', 'me@fabrikam.com'), keys: [string | null, string][] = [];
   const add = (acc: typeof a, folder: number, m: RemoteMessage, body = false) => { const [id] = s.upsert(folder, [m]); keys.push([m.conversation ?? m.references?.[0] ?? m.inReplyTo ?? m.messageId ?? null, m.remoteId]); if (body) s.saveBodies([{ id: id!, raw: Buffer.from(`From: a@contoso.com\r\nSubject: ${m.subject}\r\nMessage-ID: ${m.messageId}\r\n${m.inReplyTo ? `In-Reply-To: ${m.inReplyTo}\r\n` : ''}${m.references?.length ? `References: ${m.references.join('\r\n ')}\r\n` : ''}\r\n${m.remoteId} ${'text '.repeat(900)}`) }]); };
-  for (let i = 0; i < n; i++) {
+  s.db.tx(() => { for (let i = 0; i < n; i++) { // all at once: waiting for the disk after every message takes most of a minute on some computers
     const x = `t${i}`, k = { subject: `Topic ${i}` }, line = [mail(`${x}a`, i, k), mail(`${x}b`, i + 1, { ...k, inReplyTo: ref(`${x}a`)[0] }), mail(`${x}c`, i + 2, { ...k, inReplyTo: ref(`${x}b`)[0] }), mail(`${x}d`, i + 3, { ...k, inReplyTo: ref(`${x}c`)[0], references: ref(`${x}a`, `${x}b`, `${x}c`) })];
     for (const m of shuffle(line, i)) add(a, m.messageId!.includes('c@') ? a.sent : a.inbox, m);
     // What these two answer isn't here, and they name different messages first. Only what they say themselves shows they belong together.
     add(a, a.inbox, mail(`${x}y`, i, { ...k, subject: `Lost ${i}`, references: ref(`${x}p`, `${x}q`), inReplyTo: ref(`${x}q`)[0] }), true); add(a, a.inbox, mail(`${x}z`, i, { ...k, subject: `Re: Lost ${i}`, references: ref(`${x}q`, `${x}r`), inReplyTo: ref(`${x}r`)[0] }), true);
     for (const y of ['e', 'f', 'g']) add(g, y === 'f' ? g.sent : g.inbox, mail(`${x}${y}`, i, { ...k, conversation: `AAQkAD${i}=` }));
-  }
-  const want = sets(s); s.close(); const { db } = before(dir); for (const [k, r] of keys) db.run('UPDATE messages SET thread_key=? WHERE remote_id=?', k, r);
+  } });
+  const want = sets(s); s.close(); const { db } = before(dir); db.tx(() => { for (const [k, r] of keys) db.run('UPDATE messages SET thread_key=? WHERE remote_id=?', k, r); });
   assert.equal(db.all('PRAGMA table_info(messages)').some(c => c.name === 'thread'), false); db.close();
   return { dir, want, a, g };
 }
