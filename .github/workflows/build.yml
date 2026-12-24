@@ -17,10 +17,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 24 }
       - run: npm audit --audit-level=high
-  test:
-    strategy: { fail-fast: false, matrix: { os: [windows-latest, macos-latest] } }
+  # On Windows side by side: while the repository is private, those machines are half as fast. A Mac does it all in one go, because its time costs the most.
+  suite:
+    strategy: { fail-fast: false, matrix: { include: [{ os: windows-latest, part: unit }, { os: windows-latest, part: encrypted }, { os: windows-latest, part: app }, { os: macos-latest, part: all }] } }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -28,10 +29,21 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+        if: matrix.part == 'unit' || matrix.part == 'all'
       - run: npm run test:encrypted # the same once more, with every mailbox encrypted
-        if: success() || failure()
+        if: (success() || failure()) && (matrix.part == 'encrypted' || matrix.part == 'all')
       - run: npm run build && node -e "require('electron')" && node --test --test-concurrency=2 --test-timeout=300000 "test/ui/*.test.ts" # each starts a whole app, several times, and three at once are too much for these machines
-        if: success() || failure() # so one failing unit test does not hide what happens in the app
+        if: (success() || failure()) && (matrix.part == 'app' || matrix.part == 'all') # so one failing unit test does not hide what happens in the app
+  # What main asks for before anything is merged, under the names it knows. It has to fail by itself: one that is skipped would count as passed.
+  test:
+    if: always()
+    needs: suite
+    strategy: { matrix: { os: [windows-latest, macos-latest] } }
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "$RESULT" = success
+        env: { RESULT: "${{ needs.suite.result }}" }
   package:
     strategy: { fail-fast: false, matrix: { include: [{ os: windows-latest, target: win }, { os: macos-latest, target: mac }] } }
     runs-on: ${{ matrix.os }}
