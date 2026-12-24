@@ -29,7 +29,7 @@ function describe(r: Edit): string {
 
 export function Rules({ fromMessage, onClose }: { fromMessage?: number | MessageRow; onClose: () => void }) {
   const [rules, setRules] = useState<Rule[] | null>(null), [editing, setEditing] = useState<Edit | null>(null), [note, setNote] = useState(''), [error, setError] = useState('');
-  const [runIn, setRunIn] = useState<number>(() => typeof get().query.folder === 'number' ? get().query.folder as number : get().folders.find(f => f.role === 'inbox')?.id ?? 0), [busy, setBusy] = useState(0);
+  const [runIn, setRunIn] = useState<number>(() => { const own = new Set(ownAccounts(get().accounts).map(a => a.id)), mine = get().folders.filter(f => own.has(f.accountId)); return (mine.find(f => f.id === get().query.folder) ?? mine.find(f => f.role === 'inbox'))?.id ?? 0; }), [busy, setBusy] = useState(0);
   const folders = useStore(s => s.folders), accounts = useStore(s => s.accounts);
   const load = () => call('rules.list').then(setRules, e => { setRules([]); setError((e as Error).message); });
   useEffect(() => {
