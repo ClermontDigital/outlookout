@@ -257,7 +257,7 @@ test('its calendar: read, added to and changed, or only read, or left out withou
   pim.saveEvent(made('Open day')); await s.sync(); assert.deepEqual([...box.events.values()].map(e => e.props.subject).sort(), ['Open day', 'Phone rota']); assert.equal(c.server.events.size, 0);
   rights.calendar = 'read'; await s.sync(); assert.equal(account().calendar, 'read'); assert.deepEqual(range(), ['Open day', 'Phone rota']); assert.deepEqual([withCalendar([account()]).length, writableCalendars([account()]).length], [1, 0]);
   assert.throws(() => pim.saveEvent(made('No')), /You can look at the calendar of Info, but not change it/); assert.throws(() => pim.deleteEvent(pim.events(day - DAY, day + DAY)[0]!.id), /not change it/);
-  rights.calendar = 'none'; s.statuses.length = 0; await s.sync(); assert.equal(account().calendar, 'none'); assert.deepEqual(range(), []); assert.deepEqual(s.statuses.filter(x => x.state === 'error'), []); assert.equal(withCalendar([account()]).length, 0);
+  rights.calendar = 'none'; s.statuses.length = 0; await s.sync(); assert.deepEqual(range(), ['Open day', 'Phone rota'], 'refused once can be a bad moment'); await s.sync(); assert.equal(account().calendar, 'none'); assert.deepEqual(range(), []); assert.deepEqual(s.statuses.filter(x => x.state === 'error'), []); assert.equal(withCalendar([account()]).length, 0);
   rights.calendar = 'write'; box.changeEvent(key, { subject: 'Rota' }); await s.sync(); assert.deepEqual(range(), ['Open day', 'Rota']);
 });
 

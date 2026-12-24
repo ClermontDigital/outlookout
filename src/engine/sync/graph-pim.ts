@@ -67,6 +67,7 @@ export class GraphPim {
   private pim: Pim;
   private zone: string | null = null;
   private series = new Map<string, string>();
+  private turnedAway = false;
   constructor(ctx: Context, http: GraphHttp) { this.ctx = ctx; this.http = http; this.pim = new Pim(ctx.store); }
   private get id() { return this.ctx.accountId; }
   private read<T>(key: string, none: T): T { const v = this.ctx.store.kv(`graph:${this.id}:${key}`); return v ? JSON.parse(v) as T : none; }
@@ -84,7 +85,13 @@ export class GraphPim {
   private async shared() {
     let can: 'write' | 'read' | null = null;
     try { can = (await this.http.get('/me/calendar?$select=canEdit')).canEdit === false ? 'read' : 'write'; await this.calendar(); }
-    catch (e) { if (!(e instanceof MailError) || !['rejected', 'gone'].includes(e.kind)) throw e; can = null; this.write('calendar', null); this.pim.keepOnly('event', this.id, new Set()); }
+    catch (e) {
+      if (!(e instanceof MailError) || !['rejected', 'gone'].includes(e.kind)) throw e;
+      // One bad moment at Microsoft's end is no reason to take away a calendar that people are looking at. Refused in the next round too, it's true.
+      if (!this.turnedAway && this.read(CAN, null)) { this.turnedAway = true; return; }
+      can = null; this.write('calendar', null); this.pim.keepOnly('event', this.id, new Set());
+    }
+    if (can) this.turnedAway = false;
     if (can === this.read(CAN, null)) return;
     this.write(CAN, can); this.ctx.store.onChange({ accounts: true, calendar: true });
   }
