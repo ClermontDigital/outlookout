@@ -1,8 +1,8 @@
-import { useEffect, useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { call } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
 import { Avatar, Button, Field } from '../lib/ui.tsx';
-import { AttendeeField, isEmail } from '../calendar/pickers.tsx';
+import { AttendeeField, type PeopleHandle } from '../calendar/pickers.tsx';
 import type { Attendee } from '../../shared/types.ts';
 import { plural } from '../mail/format.ts';
 import { asPerson, contacts, editContact, email, form, leaveForm, meet, people, removeContact, type Group } from './store.ts';
@@ -28,15 +28,16 @@ export function GroupCard({ group: g }: { group: Group }) {
 /** Make or change a group, where its card is. */
 export function GroupForm({ initial }: { initial: Omit<Group, 'id'> & { id?: number } }) {
   const [name, setName] = useState(initial.name), [members, setMembers] = useState<Attendee[]>(() => initial.members.map(m => ({ ...m, response: 'none' })));
-  const [tried, setTried] = useState(false), [saving, setSaving] = useState(false), [failed, setFailed] = useState(''), id = useId();
+  const [tried, setTried] = useState(false), [saving, setSaving] = useState(false), [failed, setFailed] = useState(''), [open, setOpen] = useState(''), id = useId(), box = useRef<PeopleHandle>(null), now = useRef(members);
   useEffect(() => { form.dirty = false; return () => { form.dirty = false; }; }, []);
   const change = (f: () => void) => { form.dirty = true; setFailed(''); f(); };
-  const bad = members.find(m => !isEmail(m.address)), who = !members.length ? 'Add at least one person.' : bad ? `“${bad.address}” isn’t an email address. Remove it, or choose the person from the list that shows while you type.` : '';
   async function save(e?: FormEvent) {
-    e?.preventDefault(); setTried(true);
-    if (!name.trim() || who) { document.querySelector<HTMLElement>(name.trim() ? '.person-form .tokens input' : '.person-form [name=name]')?.focus(); return; }
-    setSaving(true);
-    try { const saved = asPerson(await call('groups.save', { id: initial.id && -initial.id, name, members })); form.dirty = false; contacts.put(saved, initial.id); people.set({ editing: null, selected: saved.id }); }
+    e?.preventDefault(); if (saving) return;
+    setTried(true); setSaving(true);
+    const who = await box.current!.settle('then save again.') || (now.current.length ? '' : 'Add at least one person.'); if (!box.current) return; // closed meanwhile
+    setOpen(who);
+    if (!name.trim() || who) { setSaving(false); document.querySelector<HTMLElement>(name.trim() ? '.person-form .tokens input' : '.person-form [name=name]')?.focus(); return; }
+    try { const saved = asPerson(await call('groups.save', { id: initial.id && -initial.id, name, members: now.current })); form.dirty = false; contacts.put(saved, initial.id); people.set({ editing: null, selected: saved.id }); }
     catch (err) { setFailed((err as Error).message); setSaving(false); }
   }
   return <form className="person person-form" aria-label={initial.id ? 'Edit group' : 'New group'} noValidate onSubmit={e => void save(e)} onKeyDown={e => {
@@ -44,8 +45,8 @@ export function GroupForm({ initial }: { initial: Omit<Group, 'id'> & { id?: num
   }}>
     <header className="person-head"><Avatar name={name} address="" icon="people" size={96} />
       <div className="person-name"><Field label="Name" error={tried && !name.trim() ? 'Give the group a name.' : undefined}><input name="name" className="big" autoFocus value={name} onChange={e => change(() => setName(e.target.value))} aria-invalid={tried && !name.trim() || undefined} /></Field></div></header>
-    <div className="group-people"><label htmlFor={id}>People</label><AttendeeField id={id} value={members} onChange={m => change(() => setMembers(m))} describedBy={`${id}who`} />
-      {tried && who ? <span id={`${id}who`} className="field-error" role="alert">{who}</span> : <small id={`${id}who`}>Type a name or an email address, then Enter.</small>}</div>
+    <div className="group-people"><label htmlFor={id}>People</label><AttendeeField ref={box} id={id} value={members} onChange={m => change(() => { now.current = m; setMembers(m); setOpen(''); })} describedBy={`${id}who`} />
+      {open ? <span id={`${id}who`} className="field-error" role="alert">{open}</span> : <small id={`${id}who`}>Type a name or an email address, then Enter.</small>}</div>
     <footer className="person-foot">{failed && <span className="field-error" role="alert">{failed}</span>}<Button primary type="submit" icon="save" disabled={saving}>{saving ? 'Saving…' : 'Save'}</Button><Button onClick={() => void leaveForm()}>Cancel</Button></footer>
   </form>;
 }

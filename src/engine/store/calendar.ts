@@ -2,7 +2,7 @@ import type * as T from '../../shared/types.ts';
 import { beginning, countBefore, dateId, dateOn, dates, dayOf, ending, fromDateId, OTHER, repeatOf, ruleText } from '../repeat.ts';
 import type { ReminderSource } from '../reminders.ts';
 import { localZone, wallOf, zoneName } from '../timezones.ts';
-import type { Db, Param, Row } from './db.ts';
+import { OWN, type Db, type Param, type Row } from './db.ts';
 import type { MailStore } from './mailstore.ts';
 
 export type EventKind = 'single' | 'occurrence' | 'exception' | 'master';
@@ -114,6 +114,11 @@ export class Calendar {
   private insert(set: Values): number { return insertEvent(this.store.db, set); }
   private update(id: number, set: Values) { updateEvent(this.store.db, id, set); }
   private remove(rows: Row[]): Row[] { for (const r of rows) this.store.db.run('DELETE FROM events WHERE id=?', r.id); return rows; }
+  /** Throws if this calendar isn't ours to change. */
+  writable(accountId: string) {
+    const a = this.store.account(accountId), can = this.store.calendarOf(a); if (!can) return;
+    throw new Error(can === 'read' ? `You can look at the calendar of ${a.name}, but not change it. Ask your IT admin if you should be able to.` : `You don’t have access to the calendar of ${a.name}. Ask your IT admin if you should have.`);
+  }
   private graph(r: Row) { return this.store.account(r.account_id).kind === 'graph'; }
   /** Queue what changed for the server, if this calendar has one. */
   private tell(r: Row, kind: 'event-save' | 'event-delete', payload: Row = {}) { if (this.graph(r)) this.store.queue(r.account_id, kind, null, r.remote_id ?? null, { id: r.id, ...payload }); }
@@ -135,6 +140,7 @@ export class Calendar {
   saveEvent(e: T.EventInput, part: T.SeriesPart = 'one'): T.CalendarEvent {
     if (!(e.end >= e.start)) throw new Error('The end of an event can\'t be before it starts.');
     const values = eventRow({ ...e, subject: e.subject.trim() }), old = e.id === undefined ? null : this.event(e.id), m = old && this.series(old); if (e.id !== undefined && !old) throw gone();
+    for (const a of new Set([e.accountId, old?.account_id ?? e.accountId])) this.writable(a);
     const saved = this.store.db.tx(() => {
       if (!old) return this.first(this.add(e.accountId, values, e.repeat));
       const all = old.kind === 'master' || part === 'following' && !!m;
@@ -242,6 +248,7 @@ export class Calendar {
 
   deleteEvent(id: number, part: T.SeriesPart = 'one') {
     const r = this.event(id), m = r && this.series(r); if (!r) return;
+    this.writable(r.account_id);
     this.store.db.tx(() => { this.lost = { id, series: m, rows: this.take(r, m, part) }; });
     this.store.onChange({ calendar: true });
   }
@@ -283,8 +290,8 @@ export class Calendar {
   /** Events whose reminder time has come and that nobody has dealt with. Of a series, only the latest date. */
   dueReminders(now: number): T.CalendarEvent[] {
     const { db } = this.store, since = now - LOOK_BACK, known = new Map<string, Row | null>(), latest = new Map<string, Row>();
-    const rows = db.all<Row>(`${FROM} AND e.kind<>'master' AND e.reminded=0 AND e.start>? AND e.start<?`, since, now + 29 * DAY).map(r => this.inherit(r, this.series(r, known)));
-    for (const m of db.all<Row>(`${FROM} AND e.here=1 AND e.reminder IS NOT NULL AND e.start<?`, now + 29 * DAY)) { const d = this.dates(m, since, now + m.reminder * MIN + 1).at(-1); if (d && d.start > m.reminded) rows.push({ ...d, snooze: m.snooze_of === d.start ? m.snooze : null }); }
+    const rows = db.all<Row>(`${FROM} AND ${OWN} AND e.kind<>'master' AND e.reminded=0 AND e.start>? AND e.start<?`, since, now + 29 * DAY).map(r => this.inherit(r, this.series(r, known)));
+    for (const m of db.all<Row>(`${FROM} AND ${OWN} AND e.here=1 AND e.reminder IS NOT NULL AND e.start<?`, now + 29 * DAY)) { const d = this.dates(m, since, now + m.reminder * MIN + 1).at(-1); if (d && d.start > m.reminded) rows.push({ ...d, snooze: m.snooze_of === d.start ? m.snooze : null }); }
     for (const r of rows) if (r.reminder !== null && !r.cancelled && r.response !== 'declined' && r.start - r.reminder * MIN <= now) {
       const m = this.series(r, known), key = m ? `${m.id}` : r.master_id ? `${r.account_id} ${r.master_id}` : `one ${r.id}`, have = latest.get(key); if (!have || have.start < r.start) latest.set(key, r);
     }

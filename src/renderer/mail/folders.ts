@@ -1,3 +1,4 @@
+import { ownAccounts } from '../../shared/accounts.ts';
 import type { Account, Folder, FolderRole } from '../../shared/types.ts';
 import { get } from '../lib/store.ts';
 import type { MenuItem } from '../lib/ui.tsx';
@@ -15,6 +16,11 @@ export const badge = (f: Folder) => f.role === 'drafts' || f.role === 'outbox' ?
 
 /** Accounts with a mailbox of their own, as opposed to the folders kept only on this computer. */
 export const isMailbox = (a: Account) => a.kind !== 'local' || !!a.email;
+
+/** What All Inboxes shows and the number on the app's icon counts: the person's own. */
+export const isOwnInbox = (f: Folder) => f.role === 'inbox' && ownAccounts(get().accounts).some(a => a.id === f.accountId);
+/** Where someone starts: in their own inbox if they have one mailbox, as in Outlook, and in all of them otherwise. The mailboxes they share with others don't count. */
+export function home(): number | 'inboxes' { const [mine, more] = get().folders.filter(f => isOwnInbox(f) && get().accounts.some(a => a.id === f.accountId && isMailbox(a))); return mine && !more ? mine.id : 'inboxes'; }
 
 export const folderById = (id: number | 'inboxes' | null) => get().folders.find(f => f.id === id);
 export const byRole = (accountId: string, role: FolderRole) => get().folders.find(f => f.accountId === accountId && f.role === role);

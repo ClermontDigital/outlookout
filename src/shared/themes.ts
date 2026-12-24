@@ -38,6 +38,16 @@ export const THEMES: Theme[] = [
     hover: '#FDF0D5', selected: '#D3E2EB', selectedInactive: '#EFE6D3', unread: '#C1121F',
     flag: '#C1121F', danger: '#780000', infoBg: '#FDF0D5', infoBorder: '#669BBC',
   }, 'Poppins'),
+  // Palette taken from solarjuice.com.au: sunny yellow, near-black, dark gold for links, warm white.
+  tint('solar-juice', 'Solar Juice', {
+    titleBg: '#FEBF12', titleFg: '#111827', searchBg: '#FFF6D6', searchFg: '#111827',
+    accent: '#111827', accentHover: '#374151', accentFg: '#FFD34D', link: '#7A5600',
+    appBg: '#F6F7F9', paneBg: '#FFFAF0', listBg: '#FFFFFF', readingBg: '#FFFFFF',
+    ribbonBg: '#FFFFFF', railBg: '#111827', railFg: '#D1D5DB', railActive: '#FEBF12',
+    text: '#111827', text2: '#374151', text3: '#4B5563', border: '#D1D5DB',
+    hover: '#FFF6D6', selected: '#FFE59A', selectedInactive: '#E5E7EB', unread: '#7A5600',
+    flag: '#B91C1C', danger: '#B91C1C', infoBg: '#FFF6D6', infoBorder: '#E0A800',
+  }, 'Albert Sans'),
   tint('forest', 'Forest', { titleBg: '#0E5A34', accent: '#107C41', accentHover: '#0E5A34', link: '#0E5A34', railActive: '#107C41', unread: '#107C41', selected: '#D3EBDD', searchBg: '#E7F3EC' }),
   tint('plum', 'Plum', { titleBg: '#5C2E91', accent: '#6B3FA0', accentHover: '#4F2680', link: '#5C2E91', railActive: '#5C2E91', unread: '#6B3FA0', selected: '#E6DAF3', searchBg: '#F0E9F8' }),
   tint('ember', 'Ember', { titleBg: '#9C3A12', accent: '#B5431A', accentHover: '#8A3310', link: '#8F3510', railActive: '#B5431A', unread: '#B5431A', selected: '#FADFD3', searchBg: '#FCEEE8' }),

@@ -1,14 +1,20 @@
-import { MailError, type Context, type ErrorKind } from '../provider.ts';
-import { freshToken, GRAPH_SCOPES, type OAuthApp } from './oauth.ts';
+import { MailError, type ErrorKind } from '../provider.ts';
+import { covers, freshToken, GRAPH_SCOPES_BEFORE, PERMISSIONS, widen, type OAuthApp, type SecretHolder } from './oauth.ts';
 
-export interface GraphOptions { clientId: string; baseUrl?: string; fetch?: typeof fetch; /** For tests. */ endpoints?: OAuthApp['endpoints'] }
+export interface GraphOptions {
+  clientId: string; baseUrl?: string;
+  /** The address of a mailbox other than the person's own, which they have been let into. Everything asked about /me is then asked about that. */
+  mailbox?: string; fetch?: typeof fetch; /** For tests. */ endpoints?: OAuthApp['endpoints'];
+}
 export interface Reply { status: number; headers: Headers; body: any }
 export interface Call { method: 'GET' | 'POST' | 'PATCH' | 'DELETE'; url: string; body?: unknown; prefer?: string }
 interface Options {
   /** JSON, or base64 text for MIME. */
-  body?: unknown; mime?: string; prefer?: string; raw?: boolean; timeout?: number;
+  body?: unknown; mime?: string; prefer?: string; headers?: Record<string, string>; raw?: boolean; timeout?: number;
   /** Doing this twice would show, so if it's unclear whether it happened, say so instead of repeating it. */
   once?: boolean;
+  /** About the person's own mailbox, also where everything else is about a shared one. */
+  own?: boolean;
 }
 
 const PARALLEL = 4, TRIES = 6, FAULT_TRIES = 3, LONGEST_WAIT = 60_000; // Outlook allows four requests at a time per mailbox
@@ -57,21 +63,45 @@ const UNSENT = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ENETUNREACH',
 export class GraphHttp {
   readonly base: string;
   readonly signal: AbortSignal;
-  private ctx: Context;
+  private ctx: SecretHolder;
   private app: OAuthApp;
+  /** The address of the shared mailbox this is about, if it is about one. */
+  readonly mailbox: string | null;
   private fetch: typeof fetch;
   private stopper = new AbortController();
   private running = 0;
   private line: (() => void)[] = [];
   private quietUntil = 0;
 
-  constructor(ctx: Context, o: GraphOptions) {
+  constructor(ctx: SecretHolder & { signal: AbortSignal }, o: GraphOptions) {
     this.ctx = ctx; this.fetch = o.fetch ?? fetch;
     this.base = (o.baseUrl ?? 'https://graph.microsoft.com/v1.0').replace(/\/$/, '');
-    this.app = { provider: 'microsoft', clientId: o.clientId, scopes: GRAPH_SCOPES, endpoints: o.endpoints };
+    this.app = { provider: 'microsoft', clientId: o.clientId, scopes: GRAPH_SCOPES_BEFORE, endpoints: o.endpoints }; this.mailbox = o.mailbox ?? null;
     this.signal = AbortSignal.any([ctx.signal, this.stopper.signal]);
   }
   close() { this.stopper.abort(new MailError('offline', 'Stopping')); }
+
+  private at(url: string) { return this.mailbox ? url.replace(/^\/me(?=[/?]|$)/, `/users/${encodeURIComponent(this.mailbox)}`) : url; }
+  /** The whole address of something, as the server would give it. */
+  address(url: string) { return this.base + this.at(url); }
+
+  /**
+   * Resolves if a shared mailbox is still open to us. That can end at any moment, and then everything in it answers as if it had
+   * been deleted or were forbidden. So no such answer is believed until the mailbox itself has been asked, and it is asked for once more.
+   */
+  async open(): Promise<void> {
+    try { await this.request('GET', '/me/mailFolders?$top=1&$select=id', {}); }
+    catch (e) {
+      if (!(e instanceof GraphError) || !['gone', 'rejected'].includes(e.kind)) throw e;
+      const o = { status: e.status, code: e.code, detail: e.cause };
+      // The permission may have been taken back, and given again since. Asking for it bothers nobody.
+      const could = covers(await this.ctx.secret(), this.app, PERMISSIONS.shared);
+      if (!could && await widen(this.ctx, this.app, PERMISSIONS.shared)) return this.open();
+      if (!could) throw new GraphError('auth', `Outlookout needs your permission again to open ${this.mailbox}.`, o);
+      throw new GraphError('closed', `You no longer have access to ${this.mailbox}. Ask your IT admin to give you Full Access to it. The mail that is already here stays, and so do your changes.`, o);
+    }
+  }
+  private doubtful(status: number) { return this.mailbox !== null && (status === 403 || status === 404 || status === 410); }
 
   private async slot<T>(fn: () => Promise<T>): Promise<T> {
     if (this.running >= PARALLEL) await new Promise<void>(r => this.line.push(r)); else this.running++;
@@ -81,14 +111,23 @@ export class GraphHttp {
 
   /** One request, repeated through throttling, expired sign-ins and brief outages. Resolves for 2xx only. */
   async call(method: string, url: string, o: Options = {}): Promise<Reply> {
-    const full = /^https?:/.test(url) ? url : this.base + url;
+    try { return await this.request(method, url, o); }
+    catch (e) {
+      if (o.own || !(e instanceof GraphError) || e.kind === 'auth' || !this.doubtful(e.status)) throw e;
+      await this.open();
+      if (o.once) throw e;
+      return this.request(method, url, o);
+    }
+  }
+  private async request(method: string, url: string, o: Options): Promise<Reply> {
+    const full = /^https?:/.test(url) ? url : this.base + (o.own ? url : this.at(url));
     if (URL.parse(full)?.origin !== new URL(this.base).origin) throw new GraphError('rejected', 'Microsoft 365 sent an unexpected address.', { code: 'badLink' });
     const prefer = [IMMUTABLE, o.prefer].filter(Boolean).join(', ');
     let rejected: string | undefined;
     for (let n = 0; ; n++) {
       if (this.signal.aborted) throw this.halted();
       const token = await freshToken(this.ctx, this.app, rejected);
-      const r = await this.attempt(method, full, { authorization: `Bearer ${token}`, prefer, ...(o.mime !== undefined ? { 'content-type': 'text/plain' } : o.body !== undefined ? { 'content-type': 'application/json' } : {}) }, o.mime ?? (o.body !== undefined ? JSON.stringify(o.body) : undefined), o, n);
+      const r = await this.attempt(method, full, { ...o.headers, authorization: `Bearer ${token}`, prefer, ...(o.mime !== undefined ? { 'content-type': 'text/plain' } : o.body !== undefined ? { 'content-type': 'application/json' } : {}) }, o.mime ?? (o.body !== undefined ? JSON.stringify(o.body) : undefined), o, n);
       if (!r) continue;
       if (r.status < 300) return r;
       if (r.status === 401 && rejected === undefined) { rejected = token; continue; }
@@ -144,19 +183,21 @@ export class GraphHttp {
 
   /** Up to 20 requests travel together. Each has its own answer, good or bad, in the order asked. */
   async batch(calls: Call[]): Promise<Reply[]> {
-    const out: Reply[] = new Array(calls.length);
+    const out: Reply[] = new Array(calls.length), doubted = new Set<number>();
     let todo = calls.map((_, i) => i);
     for (let n = 0; todo.length;) {
-      const again: number[] = []; let pause = 0;
+      const again: number[] = [], doubts: number[] = []; let pause = 0;
       for (let at = 0; at < todo.length; at += 20) {
         const group = todo.slice(at, at + 20);
-        const r = await this.post('/$batch', { requests: group.map(i => { const c = calls[i]!; return { id: String(i), method: c.method, url: c.url, headers: { Prefer: [IMMUTABLE, c.prefer].filter(Boolean).join(', '), ...(c.body !== undefined ? { 'Content-Type': 'application/json' } : {}) }, ...(c.body !== undefined ? { body: c.body } : {}) }; }) });
+        const r = await this.post('/$batch', { requests: group.map(i => { const c = calls[i]!; return { id: String(i), method: c.method, url: this.at(c.url), headers: { Prefer: [IMMUTABLE, c.prefer].filter(Boolean).join(', '), ...(c.body !== undefined ? { 'Content-Type': 'application/json' } : {}) }, ...(c.body !== undefined ? { body: c.body } : {}) }; }) });
         const got = new Map<string, any>(r.responses.map((x: any) => [String(x.id), x]));
         for (const i of group) {
           const x = got.get(String(i)), reply: Reply = { status: x?.status ?? 504, headers: new Headers(x?.headers ?? {}), body: x?.body ?? null };
-          if ((busy(reply.status) && n < TRIES - 1) || (calls[i]!.method === 'GET' && (reply.status === 500 || reply.status === 502) && n < FAULT_TRIES - 1)) { again.push(i); pause = Math.max(pause, wait(reply.headers) ?? backoff(n)); } else out[i] = reply;
+          if ((busy(reply.status) && n < TRIES - 1) || (calls[i]!.method === 'GET' && (reply.status === 500 || reply.status === 502) && n < FAULT_TRIES - 1)) { again.push(i); pause = Math.max(pause, wait(reply.headers) ?? backoff(n)); }
+          else if (this.doubtful(reply.status) && !doubted.has(i)) doubts.push(i); else out[i] = reply;
         }
       }
+      if (doubts.length) { await this.open(); for (const i of doubts) { doubted.add(i); again.push(i); } }
       todo = again; n++;
       if (!todo.length) break;
       this.quietUntil = Math.max(this.quietUntil, Date.now() + pause);

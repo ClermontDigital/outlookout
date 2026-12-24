@@ -410,7 +410,8 @@ async function pretend(answers: Record<string, unknown>) {
   await app.evaluate(({ ipcMain }, answers) => {
     const map = (ipcMain as unknown as { _invokeHandlers: Map<string, (...a: unknown[]) => unknown> })._invokeHandlers, real = map.get('call')!;
     (globalThis as { realCall?: unknown }).realCall = real; ipcMain.removeHandler('call');
-    ipcMain.handle('call', (e, m: string, a: unknown[]) => { if (!(m in answers)) return real(e, m, a); const v = (answers as Record<string, unknown>)[m]; if (v === 'never') return new Promise(() => {}); if (typeof v === 'string' && v.startsWith('fail:')) throw new Error(v.slice(5)); return v; });
+    const kept: unknown[] = []; (globalThis as { kept?: unknown }).kept = kept; // Electron refuses a call as soon as nothing holds on to its answer any more
+    ipcMain.handle('call', (e, m: string, a: unknown[]) => { if (!(m in answers)) return real(e, m, a); const v = (answers as Record<string, unknown>)[m]; if (v === 'never') return new Promise(answer => kept.push(answer)); if (typeof v === 'string' && v.startsWith('fail:')) throw new Error(v.slice(5)); return v; });
   }, answers);
   return () => app.evaluate(({ ipcMain }) => { ipcMain.removeHandler('call'); ipcMain.handle('call', (globalThis as unknown as { realCall: (...a: unknown[]) => unknown }).realCall); });
 }
@@ -542,6 +543,15 @@ test('formatting, links and lists', async () => {
   await w.getByLabel('Address').fill('example.org'); await w.keyboard.press('Enter');
   await text(w).getByRole('link', { name: 'our site' }).waitFor();
   assert.equal(await text(w).getByRole('link', { name: 'our site' }).getAttribute('href'), 'https://example.org/');
+  await call(main, 'compose.discard', id); await w.close({ runBeforeUnload: false });
+});
+
+test('the next words get what was chosen for them, also after Clear formatting and with buttons and shortcuts mixed', async () => {
+  const { w, id } = await open({ mode: 'new' }), press = (name: string) => w.getByRole('button', { name, exact: true }).first().click(); await text(w).click();
+  const typed = async (what: string) => { await w.keyboard.type(what); return text(w).evaluate((el, what) => { const all = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); while (all.nextNode()) if (all.currentNode.textContent!.includes(what)) { const s = getComputedStyle(all.currentNode.parentElement!); return `${Number(s.fontWeight) > 500 ? 'bold ' : ''}${s.fontStyle === 'italic' ? 'italic' : ''}`.trim() || 'plain'; } return 'not there'; }, what.trim()); };
+  assert.equal(await typed('one '), 'plain'); await press('Bold'); await press('Clear formatting'); assert.equal(await typed('cleared '), 'plain');
+  await press('Bold'); await w.keyboard.press(`${MOD}+b`); await press('Italic'); assert.equal(await typed('slanted'), 'italic', 'the shortcut took bold off again');
+  await w.keyboard.press(`${MOD}+i`); assert.equal(await typed(' two '), 'plain'); await w.keyboard.press(`${MOD}+b`); await press('Italic'); assert.equal(await typed('both'), 'bold italic', 'the shortcut counts, too, when a button follows');
   await call(main, 'compose.discard', id); await w.close({ runBeforeUnload: false });
 });
 

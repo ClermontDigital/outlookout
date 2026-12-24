@@ -25,7 +25,7 @@ before(async () => {
   ({ app, page } = await launch()); page.setDefaultTimeout(60_000);
   page.on('pageerror', e => problems.push(e.message));
   await rows().first().waitFor({ timeout: 60_000 });
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1440, 900));
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('view=main'))!.setContentSize(1440, 900));
 });
 after(async () => { await app?.close(); });
 beforeEach(async () => { if (await box().inputValue()) await page.getByRole('button', { name: 'Clear search' }).click(); await page.locator('.mw-line').filter({ hasText: 'All Inboxes' }).first().click(); await until('the inbox', async () => /^Items/.test((await status())!) && await rows().count()); });

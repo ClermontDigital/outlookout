@@ -48,6 +48,7 @@ export function useOutboxToasts() {
           told.add(row.id);
           const name = row.subject ? `“${row.subject}”` : 'Your message';
           if (o.state === 'failed') toast(`${name} wasn’t sent. ${o.error ?? ''}`.trim(), { error: true, ms: 20_000, action: { label: 'Open it', run: () => void undo(row.id) } });
+          else if (o.unclear) toast(`Outlookout can’t tell whether ${name} has gone. It is in the Outbox until you decide what to do with it.`, { error: true, ms: 30_000 });
           else toast(`The connection dropped while ${name} was being sent, so it may or may not have arrived. Check with the other person before sending it again.`, { error: true, ms: 30_000 });
         }
       }

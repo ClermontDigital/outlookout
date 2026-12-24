@@ -262,6 +262,20 @@ export async function seedDemo(store: MailStore, now = Date.now()): Promise<void
 }
 
 /** A very large mailbox for speed tests: plain rows, with real content behind the newest ones. Goes into the first mail account's Inbox unless told otherwise. */
+/** The sample shared mailbox, made the moment somebody opens it. */
+export async function openSample(store: MailStore, email: string, add: (m: { email: string; name: string }) => string, now = Date.now()): Promise<string> {
+  const E = C.ENQUIRIES; if (email.toLowerCase() !== E.address) throw new Error(`There’s no mailbox with that address here. In this sample there is one shared mailbox: ${E.address}.`);
+  const time = (days: number, at: string) => { const d = new Date(now), [h, m] = at.split(':').map(Number); return new Date(d.getFullYear(), d.getMonth(), d.getDate() + days, h, m).getTime(); };
+  const account = add({ email: E.address, name: E.name }), inbox = store.role(account, 'inbox').id, sent = store.role(account, 'sent').id, us = { name: E.name, address: E.address };
+  saveBatch(store, account, E.mail.map(([ago, at, [name, address], subject, text, o], i) => ({ folderId: o.sent ? sent : inbox, ...compose({
+    // Today's mail came before now, however early it is.
+    from: o.sent ? us : { name, address }, to: [o.sent ? { name, address } : us], at: Math.min(time(-ago, at), now - (i + 2) * 11 * MIN), subject, text, id: `<enquiries-${i + 1}@${o.sent ? 'harrowfinch.example' : address.split('@')[1]}>`, read: o.read ?? o.sent ?? false, answered: o.answered, flag: o.flag,
+  }) })));
+  for (const [ahead, at, minutes, subject, location] of E.events) store.db.run("INSERT INTO events(account_id,uid,subject,location,start,end,organizer,reminded) VALUES(?,?,?,?,?,?,?,1)", account, `enquiries-${ahead}@harrowfinch.example`, subject, location ?? '', time(ahead, at), time(ahead, at) + minutes * MIN, E.address);
+  store.onChange({ accounts: true, folders: true, calendar: true, messages: [inbox, sent] });
+  return account;
+}
+
 export async function seedBulk(store: MailStore, count: number, folderId?: number, bodies = Math.min(count, 500)): Promise<number> {
   const r = dice(count), account = store.accounts().find(a => a.kind !== 'local' || a.email)?.id ?? store.addAccount({ kind: 'local', email: C.PEOPLE.me.address, name: C.PEOPLE.me.name, config: {} });
   const folder = store.folder(folderId ?? store.role(account, 'inbox').id), people = Object.values(C.PEOPLE), now = Date.now(), step = 6 * 365 * DAY / count, me = { name: C.PEOPLE.me.name, address: C.PEOPLE.me.address };

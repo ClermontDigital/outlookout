@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { accountName, ownAccounts } from '../../shared/accounts.ts';
 import type { Folder, MessageFilter, Settings } from '../../shared/types.ts';
 import { SKINS, TEXT_SIZES, THEMES } from '../../shared/themes.ts';
 import { call, command, shortcut } from '../lib/api.ts';
@@ -16,7 +17,7 @@ const key = (label: string, keys: string) => `${label} (${shortcut(keys)})`;
 
 /** The buttons that act on messages. The main window and a message's own window share them. */
 export function messageGroups(t: act.Target, own = false): Record<'delete' | 'respond' | 'move' | 'tags', RibbonGroup> {
-  const none = !t.ids.length, one = t.ids.length === 1, unread = act.anyUnread(t), size = 'large' as const;
+  const none = !t.ids.length, one = t.one !== undefined, unread = act.anyUnread(t), size = 'large' as const;
   return {
     delete: { label: 'Delete', items: [
       { id: 'delete', label: 'Delete', icon: 'delete', size, disabled: none, tip: key('Delete', 'Ctrl+D'), run: () => void act.remove(t) },
@@ -42,13 +43,26 @@ export const FILTERS: { id: MessageFilter; label: string; icon: string }[] = [
   { id: 'attachments', label: 'Has attachments', icon: 'attach' }, { id: 'important', label: 'Important', icon: 'important' }];
 export const filterItems = (): MenuItem[] => FILTERS.map(f => ({ label: f.label, icon: f.icon, checked: get().query.filter === f.id || undefined, run: () => setQuery({ filter: f.id }) }));
 
+const save = (s: Partial<Settings>) => void saveSettings(s);
+/** While the engine is still putting conversations together. */
+export const ONE_BY_ONE = "Until that's done, each message has its own row.";
+const TOGETHER = `Conversations are being put together. ${ONE_BY_ONE}`;
+/** The tick for one row for each conversation. That goes by date, so choosing it sorts by date, as in Outlook. */
+export function conversations() {
+  const { query: q, settings: { conversations: on }, grouping: { ready } } = get(), dated = q.sort === 'date', search = !!q.search;
+  return { label: 'Show as Conversations', icon: 'mail_multiple', active: on && (dated || search), disabled: search,
+    tip: search ? 'Search results are always shown one by one' : dated && on && !ready ? TOGETHER : dated ? 'Show messages that belong together as one, wherever they are in the list' : 'Conversations are for mail that is sorted by date. This sorts it by date.',
+    run: () => { if (!dated) setQuery({ sort: 'date', desc: true }); save({ conversations: !dated || !on });
+      // A small mailbox is done before anyone could read this.
+      if (!dated || !on) setTimeout(() => { const s = get(); if (s.settings.conversations && !s.grouping.ready) toast(TOGETHER); }, 1000); } };
+}
 const choice = <K extends keyof Settings>(k: K, options: [Settings[K], string, string?][]): MenuItem[] =>
   options.map(([v, label, swatch]) => ({ label, swatch, checked: get().settings[k] === v, run: () => void saveSettings({ [k]: v }) }));
 export const themeItems = (): MenuItem[] => [...choice('theme', [...THEMES, ...get().settings.customThemes].map(t => [t.id, t.name, t.colors.titleBg])), 'separator', { label: 'More appearance options…', icon: 'paint_brush', run: () => openDialog('options', { page: 'appearance' }) }];
 
 export function useMailTabs(): RibbonTab[] {
-  const list = useMailList(), selection = useStore(s => s.selection), folders = useStore(s => s.folders), categories = useStore(s => s.categories), settings = useStore(s => s.settings), query = useStore(s => s.query), accounts = useStore(s => s.accounts), last = useStore(s => s.undo);
-  const t = act.selected(), state = t.rows.map(r => `${r.id}${r.isRead ? 1 : 0}${r.flag}${r.categories.length}`).slice(0, 400).join();
+  const list = useMailList(), selection = useStore(s => s.selection), folders = useStore(s => s.folders), categories = useStore(s => s.categories), settings = useStore(s => s.settings), query = useStore(s => s.query), accounts = useStore(s => s.accounts), last = useStore(s => s.undo), together = useStore(s => s.grouping.ready);
+  const t = act.selected(), state = t.rows.slice(0, 400).map(r => { const c = r.conversation; return c ? JSON.stringify(c) : `${r.id}${r.isRead ? 1 : 0}${r.flag}${r.categories.length}`; }).join();
   // Rebuilt only when something a button shows has changed, not on every scroll.
   return useMemo(() => {
     const g = messageGroups(t), f = folderById(query.folder), size = 'large' as const;
@@ -62,10 +76,10 @@ export function useMailTabs(): RibbonTab[] {
       { id: 'home', label: 'Home', groups: [
         { label: 'New', items: [{ id: 'new', label: 'New Email', icon: 'mail_add', size, tone: 'blue', tip: key('New Email', 'Ctrl+N'), run: () => act.compose('new') }, { id: 'new-items', label: 'New Items', icon: 'add', size, menu: newItems }] },
         g.delete, g.respond, g.move, g.tags,
-        { label: 'Find', items: [{ id: 'filter', label: 'Filter Email', icon: 'filter', active: query.filter !== 'all' || undefined, menu: filterItems }, { id: 'address-book', label: 'Address Book', icon: 'book_contacts', run: () => set({ module: 'people' }) }, { id: 'search', label: 'Search', icon: 'search', tip: key('Search', 'Ctrl+E'), run: () => command('search') }] }] },
+        { label: 'Find', items: [{ id: 'filter', label: 'Filter Email', icon: 'filter', active: query.filter !== 'all' || undefined, menu: filterItems }, { id: 'address-book', label: 'Address Book', icon: 'book_contacts', tip: 'Address Book: look up your contacts and the people in your organisation', run: () => openDialog('recipients') }, { id: 'search', label: 'Search', icon: 'search', tip: key('Search', 'Ctrl+E'), run: () => command('search') }] }] },
       { id: 'send', label: 'Send / Receive', groups: [
         { label: 'Send & Receive', items: [{ id: 'sync', label: 'Send/Receive All Folders', icon: 'arrow_sync', size, tone: 'blue', tip: 'Send/Receive All Folders (F9)', run: act.sync },
-          ...(accounts.filter(a => a.kind !== 'local').length > 1 ? [{ id: 'sync-one', label: 'One Account', icon: 'mail_inbox', size, menu: () => accounts.filter(a => a.kind !== 'local').map(a => ({ label: a.email || a.name, icon: 'arrow_sync', run: () => void attempt(call('sync.now', a.id)) })) } satisfies RibbonItem] : [])] },
+          ...(accounts.filter(a => a.kind !== 'local').length > 1 ? [{ id: 'sync-one', label: 'One Account', icon: 'mail_inbox', size, menu: () => accounts.filter(a => a.kind !== 'local').map(a => ({ label: accountName(a), icon: 'arrow_sync', run: () => void attempt(call('sync.now', a.id)) })) } satisfies RibbonItem] : [])] },
         { label: 'Accounts', items: [{ id: 'add-account', label: 'Add Account', icon: 'person_add', size, tone: 'green', run: () => openDialog('add-account') }, { id: 'health', label: 'Mailbox Health', icon: 'heart_pulse', size, tone: 'red', run: () => openDialog('health') }] }] },
       { id: 'folder', label: 'Folder', groups: [
         { label: 'New', items: [{ id: 'new-folder', label: 'New Folder', icon: 'folder_add', size, tone: 'orange', disabled: !accounts.length, run: () => newFolder(f?.accountId, f?.id ?? null) }] },
@@ -79,13 +93,15 @@ export function useMailTabs(): RibbonTab[] {
         { label: 'Layout', items: [pane, { id: 'folder-pane', label: 'Folder Pane', icon: 'panel_left', size, tone: 'blue', active: settings.folderPaneOpen, run: () => void saveSettings({ folderPaneOpen: !get().settings.folderPaneOpen }) },
           { id: 'density', label: 'Spacing', icon: 'text_density', size, menu: () => choice('density', [['compact', 'Compact'], ['normal', 'Normal'], ['roomy', 'Roomy']]) },
           { id: 'text-size', label: 'Text Size', icon: 'text_font_size', size, menu: () => choice('textSize', TEXT_SIZES.map(n => [n, n === 100 ? '100% (normal)' : `${n}%`])) }] },
+        { label: 'Messages', items: [{ id: 'conversations', ...conversations() },
+          { id: 'conversation-settings', label: 'Conversation Settings', icon: 'options', disabled: !settings.conversations, menu: () => [{ label: 'Show messages from other folders', checked: get().settings.conversationsElsewhere, run: () => save({ conversationsElsewhere: !get().settings.conversationsElsewhere }) }] }] },
         { label: 'Arrangement', items: [{ id: 'expand', label: 'Expand All Groups', icon: 'chevron_down', disabled: query.sort === 'size', run: () => list.toggleAllGroups(true) }, { id: 'collapse', label: 'Collapse All Groups', icon: 'chevron_right', disabled: query.sort === 'size', run: () => list.toggleAllGroups(false) }] },
         { label: 'Appearance', items: [{ id: 'theme', label: 'Theme', icon: 'color', size, tone: 'purple', menu: themeItems }, { id: 'skin', label: 'Skin', icon: 'paint_brush', size, tone: 'orange', menu: () => choice('skin', SKINS.map(s => [s.id, s.name])) },
           { id: 'ribbon-style', label: 'Ribbon Style', icon: 'layout_row_two', size, menu: () => choice('ribbon', [['classic', 'Classic ribbon'], ['simplified', 'Simplified ribbon']]) }] }] },
       { id: 'help', label: 'Help', groups: [{ label: 'Help', items: [{ id: 'shortcuts', label: 'Keyboard Shortcuts', icon: 'keyboard', size, tone: 'blue', run: () => openDialog('shortcuts') },
         { id: 'health', label: 'Mailbox Health', icon: 'heart_pulse', size, tone: 'red', run: () => openDialog('health') }, { id: 'about', label: 'About Outlookout', icon: 'info', size, run: () => openDialog('about') }] }] },
     ];
-  }, [selection, state, folders, categories, settings, query, accounts, last]);
+  }, [selection, state, folders, categories, settings, query, accounts, last, together]);
 }
 /** Open a module with something new in it. It loads on demand, so this waits until it is there. */
 export function createIn(module: Module, tries = 200) {
@@ -98,7 +114,7 @@ export const CREATE: Record<string, Module> = { a: 'calendar', c: 'people', k: '
 
 // ---- folder commands, shared by the ribbon and the folder pane's right-click menu --------------
 export function newFolder(accountId: string | undefined, parentId: number | null) {
-  const a = accountId ?? get().accounts.find(isMailbox)?.id ?? get().accounts[0]?.id;
+  const a = accountId ?? ownAccounts(get().accounts).find(isMailbox)?.id ?? get().accounts[0]?.id;
   if (!a) return;
   if (!get().settings.folderPaneOpen) void saveSettings({ folderPaneOpen: true });
   setUi({ naming: { kind: 'new', accountId: a, parentId } });

@@ -1,18 +1,18 @@
 import { dayText } from '../../shared/days.ts';
 import type { FlagState, FolderRole, Importance } from '../../shared/types.ts';
+import { ago } from '../clock.ts';
 import { MailError, type Context, type Envelope, type Provider } from '../provider.ts';
 import { parseMail, textOf, type Parsed, type Part } from '../mime.ts';
 import { sha256 } from '../store/content.ts';
-import type { Row } from '../store/db.ts';
+import { isDamage, type Row } from '../store/db.ts';
 import type { FolderRec, MessageRec, Op, OpKind, RemoteFolder, RemoteMessage, RemoteState } from '../store/mailstore.ts';
 import { busy, GraphError, GraphHttp, sleep, toError, type Call, type GraphOptions, type Reply } from './graph-http.ts';
-import { asJson, fileJson, flagStatus, header, isSealed, split } from './graph-mime.ts';
+import { asJson, fileJson, flagStatus, header, isSealed, split, without } from './graph-mime.ts';
 import { dayOf, GraphPim } from './graph-pim.ts';
 
-export { GRAPH_SCOPES } from './oauth.ts';
 export type { GraphOptions } from './graph-http.ts';
 
-const MINUTE = 60_000, PAGE = 100, POLL = 20_000;
+const MINUTE = 60_000, DAY = 24 * 60 * MINUTE, PAGE = 100, POLL = 20_000;
 /**
  * How often folders are asked for changes. Microsoft allows 10,000 requests in ten minutes for a mailbox. The Inbox, Drafts and
  * up to NEAR folders in use take part in every round, which is about 200. The rest take turns, at most TURNS in a full pass,
@@ -34,11 +34,24 @@ const MESSAGE_KEYS = new Set(['id', 'isRead', 'flag', 'importance', 'categories'
 /** A category, so that it is seen in the list of messages, here and in Outlook. */
 const OURS = 'From this computer';
 const DRAFTS = '/me/mailFolders/drafts/messages';
+/** What is noted about a message that has gone. */
+const SENT = 'sent';
+/** For this long after a try, not finding the message says nothing: the server's own copy can take a while to appear. */
+const LATE = 5 * MINUTE;
+/** How long the server gets to file its own copy of what was sent from a shared mailbox. */
+const PATIENCE = 5000;
 const enc = encodeURIComponent;
 const quote = (s: string) => enc(`'${s.replace(/'/g, "''")}'`);
 const verb = (item: any, tag: number): number | undefined => { const p = item.singleValueExtendedProperties?.find((x: any) => parseInt(String(x.id).split(' ')[1] ?? '', 16) === tag); return p ? Number(p.value) : undefined; };
 const person = (r: any) => ({ name: r?.emailAddress?.name ?? '', address: r?.emailAddress?.address ?? '' });
 const writeBegun = (b: Begun) => `${b.id}${b.had === undefined ? '' : `,${b.had}`}`, readBegun = (s: string): Begun => { const [id, had] = s.split(','); return { id: id!, had: had === undefined ? undefined : Number(had) }; };
+/** Who a message is for, and what it says, the same whether we wrote it or the server tells us. */
+const readers = (p: Parsed) => [p.to, p.cc, p.bcc].flatMap(l => l.map(a => a.address.toLowerCase() || a.name).sort());
+const gist = (subject: string, text: string, to: string[]) => JSON.stringify([...[subject, text].map(s => s.replace(/\s+/g, ' ').trim()), to.join()]);
+/** Which version of a draft is on its way up: what it says, the names of its files, and of those that go along at once. */
+type Uploading = { op: number; id: string; gist: string; names: string[]; first: string[] };
+const within = (some: string[], all: string[]) => { const left = [...all]; return some.every(n => { const i = left.indexOf(n); if (i >= 0) left.splice(i, 1); return i >= 0; }); };
+const same = (a: string[], b: string[]) => a.length === b.length && within(a, b);
 /** How a draft is mentioned to the person. */
 const named = (subject?: string) => subject ? `The draft “${subject}”` : 'A draft without a subject';
 const people = (r: any) => (Array.isArray(r) ? r : []).map(person).filter(a => a.address || a.name);
@@ -70,6 +83,8 @@ export class GraphProvider implements Provider {
   private early = new Set<number>();
   private plain = false;
   private noPurge = false;
+  /** Microsoft doesn't say whether changes in a shared mailbox can be asked for. If it won't have it, folders are gone through by hand. */
+  private byHand = false;
   private checkedInbox = 0;
   private walked = 0;
   private left = 0;
@@ -84,14 +99,18 @@ export class GraphProvider implements Provider {
   private spare = 1000;
   private spareAt = Date.now();
 
-  constructor(ctx: Context, o: GraphOptions) { this.ctx = ctx; this.http = new GraphHttp(ctx, o); this.pim = new GraphPim(ctx, this.http); }
+  private o: GraphOptions;
+  /** The mailbox of whoever opened this shared one, for what can only be done there. */
+  private own: GraphProvider | null = null;
+
+  constructor(ctx: Context, o: GraphOptions) { this.ctx = ctx; this.o = o; this.http = new GraphHttp(ctx, o); this.pim = new GraphPim(ctx, this.http); }
   private get id() { return this.ctx.accountId; }
   private get store() { return this.ctx.store; }
   private kv(key: string) { return `graph:${this.id}:${key}`; }
   private find(role: FolderRole) { return this.store.folders(this.id).find(f => f.role === role && f.remoteId); }
   private rec(id: number): FolderRec | null { try { return this.store.folder(id); } catch { return null; } }
 
-  async close() { this.http.close(); }
+  async close() { this.http.close(); await this.own?.close(); }
   async wait(ms: number, signal: AbortSignal) { await sleep(Math.min(ms, this.sentDue > Date.now() ? 3000 : POLL), AbortSignal.any([signal, this.http.signal])).catch(() => {}); }
 
   // ---- fetching what changed there ------------------------------------------------------------------
@@ -119,6 +138,7 @@ export class GraphProvider implements Provider {
       const idle = this.tracked().filter(f => Date.now() - (f.syncedAt ?? 0) > MINUTE);
       await this.peek(idle.sort((a, b) => (a.syncedAt ?? 0) - (b.syncedAt ?? 0)).slice(0, TURNS));
     }
+    if (this.http.mailbox) await this.twice();
     if (this.trouble) throw this.trouble;
   }
 
@@ -219,9 +239,11 @@ export class GraphProvider implements Provider {
       if (this.store.db.get('SELECT 1 FROM messages WHERE folder_id=? AND remote_id IS NOT NULL LIMIT 1', f.id)) this.seen.set(f.id, new Set()); else this.seen.delete(f.id);
     }
     const seen = at?.mode === 'next' || at?.mode === 'delta' ? undefined : this.seen.get(f.id);
+    const all = `/me/mailFolders/${enc(f.remoteId!)}/messages`, order = '$orderby=receivedDateTime%20desc', link = at?.link ?? (this.byHand ? `${all}?$top=${PAGE}&${order}&${this.wanted()}` : `${all}/delta?${this.wanted()}&${order}`), tracked = /\/delta\W/.test(link);
     let r: any;
-    try { r = await this.http.get(at?.link ?? `/me/mailFolders/${enc(f.remoteId!)}/messages/delta?${this.wanted()}&$orderby=receivedDateTime%20desc`, { prefer: `odata.maxpagesize=${PAGE}` }); }
+    try { r = await this.http.get(link, { prefer: `odata.maxpagesize=${PAGE}` }); }
     catch (e) {
+      if (this.http.mailbox && tracked && e instanceof GraphError && e.status === 403 && await this.http.get(`${all}?$top=1&$select=id`).then(() => true, () => false)) { this.byHand = true; this.seen.delete(f.id); this.store.setFolderState(f.id, { cursor: null, modseq: null }); return false; }
       if (lostPlace(e)) {
         this.seen.delete(f.id); this.store.setFolderState(f.id, { cursor: null, modseq: null });
         if (at && !this.again.has(f.id)) { this.again.add(f.id); return false; } // once. A server that keeps forgetting is given time
@@ -230,7 +252,10 @@ export class GraphProvider implements Provider {
       throw e;
     }
     this.take(f, r.value, !f.complete, seen);
-    const next = r['@odata.nextLink'], delta = r['@odata.deltaLink'];
+    if (!tracked && at?.mode === 'delta') { // the newest have been looked at. If there are more or fewer than there were, so is everything else
+      const same = f.modseq === this.counts.get(f.remoteId!); this.store.setFolderState(f.id, same ? { syncedAt: Date.now() } : { cursor: null }); return same;
+    }
+    const next = r['@odata.nextLink'], delta = r['@odata.deltaLink'] ?? (tracked ? undefined : this.http.address(`${all}?$top=${PAGE}&${order}&${this.wanted()}`));
     if (next) { this.store.setFolderState(f.id, { cursor: `${seen ? 'check' : 'next'} ${next}` }); return false; }
     if (!delta) throw new GraphError('retry', 'Microsoft 365 is busy. Trying again shortly.', { code: 'noDeltaLink' });
     if (seen) await this.prune(f, seen);
@@ -276,7 +301,7 @@ export class GraphProvider implements Provider {
   private message(m: any, size?: number): RemoteMessage {
     const from = person(m.from ?? m.sender), me = this.me();
     return {
-      remoteId: m.id, messageId: m.internetMessageId ?? null, references: m.conversationId ? [m.conversationId] : undefined, subject: m.subject ?? '', from: from.address || from.name ? from : me,
+      remoteId: m.id, messageId: m.internetMessageId ?? null, conversation: m.conversationId ?? null, subject: m.subject ?? '', from: from.address || from.name ? from : me,
       to: people(m.toRecipients), cc: people(m.ccRecipients), bcc: people(m.bccRecipients), replyTo: people(m.replyTo), received: Date.parse(m.receivedDateTime) || Date.now(), size: verb(m, SIZE) ?? size ?? 0,
       preview: (m.bodyPreview ?? '').replace(/\s+/g, ' ').trim(), isRead: m.isRead === true, flag: flagOf(m.flag), ...flagDays(m.flag), ...answered(m), isDraft: m.isDraft === true, importance: importanceOf(m.importance), hasAttachments: m.hasAttachments === true, categories: m.categories ?? [],
     };
@@ -478,7 +503,7 @@ export class GraphProvider implements Provider {
       if (e.kind === 'gone' && /ItemNotFound/i.test(e.code)) return;
       refused = e;
     }
-    try { await this.http.call('DELETE', url); if (refused && refused.status !== 403) this.noPurge = true; } catch (e) { if ((e as MailError).kind !== 'gone') throw e; }
+    try { await this.http.call('DELETE', url); if (refused && (refused.status !== 403 || this.http.mailbox)) this.noPurge = true; } catch (e) { if ((e as MailError).kind !== 'gone') throw e; }
   }
 
   private async special(op: Op) {
@@ -490,6 +515,11 @@ export class GraphProvider implements Provider {
         const to = await this.folderId(p.to) ?? await this.folderId(m.folderId);
         if (!to) throw new GraphError('rejected', 'That folder is not on the server.');
         const at = `/me/mailFolders/${enc(to)}/messages`;
+        if (p.sent && raw && !this.begun(op)) {
+          const there = await this.filed(raw, m, at, op.created), now = this.store.message(m.id);
+          if (there && there !== 'mine') return this.adopt(op, m.id, there);
+          if (there && now?.folderId === p.to && !this.store.db.get('SELECT 1 FROM ops WHERE message_id=? AND id>?', m.id, op.id)) return this.store.forget(m.id);
+        }
         const { id } = await this.make(op, async (mark, begun) => {
           // The server's own copy is complete, and nothing has to be sent. If the original has gone meanwhile, there is still ours.
           if (of && !begun) try { return (await this.http.post(`/me/messages/${enc(of)}/copy`, { destinationId: to }, { once: true })).id as string; }
@@ -497,26 +527,31 @@ export class GraphProvider implements Provider {
             if (!['gone', 'rejected'].includes((e as MailError).kind)) throw e;
             if (!raw) { this.store.dropCopy(m.id); throw new GraphError('rejected', 'The original is no longer on the server.'); }
           }
-          return this.append(raw!, m, at, mark, begun);
+          return this.append(raw!, m, at, mark, begun, Boolean(p.sent));
         }, () => this.search((raw && header(raw, 'message-id')) ?? m.messageId ?? '', at, m, this.rec(p.to)?.role, m.id));
+        if (p.sent && raw) this.store.setKv(this.kv('filed'), JSON.stringify([...JSON.parse(this.store.kv(this.kv('filed')) ?? '[]'), { id, header: m.messageId ?? header(raw, 'message-id'), at: Date.now() }].slice(-50)));
         return this.adopt(op, m.id, id);
       }
       case 'draft': {
         const raw = m && this.store.raw(m.id), old = op.remoteKey ?? m?.remoteId ?? null;
-        if (!m || !raw || !this.draftHere(m)) return; // sent, discarded or moved to another account since
+        if (!m || !this.draftHere(m)) { // sent, discarded or moved to another account since
+          if (!await this.outdated(op, null)) this.store.vault.note('problem', `${named(m?.subject)} was also changed on another device. That version is still in the Drafts folder of ${this.me().address}.`);
+          return;
+        }
+        if (!raw) return; // It can't be read here any more, so whatever is on the server is all there is.
         // Saved again since, so only the latest version needs to go.
         if (op.attempts === 0 && !this.begun(op) && this.store.db.get("SELECT 1 FROM ops WHERE message_id=? AND id>? AND kind='draft'", m.id, op.id)) return;
         const hash = sha256(raw), from: string[] = op.payload.base ?? [];
         if (old && old === m.remoteId && this.written(old)?.hash === hash) return; // went up along with an earlier change
         // MIME can't be edited in place: put the new draft up, then take the old one down.
-        const { id, fresh } = await this.make(op, (mark, begun) => this.upload(raw, undefined, mark, begun), () => this.search(header(raw, 'message-id'), DRAFTS, m, 'drafts', m.id, op.remoteKey));
+        const alone = await this.outdated(op, raw), { id, fresh } = await this.make(op, (mark, begun) => this.upload(raw, undefined, mark, begun), () => this.search(header(raw, 'message-id'), DRAFTS, m, 'drafts', m.id, op.remoteKey));
         if (!this.draftHere(this.store.message(m.id))) return this.discard(id, true); // the change that came meanwhile sees to the old one
         await this.adopt(op, m.id, id);
         if (fresh && (m.flag || m.categories.length)) await this.http.call('PATCH', `/me/messages/${enc(id)}`, { body: { flag: flagStatus(m.flag), categories: m.categories }, prefer: 'return=minimal' });
         // One that has been there for a while may have been changed since. Without a note about its version it is read again.
         const now = await this.version(id);
         if (now && (fresh || await this.says(now, raw))) this.note(id, hash, now);
-        if (!old || old === id || await this.retire(old, from)) return;
+        if ((!old || old === id || await this.retire(old, from)) && alone) return;
         this.store.setCategoriesOf([m.id], [...m.categories, OURS]);
         return this.store.vault.note('problem', `${named(m.subject)} was changed here and on another device at the same time. Both versions are in Drafts. The one from this computer has the category “${OURS}”.`);
       }
@@ -560,7 +595,10 @@ export class GraphProvider implements Provider {
           if (!ids.length) return;
           if (ids[0] === before) throw new GraphError('retry', 'Some messages could not be deleted yet.');
           before = ids[0]!;
-          await this.http.batch(ids.map(i => ({ method: this.noPurge ? 'DELETE' : 'POST', url: `/me/messages/${enc(i)}${this.noPurge ? '' : '/permanentDelete'}` })));
+          const r = await this.http.batch(ids.map(i => ({ method: this.noPurge ? 'DELETE' : 'POST', url: `/me/messages/${enc(i)}${this.noPurge ? '' : '/permanentDelete'}` })));
+          if (!this.http.mailbox || r.some(x => x.status !== 403)) continue;
+          if (this.noPurge) throw toError(r[0]!);
+          this.noPurge = true; before = '';
         }
         return;
       }
@@ -592,7 +630,33 @@ export class GraphProvider implements Provider {
     return { id, fresh: !found };
   }
   private begun(op: Op) { return this.store.kv(this.kv('making'))?.split(' ')[0] === String(op.id); }
-  private async adopt(op: Op, messageId: number, id: string) {
+  /**
+   * A draft can be written in again, sent or thrown away while its last version is still on its way up. Then that one has to go, whether or
+   * not we heard that it had arrived. But only if it is still what went up from here, word for word and file for file. False if it isn't:
+   * then somebody has been writing in it on another device, or has sent it from there, and it stays.
+   */
+  private async outdated(op: Op, raw: Buffer | null): Promise<boolean> {
+    const key = this.kv('making'), of = this.kv('making-of'), was = this.begun(op) ? JSON.parse(this.store.kv(of) ?? 'null') as Uploading | null : null, id = raw && header(raw, 'message-id');
+    let free = true;
+    if (was?.op === op.id && was.id !== id) {
+      const [, made, part] = this.store.kv(key)!.split(' '), at = made === 'part' ? readBegun(part!).id : made ?? await this.search(was.id, DRAFTS, { subject: '', fromAddr: '', received: 0 }, 'drafts', op.messageId!, op.remoteKey);
+      const there = at ? await this.version(at) : null;
+      if (there?.open) {
+        // Its files follow one by one, so until all of it is there some can be missing.
+        const files = made === undefined ? same(there.names, was.first) : made === 'part' ? within(was.first, there.names) && within(there.names, was.names) : same(there.names, was.names);
+        free = files && sha256(Buffer.from(gist(there.subject, there.text, there.to))) === was.gist;
+        // Names are all there is to go by for files, so with those it goes to Deleted Items, from where it can be had back.
+        if (free) await (was.names.length ? this.http.call('DELETE', `/me/messages/${enc(at!)}`).catch(e => { if ((e as MailError).kind !== 'gone') throw e; }) : this.discard(at!, true));
+      }
+      this.store.setKv(key, `${op.id}`);
+    }
+    if (!raw) { this.store.setKv(of, null); return free; }
+    const p = await parseMail(raw), names = p.parts.map(f => f.name), later = raw.length > SIMPLE_LIMIT ? (await split(raw, SIMPLE_LIMIT))?.files.map(f => f.name) ?? [] : [];
+    const now: Uploading = { op: op.id, id: id!, gist: sha256(Buffer.from(gist(p.subject, textOf(p), readers(p)))), names, first: later.reduce((l, n) => l.toSpliced(l.indexOf(n), 1), names) };
+    this.store.setKv(of, JSON.stringify(now));
+    return free;
+  }
+  private async adopt(op: Pick<Op, 'id'>, messageId: number, id: string) {
     const { db } = this.store;
     if (!this.store.message(messageId)) return this.discard(id, true); // deleted here while it was going up
     db.tx(() => {
@@ -614,12 +678,12 @@ export class GraphProvider implements Provider {
     for (const x of r) if (x.status !== 200) throw toError(x);
     const m = r[0]!.body, files = r[1]!.body.value as { name: string; size: number }[], to = (l: any) => people(l).map(a => a.address.toLowerCase() || a.name).sort();
     return { key: m.changeKey as string, open: m.isDraft === true && m.parentFolderId !== this.find('trash')?.remoteId, print: sha256(Buffer.from(JSON.stringify([m.subject, m.body?.content, to(m.toRecipients), to(m.ccRecipients), to(m.bccRecipients), m.importance, files.map(f => `${f.size} ${f.name}`).sort()]))).slice(0, 32),
-      subject: String(m.subject ?? ''), text: textOf({ html: m.body?.contentType === 'html' ? m.body.content : null, text: m.body?.content ?? '' } as Parsed), to: [...to(m.toRecipients), ...to(m.ccRecipients), ...to(m.bccRecipients)], files: files.length };
+      subject: String(m.subject ?? ''), text: textOf({ html: m.body?.contentType === 'html' ? m.body.content : null, text: m.body?.content ?? '' } as Parsed), to: [...to(m.toRecipients), ...to(m.ccRecipients), ...to(m.bccRecipients)], names: files.map(f => f.name) };
   }
   /** Whether a draft says what this computer wrote, so that nobody has been writing in it since. */
   private async says(v: NonNullable<Awaited<ReturnType<GraphProvider['version']>>>, raw: Buffer) {
-    const p = await parseMail(raw), flat = (s: string) => s.replace(/\s+/g, ' ').trim(), to = [p.to, p.cc, p.bcc].flatMap(l => l.map(a => a.address.toLowerCase() || a.name).sort());
-    return flat(p.subject) === flat(v.subject) && flat(textOf(p)) === flat(v.text) && to.join() === v.to.join() && p.parts.length === v.files;
+    const p = await parseMail(raw);
+    return gist(p.subject, textOf(p), readers(p)) === gist(v.subject, v.text, v.to) && p.parts.length === v.names.length;
   }
   /** Take down a draft that was replaced, sent or thrown away here. False if it isn't the version that was opened here: then it is somebody's work, and stays. */
   private async retire(id: string, from: string[]): Promise<boolean> {
@@ -652,17 +716,25 @@ export class GraphProvider implements Provider {
     try { await this.purge(id); } catch (e) { if (must) throw e; }
   }
 
-  private async append(raw: Buffer, m: MessageRec, at: string, mark: (b: Begun) => void, begun?: Begun): Promise<string> {
+  private async append(raw: Buffer, m: MessageRec, at: string, mark: (b: Begun) => void, begun?: Begun, sent = false): Promise<string> {
     if (isSealed(raw)) return this.upload(raw, at, mark, begun); // an intact signature matters more than being shown as a draft
-    const { message, files } = await asJson(raw, m), send = files.reduce((n, f) => n + f.data.length, 0) * 4 / 3 + JSON.stringify(message).length < SIMPLE_LIMIT;
+    const { message, files: all } = await asJson(raw, m), big = this.http.mailbox ? all.filter(f => f.data.length >= SIMPLE_LIMIT) : [], files = all.filter(f => !big.includes(f));
+    if (big.length && !sent) throw this.tooLarge();
+    if (big.length) without(message, big); // better than no sign of it for everyone else who works in there
+    const send = files.reduce((n, f) => n + f.data.length, 0) * 4 / 3 + JSON.stringify(message).length < SIMPLE_LIMIT;
     if (m.flag === 1 && (m.flagStart || m.flagDue)) message.flag = await this.flagJson(1, m.flagStart ? dayText(m.flagStart) : null, m.flagDue ? dayText(m.flagDue) : null);
     if (begun && send) return begun.id;
     return this.complete(() => this.http.post(at, send ? { ...message, attachments: files.map(fileJson) } : message, { once: true }), send ? [] : files, mark, begun);
   }
+  /** A known issue of Microsoft's: "createUploadSession succeeds only if the message or event is in the signed-in user's mailbox", and larger files can't be added in another way. */
+  private tooLarge(draft = false) { return new GraphError('rejected', `Microsoft 365 doesn’t let files of 3 MB or more be kept in a shared mailbox.${draft ? ' You can still send it.' : ''}`, { code: 'tooLarge' }); }
+  /** The files that only an upload session can take. */
+  private async heavy(raw: Buffer) { return raw.length > SIMPLE_LIMIT ? (await split(raw, SIMPLE_LIMIT))?.files.filter(f => f.data.length >= SIMPLE_LIMIT) ?? [] : []; }
   /** A draft from MIME. Attachments too big for one request follow in pieces. */
   private async upload(raw: Buffer, at = '/me/messages', mark: (b: Begun) => void = () => {}, begun?: Begun): Promise<string> {
     const s = await split(raw, SIMPLE_LIMIT);
     if (!s) throw new GraphError('rejected', isSealed(raw) ? 'Signed or encrypted messages can\'t be larger than 3 MB with Microsoft 365.' : 'The text of this message is too large to send. Attach it as a file instead.', { code: 'tooLarge' });
+    if (this.http.mailbox && s.files.some(f => f.data.length >= SIMPLE_LIMIT)) throw this.tooLarge(at === '/me/messages');
     if (s.files.some(f => f.data.length > FILE_LIMIT)) throw new GraphError('rejected', 'Microsoft 365 can\'t take attachments larger than 150 MB. Send a link to the file instead.', { code: 'tooLarge' });
     return this.complete(() => this.http.post(at, undefined, { mime: s.rest.toString('base64'), once: true, timeout: 3 * MINUTE }), s.files, mark, begun);
   }
@@ -712,15 +784,15 @@ export class GraphProvider implements Provider {
     const { db } = this.store, key = this.kv('sending:'), out = new Set<string>(), [op, made, part] = (this.store.kv(this.kv('making')) ?? '').split(' ');
     if (made === 'part' && part && db.get('SELECT 1 FROM ops WHERE id=?', Number(op))) out.add(readBegun(part).id);
     const states = db.all<Row>('SELECT key k, value v FROM kv WHERE key>=? AND key<?', key, `${key}\uffff`); if (!states.length) return out;
-    const waiting = new Set(db.all<Row>('SELECT substr(m.content_hash,1,32) h FROM outbox o JOIN messages m ON m.id=o.message_id WHERE o.account_id=?', this.id).map(x => x.h));
-    for (const x of states) if (waiting.has(x.k.slice(key.length)) && x.v !== 'direct' && x.v !== 'part ?') out.add(readBegun(x.v.replace('part ', '')).id);
+    const waiting = new Set(db.all<Row>('SELECT substr(m.content_hash,1,32) h FROM outbox o JOIN messages m ON m.id=o.message_id').map(x => x.h)); // of a shared mailbox too: its large mail starts out here
+    for (const x of states) if (waiting.has(x.k.slice(key.length)) && !x.v.startsWith('direct') && !['part ?', SENT].includes(x.v)) out.add(readBegun(x.v.replace(/^(part|drop) /, '')).id);
     return out;
   }
-  /** Sending was cancelled when part of the message was already there. */
+  /** Sending was cancelled when part of the message was already there. And what has gone and left the Outbox needs no note any more. */
   private async abandoned() {
     const { db } = this.store, key = this.kv('sending:');
-    for (const x of db.all<Row>("SELECT key k, value v FROM kv WHERE key>=? AND key<? AND value LIKE 'part %' AND substr(key,?) NOT IN (SELECT substr(m.content_hash,1,32) FROM outbox o JOIN messages m ON m.id=o.message_id)", key, `${key}\uffff`, key.length + 1)) {
-      if (x.v !== 'part ?') await this.purge(readBegun(x.v.slice(5)).id).catch(e => { if ((e as MailError).kind !== 'rejected') throw e; });
+    for (const x of db.all<Row>("SELECT key k, value v FROM kv WHERE key>=? AND key<? AND (value LIKE 'part %' OR value LIKE 'drop %' OR value='sent') AND substr(key,?) NOT IN (SELECT substr(m.content_hash,1,32) FROM outbox o JOIN messages m ON m.id=o.message_id)", key, `${key}\uffff`, key.length + 1)) {
+      if (x.v !== 'part ?' && x.v !== SENT) await this.purge(readBegun(x.v.slice(5)).id).catch(e => { if ((e as MailError).kind !== 'rejected') throw e; });
       this.store.setKv(x.k, null);
     }
   }
@@ -746,52 +818,115 @@ export class GraphProvider implements Provider {
   /**
    * Before handing a message over, note on disk that we're about to. If the answer never comes back, or Outlookout is
    * closed, the next try starts by asking the server whether it went, so nobody receives it twice.
+   * What is noted: "direct" and when, as it is handed over in one piece. "part" and a draft, while that is put together on the server.
+   * The draft alone, when it is about to be sent. "drop" and a draft that wasn't sent and has to go. "sent".
    */
-  async send(raw: Buffer, _envelope: Envelope): Promise<{ savedToSent: boolean }> {
+  async send(raw: Buffer, envelope: Envelope): Promise<{ savedToSent: boolean; look?: boolean }> {
+    if (this.http.mailbox && (await this.heavy(raw)).length) {
+      // Files this large only go into a message in the person's own mailbox. So it is put together there, and goes out from the shared address all the same.
+      const own = this.own ??= new GraphProvider({ ...this.ctx, accountId: this.store.account(this.id).config.sharedFrom! }, { ...this.o, mailbox: undefined });
+      try { await own.send(raw, envelope); } catch (e) { if (e instanceof GraphError && e.kind === 'rejected') await this.http.open(); throw this.whyNot(e); }
+      this.sentDue = Date.now() + 2 * MINUTE;
+      return { savedToSent: false, look: true };
+    }
     const key = this.kv(`sending:${sha256(raw).slice(0, 32)}`), before = this.store.kv(key);
-    // Once it has gone, nothing that happens here may make it look as if it hadn't.
-    const sent = () => { this.sentDue = Date.now() + 2 * MINUTE; try { this.store.setKv(key, null); } catch (e) { console.error('sent, but the note about it could not be cleared', e); } return { savedToSent: true }; };
+    // Once it has gone, nothing that happens here may make it look as if it hadn't. The note stays until the message has left the Outbox.
+    const sent = () => { this.sentDue = Date.now() + 2 * MINUTE; try { this.store.setKv(key, SENT); } catch (e) { console.error('sent, but that could not be noted', e); } return this.http.mailbox ? { savedToSent: false, look: true } : { savedToSent: true }; };
+    if (before === SENT) return sent();
+    // First noted, then done. The other way round, a draft that was taken down here could be mistaken for one that has gone out.
+    const drop = async (id: string) => { this.store.setKv(key, `drop ${id}`); await this.purge(id).catch(e => { if ((e as MailError).kind !== 'rejected') throw Object.assign(e, { uncertain: false }); }); };
     let begun: Begun | undefined;
-    if (before?.startsWith('part ')) { const id = before === 'part ?' ? await this.search(header(raw, 'message-id'), DRAFTS, { subject: '', fromAddr: '', received: 0 }, 'drafts', 0) : before.slice(5); if (id) begun = readBegun(id); }
+    if (before?.startsWith('drop ')) await drop(before.slice(5));
+    else if (before?.startsWith('part ')) { const id = before === 'part ?' ? await this.search(header(raw, 'message-id'), DRAFTS, { subject: '', fromAddr: '', received: 0 }, 'drafts', 0) : before.slice(5); if (id) begun = readBegun(id); }
     else if (before) {
       const went = await this.went(raw, before).catch(e => { throw Object.assign(e, { uncertain: true }); });
       if (went) return sent();
-      if (went === null) throw this.unsure();
-      if (before !== 'direct') await this.discard(before);
+      if (went === null && !envelope.unclear) throw this.unsure(true);
+      if (went === false && !before.startsWith('direct')) await drop(before);
     }
     let state = '';
     const mark = (s: string) => { state = s; this.store.setKv(key, s); };
     try {
       if (raw.length <= SIMPLE_LIMIT) {
-        mark('direct');
+        mark(`direct ${Date.now()}`);
         await this.http.post('/me/sendMail', undefined, { mime: raw.toString('base64'), once: true, timeout: 3 * MINUTE });
       } else {
         mark(begun ? `part ${writeBegun(begun)}` : 'part ?');
         const id = await this.upload(raw, undefined, b => mark(`part ${writeBegun(b)}`), begun);
+        if (!this.http.mailbox && envelope.from.toLowerCase() !== this.me().address.toLowerCase()) await this.sender(id, raw, envelope.from);
         mark(id);
         await this.http.post(`/me/messages/${enc(id)}/send`, undefined, { once: true, timeout: 3 * MINUTE });
       }
     } catch (e) {
-      if (state.startsWith('part ')) { if (e instanceof GraphError) { e.uncertain = false; if (e.kind === 'rejected') this.store.setKv(key, null); } throw e; } // nothing has been sent yet
-      if (!(e instanceof GraphError) || !e.uncertain) { if (state !== 'direct') await this.discard(state); this.store.setKv(key, null); throw e; }
+      if (state.startsWith('part ')) { if (e instanceof GraphError) { e.uncertain = false; if (e.kind === 'rejected') this.store.setKv(key, null); } throw this.whyNot(e, true); } // nothing has been sent yet
+      if (!(e instanceof GraphError) || !e.uncertain) {
+        // Whatever goes wrong with clearing up, the next try sees to it.
+        try { if (!state.startsWith('direct')) await drop(state); this.store.setKv(key, null); } catch (x) { if (isDamage(x)) throw x; }
+        throw this.whyNot(e);
+      }
       // The answer was lost. Finding the message proves it went. Not finding it proves nothing, as it can take a while to appear.
       for (const ms of [1000, 3000]) if (await sleep(ms, this.http.signal).then(() => this.went(raw, state)).catch(() => null)) return sent();
       throw this.unsure();
     }
     return sent();
   }
-  private unsure() { return new GraphError('offline', 'The connection dropped while this was being sent.', { uncertain: true }); }
-  /** true: it went. false: it didn't. null: can't tell. */
-  private async went(raw: Buffer, state: string): Promise<boolean | null> {
-    const drafts = this.find('drafts')?.remoteId ?? (await this.http.get('/me/mailFolders/drafts?$select=id')).id;
-    const waiting = (x: any) => x.isDraft && x.parentFolderId === drafts;
-    if (state !== 'direct') {
-      try { return !waiting(await this.http.get(`/me/messages/${enc(state)}?$select=isDraft,parentFolderId`)); }
-      catch (e) { if ((e as MailError).kind === 'gone') return true; throw e; } // on its way: it leaves Drafts before it reaches Sent Items
+  /**
+   * The copy the server made of what went out from a shared mailbox, which takes a moment. Mostly it is filed there. An organisation
+   * can also have it filed with whoever sent it ('mine'), or nowhere (null), and then ours is added. Only Sent Items count: with
+   * somebody's own address among those it went to, the same message is in an Inbox too.
+   */
+  private async filed(raw: Buffer, m: MessageRec, at: string, since: number): Promise<string | 'mine' | null> {
+    const id = header(raw, 'message-id'), whole = !(await this.heavy(raw)).length; // with large files it goes out from the person's own mailbox, so a copy there says nothing
+    for (;;) {
+      const there = await this.search(id, at, m, 'sent', m.id); if (there) return there;
+      if (whole && (await this.http.get(`/me/mailFolders/sentitems/messages?$filter=internetMessageId%20eq%20${quote(id)}&$select=isDraft`, { own: true })).value.length) return 'mine';
+      if (ago(since) > PATIENCE) return null;
+      await sleep(1000, this.http.signal).catch(() => { throw new GraphError('offline', 'Stopping'); });
     }
+  }
+  /** The server's own copy came after all, when ours was there already. Then ours goes. */
+  private async twice() {
+    const { db } = this.store, key = this.kv('filed'), list = JSON.parse(this.store.kv(key) ?? '[]') as { id: string; header: string; at: number }[]; if (!list.length) return;
+    const left = [];
+    for (const x of list) {
+      const ours = db.get<Row>('SELECT id, folder_id f FROM messages WHERE account_id=? AND remote_id=?', this.id, x.id), theirs = ours && db.get<Row>('SELECT remote_id r FROM messages WHERE account_id=? AND folder_id=? AND message_id=? AND remote_id<>?', this.id, ours.f, x.header, x.id);
+      if (theirs) { await this.discard(x.id, true); await this.adopt({ id: 0 }, ours!.id, theirs.r); } else if (ours && ago(x.at) < DAY) left.push(x);
+    }
+    if (left.length !== list.length) this.store.setKv(key, left.length ? JSON.stringify(left) : null);
+  }
+  /** Puts the shared address in From, in a draft in the person's own mailbox. It never goes until the server says it has that. */
+  private async sender(id: string, raw: Buffer, address: string) {
+    const at = `/me/messages/${enc(id)}`, is = async () => person((await this.http.get(`${at}?$select=from`)).from).address.toLowerCase() === address.toLowerCase();
+    try {
+      if (await is()) return;
+      await this.http.call('PATCH', at, { body: { from: { emailAddress: { address, name: (await parseMail(Buffer.from(raw.subarray(0, 65536)))).from.name || address } } }, prefer: 'return=minimal' });
+      if (!await is()) throw new GraphError('rejected', `Microsoft 365 didn’t take ${address} as the sender of a message with files this large, so it wasn’t sent. Send a link to the files instead.`);
+    } catch (e) { if ((e as MailError).kind === 'rejected') await this.discard(id).catch(() => {}); throw e; }
+  }
+  /** Reading a shared mailbox and sending from it are two permissions, and only an administrator gives the second. */
+  private whyNot(e: unknown, uploading = false) {
+    if (!this.http.mailbox || !(e instanceof GraphError) || e.kind !== 'rejected' || e.status !== 403 || !/SendAsDenied|AccessDenied/i.test(e.code)) return e;
+    if (uploading && !/SendAs/i.test(e.code)) return new GraphError('rejected', `You can open ${this.http.mailbox}, but not add anything to it, and a message this large has to be put together there first. Ask your IT admin to give you Full Access to it.`, { status: 403, code: e.code, detail: e.cause });
+    return new GraphError('rejected', `You can open ${this.http.mailbox}, but you aren't allowed to send from it. Ask your IT admin to give you Send As or Send on Behalf permission for it.`, { status: 403, code: e.code, detail: e.cause });
+  }
+  /** looked: it isn't that the answer was lost just now, but that there is nothing to be found out about it. */
+  private unsure(looked = false) { return Object.assign(new GraphError('offline', 'The connection dropped while this was being sent.', { uncertain: true }), { unclear: looked }); }
+  /**
+   * true: it went, for there is a copy of it that isn't a draft. false: it didn't. null: can't tell. That its draft is no longer in
+   * Drafts proves nothing, as it can have been deleted, here or on another device. And where a shared mailbox gets no copies there is never one.
+   */
+  private async went(raw: Buffer, state: string): Promise<boolean | null> {
+    const direct = state.startsWith('direct');
+    if (!direct) try {
+      const drafts = this.find('drafts')?.remoteId ?? (await this.http.get('/me/mailFolders/drafts?$select=id')).id, x = await this.http.get(`/me/messages/${enc(state)}?$select=isDraft,parentFolderId`);
+      if (!x.isDraft) return true;
+      if (x.parentFolderId === drafts) return false;
+    } catch (e) { if ((e as MailError).kind !== 'gone') throw e; }
     const id = header(raw, 'message-id');
     if (!id) return null;
-    const r = (await this.http.get(`/me/messages?$filter=internetMessageId%20eq%20${quote(id)}&$select=isDraft,parentFolderId`)).value;
-    return r.some((x: any) => !waiting(x)) ? true : r.length ? null : false;
+    const at = `/me/messages?$filter=internetMessageId%20eq%20${quote(id)}&$select=isDraft`, there = async (own: boolean) => (await this.http.get(at, { own })).value.some((x: any) => !x.isDraft);
+    // From a shared mailbox, the copy can be with whoever sent it.
+    if (await there(false) || this.http.mailbox && await there(true)) return true;
+    return direct && !this.http.mailbox && Date.now() - Number(state.slice(7) || NaN) > LATE ? false : null;
   }
 }

@@ -154,7 +154,7 @@ test('opening a message looks up no addresses, and closing Outlookout leaves no 
   // Pages of our own that ask for it outright: one with the hint alone, and one that really does load something, to show the record works.
   await app.evaluate(async ({ BrowserWindow }, [hint, seen]) => { for (const h of [hint!, seen!]) { const w = new BrowserWindow({ show: false }); await w.loadURL(`data:text/html,${encodeURIComponent(h)}`); await new Promise(r => setTimeout(r, 700)); w.destroy(); } }, [`<link ${link('switch')}>`, '<img src="http://seen.leak.test/x.gif">']);
   await call(page, 'host.openAttachment', await mail(`${part('a.pdf')}--b--\r\n`, [], 'multipart/mixed; boundary=b'), 0);
-  const own = `outlookout-open-${await pid()}-`, ours = await app.evaluate(({ app }) => app.getPath('temp')), mine = readdirSync(ours).filter(n => n.startsWith(own)); assert.equal(mine.length, 1);
+  const own = `outlookout-open-${await pid()}-`, ours = tmpdir(), mine = readdirSync(ours).filter(n => n.startsWith(own)); assert.equal(mine.length, 1);
   assert.equal(existsSync(leftover), false, 'what an earlier copy left is cleared'); assert.equal(existsSync(inUse), true, 'what a running copy has open is not');
   const running = app.process(); await app.evaluate(({ app }) => { app.quit(); }).catch(() => {}); await until('Outlookout to close', async () => running.exitCode !== null || running.signalCode !== null);
   assert.equal(existsSync(path.join(ours, mine[0]!)), false);

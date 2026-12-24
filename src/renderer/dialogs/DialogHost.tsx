@@ -11,6 +11,7 @@ type Body = ComponentType<Record<string, unknown>>;
 const load = (get: () => Promise<object>, name: string) => lazy(async () => ({ default: (await get() as Record<string, Body>)[name]! }));
 const DIALOGS: Record<string, Body> = {
   'add-account': load(() => import('./AddAccount.tsx'), 'AddAccount'), 'reauth': load(() => import('./AddAccount.tsx'), 'SignInAgain'),
+  'shared-mailbox': load(() => import('./SharedMailbox.tsx'), 'SharedMailbox'),
   'options': load(() => import('./Options.tsx'), 'Options'),
   'rules': load(() => import('./Rules.tsx'), 'Rules'), 'categories': load(() => import('./Categories.tsx'), 'Categories'),
   'new-folder': load(() => import('./Folders.tsx'), 'NewFolder'), 'rename-folder': load(() => import('./Folders.tsx'), 'RenameFolder'), 'move-to': load(() => import('./Folders.tsx'), 'MoveTo'),
@@ -19,6 +20,7 @@ const DIALOGS: Record<string, Body> = {
   'import': load(() => import('./Transfer.tsx'), 'Import'), 'export': load(() => import('./Transfer.tsx'), 'Export'),
   'shortcuts': load(() => import('./Help.tsx'), 'Shortcuts'), 'about': load(() => import('./Help.tsx'), 'About'),
   'send-later': load(() => import('./SendLater.tsx'), 'SendLater'),
+  'replies': load(() => import('./Replies.tsx'), 'Replies'),
   'recipients': load(() => import('./AddressBook.tsx'), 'AddressBook'),
 };
 const isMain = (new URLSearchParams(location.search).get('view') ?? 'main') === 'main';
@@ -35,8 +37,6 @@ function MainOnly() {
 
 /** Shows whichever dialog openDialog() asked for. Render once per window. */
 export function DialogHost() {
-  // Menus in the main process open a dialog with "dialog:health", or "dialog:options {"page":"mail"}".
-  useEffect(() => on('command', ({ command: c }) => { const m = /^dialog:([a-z-]+)(?: (\{.*\}))?$/.exec(c); if (m && DIALOGS[m[1]!]) openDialog(m[1]!, m[2] ? JSON.parse(m[2]) : undefined); }), []);
   const dialog = useStore(s => s.dialog), Open = dialog && DIALOGS[dialog.name];
   // Asking for a dialog again starts it afresh, even when it's already open on another page.
   const turn = useRef({ dialog, n: 0 }); if (turn.current.dialog !== dialog) turn.current = { dialog, n: turn.current.n + 1 };

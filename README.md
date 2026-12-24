@@ -15,7 +15,7 @@ It exists because people with busy mailboxes keep losing days to damaged `.ost` 
 
 Other computers: [Mac with an Intel chip](https://github.com/ClermontDigital/outlookout/releases/latest/download/Outlookout-Mac-x64.dmg) · [Windows on ARM](https://github.com/ClermontDigital/outlookout/releases/latest/download/Outlookout-Windows-arm64.exe) · [all releases](https://github.com/ClermontDigital/outlookout/releases). Your computer will [warn you the first time](#opening-it-the-first-time).
 
-> **Status: early (0.1).** Try it with sample mail first, and keep your existing mail program until you're comfortable. See [what isn't done yet](#not-done-yet).
+> **Status: early (0.2).** Try it with sample mail first, and keep your existing mail program until you're comfortable. See [what isn't done yet](#not-done-yet).
 
 ## Why the mail store is different
 
@@ -32,6 +32,10 @@ The tests damage these files on purpose, and kill the app over and over in the m
 ## What it does
 
 - **Mail**: Microsoft 365 and Outlook.com, Gmail, and any IMAP provider, side by side. Ribbon, folder pane, reading pane, categories, rules, a signature for each account, contact groups, and Outlook's keyboard shortcuts.
+- **Shared mailboxes.** Open info@ or accounts@ next to your own mailbox, answer from its address, and see its calendar.
+- **Your organisation's address list.** Type part of a colleague's name to find them, even if they aren't in your contacts.
+- **Automatic replies** for when you're away, with a different text for people outside your organisation.
+- **Conversations.** Turn them on in the View tab to see messages that belong together as one row, including your own answers from Sent Items. In a big mailbox it takes a moment to put them together, and you can carry on meanwhile.
 - **Search that explains itself.** Outlook's search words work (`from:`, `hasattachment:yes`, `received:last week`, `in:Projects`, `size:>5mb`). Found words are marked, each result says which folder it's in, and anything Outlookout didn't understand is named.
 - **Folders you can rearrange.** Drag them, or copy mail between them. A deleted folder goes to Deleted Items with everything in it, and you can bring it back.
 - **Follow-up flags** with a due date and a reminder. Flagged mail also shows in Tasks.
@@ -39,8 +43,9 @@ The tests damage these files on purpose, and kill the app over and over in the m
 - **Moves your old mail in.** Import `.pst` files (including damaged ones, as far as they can be read), `.mbox` and `.eml`, or a whole folder from Thunderbird or Apple Mail. Export to `.mbox` or `.eml` whenever you like.
 - **Calendar, People and Tasks**, kept in step with Microsoft 365. Repeating appointments, reminders with snooze, calendar search, and invitations that remember what you answered.
 - **Send later**, at a time you choose, and **undo** for deletes, moves, folders, flags, categories and mail you've just sent. Outlookout asks before you quit with mail still waiting to go.
-- **Themes and skins**: nine themes, three skins, or make your own from one colour and share it as a file.
+- **Themes and skins**: ten themes, three skins, or make your own from one colour and share it as a file.
 - **Easy to read.** Text from 80% to 150% in every window, and keyboard shortcuts throughout.
+- **Keeps itself up to date.** New versions download in the background, are checked, and are installed when you close Outlookout. You can turn this off.
 - **Private.** No tracking, no ads, no Outlookout server. Remote pictures are blocked until you ask for them.
 
 ## What it looks like
@@ -51,15 +56,20 @@ These pictures are of the sample mailbox (`npm run demo`).
 
 <img src="docs/images/compose.webp" width="720" alt="A reply being written, with the message ribbon, the address fields and the original message quoted below">
 
+**Conversations**, with one of them open:
+
+<img src="docs/images/conversations.webp" alt="The message list with conversations turned on: messages that belong together are one row, and one of them is open and shows each message in it">
+
 **Calendar**:
 
 <img src="docs/images/calendar.webp" alt="The calendar showing a work week, with two small months and the list of calendars at the side">
 
-**Themes and skins**: the Clermont Digital theme, and the Forest theme with the Classic 2016 skin.
+**Themes and skins**: the Clermont Digital and Solar Juice themes, and the Forest theme with the Classic 2016 skin.
 
 | | |
 |---|---|
-| <img src="docs/images/mail-clermont.webp" alt="The mail window in the Clermont Digital theme: navy, cream and red"> | <img src="docs/images/mail-classic.webp" alt="The mail window in the Forest theme with the Classic skin: green, with square edges and the app switcher at the bottom"> |
+| <img src="docs/images/mail-clermont.webp" alt="The mail window in the Clermont Digital theme: navy, cream and red"> | <img src="docs/images/mail-solar-juice.webp" alt="The mail window in the Solar Juice theme: a yellow title bar, near-black app bar and warm white folder pane"> |
+| <img src="docs/images/mail-classic.webp" alt="The mail window in the Forest theme with the Classic skin: green, with square edges and the app switcher at the bottom"> | |
 
 ## Opening it the first time
 
@@ -88,13 +98,13 @@ npm start       # your own mail
 
 ## Not done yet
 
-- Conversation view
-- Looking people up in your organisation's directory, and out-of-office replies
-- Shared mailboxes, other people's calendars, and public folders
+- Colleagues' calendars, and public folders
+- Automatic replies for accounts that aren't Microsoft 365 or Outlook.com
+- Encrypting the mail on your disk, which is planned for the next version. Until then, use BitLocker or FileVault
 - Encrypted or signed mail (S/MIME)
 - On-premises Exchange (IMAP works if your server offers it)
 - Calendar and contacts for accounts that aren't Microsoft 365 stay on this computer, and meetings in them can't invite people
-- Automatic updates, and signed installers
+- Signed installers
 
 ## Contributing
 

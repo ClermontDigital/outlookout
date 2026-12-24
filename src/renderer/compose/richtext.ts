@@ -14,6 +14,8 @@ interface Events {
   embed: (cid: string, file: File) => void;
   askLink: () => void;
 }
+/** Formatting that, with nothing selected, is for what is typed next. */
+const TYPING = new Set(['bold', 'italic', 'underline', 'strikeThrough', 'fontName', 'fontSize', 'foreColor', 'hiliteColor', 'backColor']);
 const BLOCKS = 'div, p, li, td, th, h1, h2, h3, h4, h5, h6, blockquote, pre';
 export const esc = (s: string) => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
 export const newCid = () => `${crypto.randomUUID()}@outlookout`;
@@ -31,7 +33,7 @@ export function tidyUrl(raw: string): string | null {
   if (!url) return null;
   if (/^[^\s@/:]+@[^\s@/:]+\.[^\s@]+$/.test(url)) url = `mailto:${url}`;
   else if (!/^[a-z][a-z0-9+.-]*:/i.test(url)) url = `https://${url}`;
-  if (!/^(https?|mailto):/i.test(url)) return null;
+  if (!/^(https?|mailto|tel|sips?):/i.test(url)) return null;
   try { return new URL(url).href; } catch { return null; }
 }
 
@@ -43,16 +45,19 @@ export class RichText {
   private range: Range | null = null;
   private size = 0;
   private dragging = false;
+  /** What was chosen for the text typed next, and where. The browser forgets it as soon as the focus goes to the toolbar or a menu for one more choice. */
+  private next: { node: Node; offset: number; chosen: Map<string, string | boolean> } | null = null;
   private last = '';
   private stop = new AbortController();
-  private keepData: boolean;
+  private inDialog: boolean;
 
-  /** keepData leaves embedded pictures as they are, for signatures, which have nowhere to attach files. */
-  constructor(root: HTMLElement, pictures: Pictures, on: Events, keepData = false) {
-    this.keepData = keepData;
+  /** inDialog: a short text among other fields. Embedded pictures stay as they are, for there is nowhere to attach files, and Tab goes on to the next field. */
+  constructor(root: HTMLElement, pictures: Pictures, on: Events, inDialog = false) {
+    this.inDialog = inDialog;
     this.root = root; this.pictures = pictures; this.on = on;
     const listen = <K extends keyof HTMLElementEventMap>(type: K, fn: (e: HTMLElementEventMap[K]) => void) => root.addEventListener(type, fn, { signal: this.stop.signal });
-    listen('input', () => { this.settle(); this.on.change(); });
+    listen('input', () => { this.next = null; this.settle(); this.on.change(); });
+    listen('focus', () => this.resume());
     listen('keydown', e => this.key(e));
     listen('paste', e => this.paste(e));
     listen('dragstart', () => { this.dragging = true; });
@@ -80,7 +85,7 @@ export class RichText {
     for (const p of this.root.querySelectorAll(':scope > p')) if (!p.attributes.length && !p.textContent) { const d = document.createElement('div'); d.append(...p.childNodes); p.replaceWith(d); }
     const first = this.root.firstElementChild;
     if (!this.root.hasChildNodes() || first?.id === QUOTE || first?.id === SIGNATURE) this.root.insertAdjacentHTML('afterbegin', EMPTY);
-    for (const a of this.root.querySelectorAll('a')) a.title = `${a.href}\n${isMac ? 'Cmd' : 'Ctrl'}+click to follow the link`;
+    for (const a of this.root.querySelectorAll('a')) if (!/^(tel|sips?):/i.test(a.href)) a.title = `${a.href}\n${isMac ? 'Cmd' : 'Ctrl'}+click to follow the link`;
     this.storeEmbedded(this.root);
     void this.pictures.show(this.root);
   }
@@ -105,11 +110,19 @@ export class RichText {
     if (this.range && this.root.contains(this.range.commonAncestorContainer)) this.select(this.range);
   }
   exec(cmd: string, value?: string) {
+    if (cmd === 'removeFormat') this.next = null; // that goes for what was chosen for the next words, too
     this.restore();
     document.execCommand('styleWithCSS', false, 'true');
-    const ok = document.execCommand(cmd, false, value);
+    this.resume();
+    const ok = document.execCommand(cmd, false, value), s = getSelection();
+    if (TYPING.has(cmd) && s?.isCollapsed && s.anchorNode) (this.next ??= { node: s.anchorNode, offset: s.anchorOffset, chosen: new Map() }).chosen.set(cmd, value ?? document.queryCommandState(cmd));
     this.settle(); this.track();
     return ok;
+  }
+  private resume() {
+    const s = getSelection();
+    if (!this.next || !s?.isCollapsed || s.anchorNode !== this.next.node || s.anchorOffset !== this.next.offset) { this.next = null; return; }
+    for (const [cmd, v] of [...this.next.chosen]) if (typeof v === 'string') document.execCommand(cmd, false, v); else if (document.queryCommandState(cmd) !== v) document.execCommand(cmd);
   }
   setSize(pt: number) { this.size = pt; this.exec('fontSize', '7'); }
   /** Chromium only knows seven sizes; the largest is used as a marker and replaced with the real one. */
@@ -126,6 +139,7 @@ export class RichText {
     const s = getSelection();
     if (!s?.rangeCount || !this.root.contains(s.anchorNode)) return;
     this.range = s.getRangeAt(0).cloneRange();
+    if (this.next && (s.anchorNode !== this.next.node || s.anchorOffset !== this.next.offset || !s.isCollapsed)) this.next = null;
     const is = (c: string) => document.queryCommandState(c);
     const css = getComputedStyle(this.at() ?? this.root);
     const pending = document.queryCommandValue('fontSize') === '7' && this.size && this.range.collapsed ? this.size : 0;
@@ -181,7 +195,7 @@ export class RichText {
 
   /** Turn pictures written into the html itself into attachments; many mail programs won't show them otherwise. */
   private storeEmbedded(root: ParentNode) {
-    if (!this.keepData) for (const img of root.querySelectorAll('img')) {
+    if (!this.inDialog) for (const img of root.querySelectorAll('img')) {
       const src = img.getAttribute('src') ?? '', m = /^data:(image\/[a-z]+);base64,(.+)$/is.exec(src);
       if (!m || src === BLANK) continue;
       try {
@@ -208,7 +222,7 @@ export class RichText {
   private paste(e: ClipboardEvent) {
     const d = e.clipboardData;
     if (!d) return;
-    e.preventDefault(); e.stopPropagation();
+    e.preventDefault(); e.stopPropagation(); this.track();
     const files = [...d.files], html = d.getData('text/html');
     // A copied picture often comes with html that only points at the original; the file itself is better.
     const justPicture = files.some(f => f.type.startsWith('image/')) && !new DOMParser().parseFromString(html, 'text/html').body.textContent!.trim();
@@ -250,7 +264,7 @@ export class RichText {
     this.track();
     const k = e.key.toLowerCase();
     if (mod(e) && !e.altKey) {
-      const cmd = e.shiftKey ? { l: 'insertUnorderedList' }[k] : { l: 'justifyLeft', e: 'justifyCenter', r: 'justifyRight', ' ': 'removeFormat' }[k];
+      const cmd = e.shiftKey ? { l: 'insertUnorderedList' }[k] : { b: 'bold', i: 'italic', u: 'underline', l: 'justifyLeft', e: 'justifyCenter', r: 'justifyRight', ' ': 'removeFormat' }[k];
       if (cmd) { e.preventDefault(); this.exec(cmd); }
       else if (k === 'k') { e.preventDefault(); this.on.askLink(); }
       else if (e.shiftKey && (e.code === 'Period' || e.code === 'Comma')) { e.preventDefault(); this.setSize(nextSize(JSON.parse(this.last).size, e.code === 'Period' ? 1 : -1)); }
@@ -266,7 +280,7 @@ export class RichText {
       } else this.autoLink();
     }
   }
-  /** Tab indents a list, moves through a table, or types a tab. Shift+Tab elsewhere leaves the text. */
+  /** Tab indents a list, moves through a table, or types a tab. Shift+Tab elsewhere leaves the text, and in a dialog so does Tab. */
   private tab(e: KeyboardEvent) {
     const at = this.at(), cell = at?.closest('td, th'), item = at?.closest('li');
     if (item && this.root.contains(item)) { e.preventDefault(); this.exec(e.shiftKey ? 'outdent' : 'indent'); }
@@ -280,7 +294,7 @@ export class RichText {
         cell.parentElement!.after(row); this.on.change();
         this.select(rangeAt(row.firstElementChild!, 0));
       } else { const r = document.createRange(); r.selectNodeContents(cells[i]); if (!cells[i].textContent) r.collapse(true); this.select(r); }
-    } else if (!e.shiftKey) { e.preventDefault(); this.exec('insertText', '\t'); }
+    } else if (!e.shiftKey && !this.inDialog) { e.preventDefault(); this.exec('insertText', '\t'); }
   }
 }
 

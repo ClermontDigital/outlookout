@@ -1,6 +1,7 @@
+import { isShared } from '../shared/accounts.ts';
 import type { Rule, RuleInput } from '../shared/types.ts';
 import type { MailStore, MessageRec } from './store/mailstore.ts';
-import type { Row } from './store/db.ts';
+import { isDamage, isStorage, type Row } from './store/db.ts';
 
 const toRule = (r: Row): Rule => ({ id: r.id, name: r.name, enabled: !!r.enabled, position: r.position, stop: !!r.stop, conditions: JSON.parse(r.conditions), actions: JSON.parse(r.actions) });
 
@@ -22,7 +23,9 @@ export class Rules {
     return this.list().find(x => x.id === id)!;
   }
   delete(id: number) { this.store.db.run('DELETE FROM rules WHERE id=?', id); this.store.saveProfile(); }
-  get needBody() { return this.list().some(r => r.enabled && r.conditions.body); }
+  /** Whether new mail in this account has to wait for its contents: a rule looks at them, or takes them to another account. */
+  needBody(accountId: string) { return this.list().some(r => r.enabled && (r.conditions.body || this.away(r, accountId))); }
+  private away(r: Rule, accountId: string) { if (!r.actions.moveTo || r.actions.delete) return false; try { return this.store.folder(r.actions.moveTo).accountId !== accountId; } catch { return false; } }
 
   /** The folder it files mail in is gone, or in Deleted Items. Then the rule does nothing at all: half of it could mark mail as read that nobody will see. */
   private lost(r: Pick<Rule, 'actions'>): boolean {
@@ -45,28 +48,55 @@ export class Rules {
     const c = r.conditions, to = this.store.recipients(m.id);
     return any(c.from, `${m.fromName} ${m.fromAddr}`) && any(c.to, [...to.to, ...to.cc].map(a => `${a.name} ${a.address}`).join(' ')) && any(c.subject, m.subject) && any(c.body, body || m.preview) && (c.hasAttachment === undefined || c.hasAttachment === m.hasAttachments);
   }
-  private act(r: Rule, m: MessageRec): boolean {
+  private refused = new Set<string>();
+  /** All of it or none: half could mark mail as read that then stays where nobody expects it. */
+  private act(r: Rule, m: MessageRec, also?: () => void): boolean {
     const a = r.actions;
-    if (a.markRead) this.store.setRead([m.id], true, false);
-    if (a.flag) this.store.setFlag([m.id], 1);
-    if (a.category) this.store.setCategoriesOf([m.id], [...m.categories, a.category]);
-    if (a.delete) this.store.remove([m.id]);
-    else if (a.moveTo) try { this.store.move([m.id], a.moveTo); } catch { return false; }
-    return true;
+    try {
+      if (!m.content && this.away(r, m.accountId)) throw new Error('It hasn’t been downloaded, and without that it can’t go to another account.');
+      this.store.db.tx(() => {
+        also?.();
+        if (a.markRead) this.store.setRead([m.id], true, false);
+        if (a.flag) this.store.setFlag([m.id], 1);
+        if (a.category) this.store.setCategoriesOf([m.id], [...m.categories, a.category]);
+        if (a.delete) this.store.remove([m.id]);
+        else if (a.moveTo) this.store.move([m.id], a.moveTo);
+      });
+      return true;
+    } catch (e) {
+      if (isDamage(e) || isStorage(e)) throw e;
+      this.store.relabel([m.id]);
+      const said = `The rule “${r.name}” could not do its work with “${m.subject || 'a message without a subject'}”, so that is still where it was. ${(e as Error).message}`;
+      if (!this.refused.has(said)) { this.refused.add(said); this.store.vault.note('problem', said); }
+      return false;
+    }
   }
-  /** Returns the ids that are still where they arrived. */
-  apply(ids: number[], body = ''): number[] {
+  /** Returns the ids that are still where they arrived. also: what has to be written down together with it. */
+  apply(ids: number[], body = '', also?: () => void): number[] {
     const rules = this.working();
     if (!rules.length) return ids;
-    return this.store.aside(() => ids.filter(id => {
-      const folder = this.store.message(id)?.folderId;
-      for (const r of rules) { const m = this.store.message(id); if (!m) return false; if (this.matches(r, m, body)) { this.act(r, m); if (r.stop || r.actions.delete) break; } }
-      return this.store.message(id)?.folderId === folder;
+    return this.store.aside(() => ids.filter(first => {
+      const folder = this.store.message(first)?.folderId; let id = first;
+      for (const r of rules) {
+        const m = this.store.message(id); if (!m) return false;
+        if (!this.matches(r, m, body)) continue;
+        const away = this.away(r, m.accountId), done = this.act(r, m, also);
+        if (r.stop || r.actions.delete) break;
+        // In another account it is another message, and the rules after this one are about that. The old one is in Deleted Items.
+        if (away && done) id = this.store.db.get<{ id: number }>('SELECT MAX(id) id FROM messages WHERE folder_id=? AND content_hash=?', r.actions.moveTo!, m.content!.hash)?.id ?? id;
+      }
+      return this.store.message(first)?.folderId === folder;
     }));
+  }
+  /** Those a rule would take to another account, and that have to be downloaded for that. */
+  missing(id: number, folderId: number): number[] {
+    const r = this.list().find(x => x.id === id); if (!r || !this.away(r, this.store.folder(folderId).accountId)) return [];
+    return this.store.db.all<{ id: number }>('SELECT id FROM messages WHERE folder_id=? AND content_hash IS NULL', folderId).map(m => m.id).filter(mid => this.matches(r, this.store.message(mid)!, ''));
   }
   run(id: number, folderId: number): number {
     const r = this.list().find(x => x.id === id); if (!r) return 0;
     if (this.lost(r)) throw new Error(`The folder for “${r.name}” has been deleted. Choose another one first.`);
+    if (isShared(this.store.account(this.store.folder(folderId).accountId))) throw new Error('Your rules only sort your own mail. Other people work in this mailbox too.');
     return this.store.aside(() => {
       let n = 0;
       for (const { id: mid } of this.store.db.all<{ id: number }>('SELECT id FROM messages WHERE folder_id=?', folderId)) { const m = this.store.message(mid); if (m && this.matches(r, m, '') && this.act(r, m)) n++; }

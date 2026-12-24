@@ -36,3 +36,15 @@ test('300,000 messages fit a height the browser can lay out, exact at both ends 
   const small = new ScrollMap(5000, view);
   assert.ok(!small.scaled && small.toReal(1234) === 1234 && small.toScroll(9999) === 4200);
 });
+
+test('the messages of an open conversation have a height of their own, and everything still leads back to its place', () => {
+  // Today: rows 0-11, and the conversation on row 3 is open with 5 messages. Older: its first row is open with 2, its last with 3.
+  const layout = { total: 30, groups: [{ key: 'today', label: 'Today', count: 12, conversations: 7 }, { key: 'older', label: 'Older', count: 18, conversations: 13 }], opened: [{ row: 3, lines: 5 }, { row: 12, lines: 2 }, { row: 26, lines: 3 }] };
+  const g = new Geometry(layout, new Set(), ROW, HEAD, 28), child = (i: number) => (i > 3 && i < 9) || i === 13 || i === 14 || i > 26;
+  assert.equal(g.height, 20 * ROW + 10 * 28 + 2 * HEAD); let y = HEAD;
+  for (let i = 0; i < 30; i++) { if (i === 12) y += HEAD; assert.equal(g.yOf(i), y, `row ${i}`); assert.deepEqual([g.at(y), g.at(y + g.heightOf(i) - 1)], [{ row: i }, { row: i }]); assert.equal(g.heightOf(i), child(i) ? 28 : ROW); y += g.heightOf(i); }
+  assert.deepEqual(g.spots(0, g.height).filter(s => s.kind === 'row').map(s => s.index), Array.from({ length: 30 }, (_, i) => i));
+  for (let i = 0; i < 29; i++) { assert.deepEqual(g.step({ row: i }, 1), { row: i + 1 }); assert.deepEqual(g.step({ row: i + 1 }, -1), { row: i }); }
+  assert.deepEqual(g.blocks.filter(b => b.head).map(b => [b.key, b.shown]), [['today', 7], ['older', 13]]); assert.deepEqual([g.blocks[g.headOf(8)]!.key, g.blocks[g.headOf(29)]!.key], ['today', 'older']); assert.deepEqual([g.edge(-1), g.edge(1)], [{ row: 0 }, { row: 29 }]);
+  const shut = new Geometry(layout, new Set(['today']), ROW, HEAD, 28); assert.deepEqual(shut.step({ row: 12 }, -1), { head: 0 }); assert.equal(shut.yOf(12), 2 * HEAD); assert.equal(shut.yOf(13), 2 * HEAD + ROW); assert.equal(shut.blocks[0]!.shown, 7); assert.equal(shut.height, g.height - 7 * ROW - 5 * 28);
+});

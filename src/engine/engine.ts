@@ -1,22 +1,28 @@
 import type { EngineApi, Handlers } from '../shared/api.ts';
-import type { HealthStatus, OutlookoutEvent, MessageDetail, MessageQuery } from '../shared/types.ts';
+import { isShared, opensShared } from '../shared/accounts.ts';
+import { domainOf } from '../shared/people.ts';
+import type { Account, HealthStatus, OutlookoutEvent, MessageDetail, MessageQuery } from '../shared/types.ts';
 import { canOpen } from '../shared/unsafe.ts';
 import { Composer } from './compose.ts';
+import { Directory } from './directory.ts';
 import { Jobs } from './importers/index.ts';
 import { runVerify } from './importers/worker-client.ts';
 import { Invites, type Invitation } from './invites.ts';
 import { Manager } from './manager.ts';
 import { bodyDocument, esc, hasRemoteImages, parseMail, previewOf, summarize, together, textOf, type Parsed } from './mime.ts';
 import { Reminders } from './reminders.ts';
+import { Replies } from './replies.ts';
+import { mayOpen, openShared } from './shared.ts';
 import { isDamage, isStorage, trouble, type Row } from './store/db.ts';
 import { ContentAway, sha256 } from './store/content.ts';
 import { MailStore, type Change, type Secret } from './store/mailstore.ts';
 import { Pim } from './store/pim.ts';
 import { checkLogin, detect } from './sync/detect.ts';
-import { GRAPH_SCOPES, GraphProvider } from './sync/graph.ts';
+import { GraphProvider, type GraphOptions } from './sync/graph.ts';
+import { GraphHttp } from './sync/graph-http.ts';
 import { ImapProvider } from './sync/imap.ts';
 import { pause } from './sync/imap-line.ts';
-import { freshToken, GOOGLE_SCOPES, MICROSOFT_MAIL_SCOPES, signIn } from './sync/oauth.ts';
+import { covers, freshToken, GOOGLE_SCOPES, GRAPH_SCOPES_BEFORE, graphScopes, isPersonal, MICROSOFT_MAIL_SCOPES, PERMISSIONS, signIn, widen } from './sync/oauth.ts';
 
 export interface EngineOptions {
   dataDir: string; demo?: boolean; emit: (e: OutlookoutEvent) => void;
@@ -27,6 +33,8 @@ export interface EngineOptions {
   hung?: boolean;
   /** The app itself has just started, so nothing is open in any window yet. */
   fresh?: boolean;
+  /** For tests: a stand-in for Microsoft. */
+  graph?: Pick<GraphOptions, 'baseUrl' | 'endpoints'>;
 }
 const HOUR = 3_600_000;
 const BLOCKED = { test: (name: string) => !canOpen(name) };
@@ -42,12 +50,14 @@ export function createEngine(o: EngineOptions) {
   if (store.search.off) store.vault.note('problem', `Search is not available until Outlookout is started again. ${store.search.off}`);
 
   // ---- tell the windows what changed, at most a few times a second ---------------------------------
-  let pending: Change & { messages: number[] } = { messages: [] }, timer: NodeJS.Timeout | null = null, changes = 0;
+  let pending: Change & { messages: number[] } = { messages: [] }, timer: NodeJS.Timeout | null = null, changes = 0, regrouped = new Set<number>();
   const versions = new Map<number, number>();
-  const versionOf = (q: MessageQuery) => q.search?.trim() ? changes : (q.folder === 'inboxes' ? store.inboxes() : [q.folder]).reduce((n, f) => n + (versions.get(f) ?? 0), 0);
+  // What is shown from other folders can change in any of them.
+  const versionOf = (q: MessageQuery) => q.search?.trim() || q.conversations && q.others ? changes : (q.folder === 'inboxes' ? store.inboxes() : [q.folder]).reduce((n, f) => n + (versions.get(f) ?? 0), 0);
   const send = () => {
     timer = null; const c = pending; pending = { messages: [] };
     if (c.messages.length) o.emit({ type: 'messages', folderIds: [...new Set(c.messages)] });
+    if (regrouped.size) { o.emit({ type: 'conversations', folderIds: [...regrouped] }); regrouped = new Set(); }
     if (c.folders) o.emit({ type: 'folders' });
     if (c.accounts) o.emit({ type: 'accounts' });
     if (c.calendar) { o.emit({ type: 'calendar' }); remind(); }
@@ -55,7 +65,8 @@ export function createEngine(o: EngineOptions) {
     if (c.tasks) { o.emit({ type: 'tasks' }); remind(); }
   };
   store.onChange = c => {
-    if (c.messages?.length) { changes++; for (const f of new Set(c.messages)) versions.set(f, (versions.get(f) ?? 0) + 1); }
+    if (c.messages?.length || c.conversations?.length) { changes++; for (const f of new Set([...c.messages ?? [], ...c.conversations ?? []])) versions.set(f, (versions.get(f) ?? 0) + 1); }
+    for (const f of c.conversations ?? []) regrouped.add(f);
     if (c.body) o.emit({ type: 'body-ready', id: c.body });
     pending = { ...pending, ...Object.fromEntries(Object.entries(c).filter(([, v]) => v)), messages: [...pending.messages, ...(c.messages ?? [])] };
     timer ??= setTimeout(send, 120);
@@ -68,18 +79,29 @@ export function createEngine(o: EngineOptions) {
   const oauth = (provider: 'microsoft' | 'google') => {
     const s = store.settings(), clientId = appId(provider);
     if (!clientId) throw new Error(`Signing in with ${provider === 'microsoft' ? 'Microsoft' : 'Google'} needs to be set up once for this copy of Outlookout. Add the application ID under Options, Advanced.`);
-    return { provider, clientId, clientSecret: provider === 'google' ? s.googleClientSecret || undefined : undefined };
+    return { provider, clientId, clientSecret: provider === 'google' ? s.googleClientSecret || undefined : undefined, endpoints: provider === 'microsoft' ? o.graph?.endpoints : undefined };
   };
   const manager = new Manager({
     store, emit: o.emit, encrypt: o.encrypt, decrypt: o.decrypt, onFatal: fatal,
     makeProvider: async ctx => {
       const a = store.account(ctx.accountId);
-      if (a.kind === 'graph') return new GraphProvider(ctx, { clientId: oauth('microsoft').clientId });
+      if (a.kind === 'graph') return new GraphProvider(ctx, { ...o.graph, clientId: oauth('microsoft').clientId, mailbox: isShared(a) ? a.email : undefined });
       const auth = a.config.auth;
       return new ImapProvider(ctx, auth && auth !== 'password' ? { token: () => freshToken(ctx, { ...oauth(auth), scopes: auth === 'google' ? GOOGLE_SCOPES : MICROSOFT_MAIL_SCOPES }) } : {});
     },
   });
   store.onOp = id => manager.wake('ops', id);
+  /** Requests someone is waiting for, which don't queue behind the mail being downloaded. */
+  const graphs = new Map<string, GraphHttp>();
+  const graph = (id: string): GraphHttp => {
+    const a = store.account(id); if (a.kind !== 'graph') throw new Error('Only Microsoft 365 accounts can do that.');
+    const { clientId } = oauth('microsoft'), key = `${id} ${clientId}`;
+    let g = graphs.get(key); if (!g) graphs.set(key, g = new GraphHttp({ ...manager.secrets(id), signal: halt.signal }, { ...o.graph, clientId, mailbox: isShared(a) ? a.email : undefined }));
+    return g;
+  };
+  const microsoft = () => ({ ...oauth('microsoft'), scopes: GRAPH_SCOPES_BEFORE });
+  const directory = new Directory({ accounts: () => store.accounts(), can: id => Promise.resolve(api['accounts.can'](id, 'directory')), graph });
+  const replies = new Replies({ store, graph, emit: o.emit, signal: halt.signal, onFatal: fatal });
   const jobs = new Jobs(store, job => o.emit({ type: 'job', job }));
 
   // ---- background upkeep ----------------------------------------------------------------------------
@@ -121,8 +143,23 @@ export function createEngine(o: EngineOptions) {
   }
   /** What a removed account leaves in the search index, the backups and the index's free space. If it can't be done now, the next backup does it. */
   async function forget() { await store.search.compact(halt.signal); if (!stopping) await backup(); }
+  const grouping = () => ({ ready: store.grouping.ready, share: Math.floor(store.grouping.share * 100) / 100 });
+  let gathering = false, told = '';
+  /** Goes on putting conversations together, or clearing up after them. It rests about as long as it worked, so at least half of the time is for everything else. first: how long it may take before it first rests. */
+  async function gather(first?: number) {
+    if (gathering) return; gathering = true;
+    try {
+      for (let ms = first, more = true; more && !stopping; ms = undefined) {
+        const began = performance.now(), { ready } = store.grouping; more = store.gather(ms);
+        if (ready !== store.grouping.ready) store.onChange({ conversations: store.folders().map(f => f.id) });
+        const now = grouping(); if (JSON.stringify(now) !== told) { told = JSON.stringify(now); o.emit({ type: 'grouping', ...now }); }
+        if (more) await tick(Math.max(10, performance.now() - began));
+      }
+    } finally { gathering = false; }
+  }
   function begin() {
     every(1500, async () => { while (!stopping && await indexSome()) await tick(5); }, 500);
+    every(60_000, gather, 2000);
     every(HOUR, async () => { if (Date.now() - (store.vault.backups()[0]?.at ?? 0) > 6 * HOUR && store.stats().messages) await backup(); }, 3 * 60_000);
     every(24 * HOUR, () => store.tidy(), 20 * 60_000);
     every(60_000, async () => {
@@ -131,6 +168,7 @@ export function createEngine(o: EngineOptions) {
       if (!store.vault.restored && store.strangers().length) await (mending = putBack(() => {}).then(() => {}, e => { if (!isStorage(e)) throw e; }));
     }, 3000);
     every(15_000, remind, 3000);
+    every(60_000, () => replies.look(), 1500);
     void store.finishRemovals().then(async () => { if (store.kv('forget')) await forget(); }).catch(fatal);
     void store.finishLabels().catch(fatal);
     void (async () => { for (const id of leftovers) if (!stopping && composer.unfinished().includes(id)) await composer.close(id).catch(fatal); })();
@@ -212,8 +250,22 @@ export function createEngine(o: EngineOptions) {
   /** One at a time: starting again gives up on the one before. */
   const signingIn = () => { browser.abort(new Error('Signing in was started again.')); browser = new AbortController(); return AbortSignal.any([browser.signal, AbortSignal.timeout(5 * 60_000)]); };
 
+  /**
+   * What to ask for when somebody signs in again: everything they have allowed before too, or it would be lost. Except what shared
+   * mailboxes need, unless it is for one of those: an organisation may have taken that back, and then the whole sign-in would be
+   * refused. If it is still allowed, the shared mailboxes get it back by themselves.
+   */
+  const wanted = async (id: string, shared = false) => [...new Set([...graphScopes(store.account(id).email).split(' '), ...((await manager.secrets(id).secret().catch(() => ({} as Secret))).scopes ?? '').split(' ').filter(s => s && !PERMISSIONS.shared.includes(s)), ...(shared ? PERMISSIONS.shared : [])])].join(' ');
+
+  const shown = (a: Omit<Account, 'status'>): Account => { const calendar = store.calendarOf(a); return { ...a, status: manager.status(a.id), ...(calendar ? { calendar } : {}) }; };
+  /** The address of a new account mustn't be here already. */
+  const unused = (email: string) => {
+    const had = store.accounts().find(a => a.email.toLowerCase() === email.toLowerCase());
+    if (had) throw new Error(isShared(had) ? `${had.email} is open already as a shared mailbox. Remove that first if you want to sign in to it.` : 'That account is already set up.');
+  };
+
   const api: Handlers<EngineApi> = {
-    'accounts.list': () => store.accounts().map(a => ({ ...a, status: manager.status(a.id) })),
+    'accounts.list': () => store.accounts().map(shown),
     'accounts.detect': async email => {
       const d = await detect(email);
       if ((d.kind !== 'microsoft' && d.kind !== 'google') || appId(d.kind)) return d;
@@ -222,39 +274,73 @@ export function createEngine(o: EngineOptions) {
     },
     'accounts.addImap': async input => {
       const email = input.email.trim();
-      if (store.accounts().some(a => a.email.toLowerCase() === email.toLowerCase())) throw new Error('That account is already set up.');
+      unused(email);
       await checkLogin(input.config, input.password);
       const id = store.addAccount({ kind: 'imap', email, name: input.name.trim() || email, config: { ...input.config, auth: 'password' }, secret: await o.encrypt(JSON.stringify({ password: input.password } satisfies Secret)) });
       manager.add(id);
-      return { ...store.account(id), status: manager.status(id) };
+      return shown(store.account(id));
     },
     'accounts.addOAuth': async ({ provider, email, name }) => {
       const app = oauth(provider);
-      const r = await signIn({ ...app, scopes: provider === 'microsoft' ? GRAPH_SCOPES : GOOGLE_SCOPES, loginHint: email, openUrl: o.openUrl, signal: signingIn() });
-      if (store.accounts().some(a => a.email.toLowerCase() === r.email.toLowerCase())) throw new Error('That account is already set up.');
+      const r = await signIn({ ...app, scopes: provider === 'microsoft' ? graphScopes(email) : GOOGLE_SCOPES, loginHint: email, openUrl: o.openUrl, signal: signingIn() });
+      unused(r.email);
       const secret = await o.encrypt(JSON.stringify(r.secret));
       const google = { auth: 'google' as const, imap: { host: 'imap.gmail.com', port: 993, security: 'tls' as const, username: r.email }, smtp: { host: 'smtp.gmail.com', port: 465, security: 'tls' as const, username: r.email } };
       const id = store.addAccount({ kind: provider === 'microsoft' ? 'graph' : 'imap', email: r.email, name: name || r.name || r.email, config: provider === 'microsoft' ? { auth: 'microsoft' } : google, secret });
       manager.add(id);
-      return { ...store.account(id), status: manager.status(id) };
+      return shown(store.account(id));
     },
     'accounts.reauth': async (id, password) => {
-      const a = store.account(id);
+      const shared = isShared(store.account(id)), a = store.account(store.account(id).config.sharedFrom ?? id); id = a.id; // a shared mailbox is opened with somebody's own sign-in
       if (a.kind === 'imap' && (a.config.auth ?? 'password') === 'password') {
         if (!password) throw new Error('Enter your password.');
         await checkLogin(a.config, password);
         store.updateAccount(id, { secret: await o.encrypt(JSON.stringify({ password } satisfies Secret)) });
       } else {
         const provider = a.kind === 'graph' || a.config.auth === 'microsoft' ? 'microsoft' as const : 'google' as const;
-        const r = await signIn({ ...oauth(provider), scopes: a.kind === 'graph' ? GRAPH_SCOPES : provider === 'google' ? GOOGLE_SCOPES : MICROSOFT_MAIL_SCOPES, loginHint: a.email, openUrl: o.openUrl, signal: signingIn() });
+        const r = await signIn({ ...oauth(provider), scopes: a.kind === 'graph' ? await wanted(id, shared) : provider === 'google' ? GOOGLE_SCOPES : MICROSOFT_MAIL_SCOPES, loginHint: a.email, openUrl: o.openUrl, signal: signingIn() });
         if (r.email.toLowerCase() !== a.email.toLowerCase()) throw new Error(`You signed in as ${r.email}, but this account is ${a.email}.`);
         store.updateAccount(id, { secret: await o.encrypt(JSON.stringify(r.secret)) });
       }
-      manager.signedIn(id);
+      manager.signedIn(id); directory.forget(id);
+    },
+    'accounts.can': async (id, what) => {
+      if (what === 'directory' && directory.isInvented(id)) return 'yes';
+      const a = store.account(id); if (what === 'replies' && replies.here(a)) return 'yes';
+      if (o.demo && what === 'shared') return opensShared(a) ? 'yes' : 'no';
+      if (a.kind !== 'graph' || (what !== 'replies' && isPersonal(a.email)) || (what !== 'directory' && isShared(a))) return 'no'; // Microsoft lets nobody but an administrator set another mailbox's replies
+      if (!await widen(manager.secrets(id), microsoft(), PERMISSIONS[what])) return 'ask';
+      if (what === 'directory') directory.allowed(id);
+      return 'yes';
+    },
+    'accounts.allow': async (id, what) => {
+      const a = store.account(store.account(id).config.sharedFrom ?? id), asked = [...new Set([...(await wanted(a.id)).split(' '), ...PERMISSIONS[what]])].join(' ');
+      const r = await signIn({ ...oauth('microsoft'), scopes: asked, loginHint: a.email, openUrl: o.openUrl, signal: signingIn() });
+      if (r.email.toLowerCase() !== a.email.toLowerCase()) throw new Error(`You signed in as ${r.email}, but this account is ${a.email}.`);
+      store.updateAccount(a.id, { secret: await o.encrypt(JSON.stringify(r.secret)) });
+      manager.signedIn(a.id); directory.forget(a.id);
+      if (!covers(r.secret, microsoft(), PERMISSIONS[what])) throw new Error('Microsoft didn\'t give Outlookout that permission. Your organisation may not allow it. Ask your IT admin.');
+    },
+    'accounts.addShared': async (id, address, name) => {
+      const typed = address.trim(), check = (email: string) => mayOpen(store.account(id), email, store.accounts()), add = (kind: 'graph' | 'local', m: { email: string; name: string }) => store.addAccount({ kind, email: m.email, name: name?.trim() || m.name, config: { sharedFrom: id, sharedName: m.name } });
+      check(typed);
+      if (o.demo) return shown(store.account(await (await import('./demo.ts')).openSample(store, typed, m => add('local', m))));
+      const signal = signingIn();
+      if (!await widen(manager.secrets(id), microsoft(), PERMISSIONS.shared)) throw new Error('Microsoft needs your permission first before Outlookout can open shared mailboxes.');
+      const m = await openShared(mailbox => new GraphHttp({ ...manager.secrets(id), signal: AbortSignal.any([halt.signal, signal]) }, { ...o.graph, clientId: oauth('microsoft').clientId, mailbox }), typed).catch(e => { signal.throwIfAborted(); throw e; });
+      signal.throwIfAborted(); check(m.email); // a lot can have happened meanwhile
+      const made = add('graph', m); manager.add(made);
+      return shown(store.account(made));
     },
     'accounts.cancelSignIn': () => browser.abort(new Error('Signing in was cancelled.')),
     'accounts.update': (id, p) => store.updateAccount(id, { name: p.name?.trim() || undefined, position: p.position }),
-    'accounts.remove': async id => { if (store.account(id).kind === 'local') throw new Error('Mail stored on this computer can\'t be removed as an account.'); await manager.remove(id); await store.removeAccount(id); void forget().catch(fatal); },
+    'accounts.remove': async id => {
+      const a = store.account(id); if (a.kind === 'local' && !isShared(a)) throw new Error('Mail stored on this computer can\'t be removed as an account.');
+      const all = [id, ...store.accounts().filter(x => x.config.sharedFrom === id).map(x => x.id)]; // nothing else can open those
+      await Promise.all(all.map(x => manager.remove(x))); for (const k of graphs.keys()) if (all.includes(k.split(' ')[0]!)) graphs.delete(k);
+      directory.forget(id); await store.removeAccount(id); void forget().catch(fatal);
+    },
+    'accounts.unsaved': async id => { await composer.queued(); return store.unsaved(id, composer.unsaved()); },
 
     'folders.list': () => store.folders().map(({ id, accountId, parentId, name, role, total, unread, favorite, position }) => ({ id, accountId, parentId, name, role, total, unread, favorite, position, ...(role === 'trash' && store.flatTrash(accountId) ? { flat: true } : {}) })),
     'folders.create': (a, p, n) => store.createFolder(a, p, n), 'folders.rename': (id, n) => store.renameFolder(id, n), 'folders.move': (id, p) => store.moveFolder(id, p), 'folders.delete': id => store.deleteFolder(id),
@@ -262,11 +348,13 @@ export function createEngine(o: EngineOptions) {
 
     'messages.layout': q => { look(q); return searching(q, () => ({ ...store.layout(q), version: versionOf(q) })); }, 'messages.version': versionOf, 'messages.folders': ids => store.foldersOf(ids),
     'messages.page': (q, off, n) => searching(q, () => store.page(q, off, n)),
-    'messages.locate': (q, id) => searching(q, () => store.locate(q, id)),
+    'messages.locate': (q, id, head) => searching(q, () => store.locate(q, id, head)),
     'messages.ids': (q, off, n) => searching(q, () => store.ids(q, off, n)),
+    'messages.between': (q, from, to) => searching(q, () => { const [a, b] = [from, to].map(x => store.locate(q, x.id, x.head)) as [number, number]; return a < 0 || b < 0 ? [] : store.ids(q, Math.min(a, b), Math.abs(a - b) + 1); }), 'messages.still': (q, ids) => store.still(q, ids),
+    'messages.rows': ids => store.rows(ids), 'messages.grouping': grouping,
     'messages.get': async id => {
       const m = store.message(id); if (!m) return null;
-      const r = store.recipients(id), ob = store.db.get<Row>('SELECT state, error, send_after FROM outbox WHERE message_id=?', id);
+      const r = store.recipients(id), ob = store.db.get<Row>("SELECT state, error, send_after, json_extract(envelope,'$.unclear') unclear FROM outbox WHERE message_id=?", id);
       let p: Pick<MessageDetail, 'attachments' | 'hasRemoteImages' | 'invite'> | null = null, error: string | null = null;
       if (m.bodyState === 1) try {
         p = await parsed(id, p => {
@@ -277,12 +365,12 @@ export function createEngine(o: EngineOptions) {
       const trying = m.bodyState !== 1 && m.remoteId !== null && manager.fetchSoon(m.accountId, id), why = error ?? store.db.get<Row>('SELECT body_error e FROM messages WHERE id=?', id)?.e ?? undefined;
       const { remoteId: _r, uid: _u, messageId: _m, bodyState: _b, content: _c, ...row } = m;
       return { ...row, toList: r.to, ccList: r.cc, bccList: r.bcc, replyTo: r.replyTo, attachments: [], hasRemoteImages: false, invite: null, ...p,
-        body: p ? 'ready' : error || m.bodyState === 2 || why && !trying ? 'unavailable' : 'pending', bodyError: why,
-        outbox: ob ? { state: ob.state, error: ob.error ?? undefined, sendAfter: ob.send_after, sendAt: row.sendAt } : undefined } satisfies MessageDetail;
+        body: p ? 'ready' : error || m.bodyState === 2 || why && !trying ? 'unavailable' : 'pending', bodyError: why, onlyHere: store.onlyHere(id),
+        outbox: ob ? { state: ob.state, error: ob.error ?? undefined, sendAfter: ob.send_after, sendAt: row.sendAt, unclear: !!ob.unclear } : undefined } satisfies MessageDetail;
     },
     'messages.setRead': (ids, v, quiet) => store.setRead(ids, v, !quiet), 'messages.setFlag': (ids, f, when) => store.setFlag(ids, f, when), 'messages.setCategories': (ids, c) => store.setCategoriesOf(ids, c), 'messages.categorize': (ids, n) => store.categorize(ids, n),
     'messages.move': (ids, f) => store.move(ids, f), 'messages.copy': (ids, f) => store.copy(ids, f), 'messages.archive': ids => store.archive(ids), 'messages.junk': (ids, j) => store.junk(ids, j), 'messages.delete': (ids, p) => store.remove(ids, p),
-    'messages.undoable': () => store.undoable(), 'messages.undo': id => store.undo(id), 'messages.related': id => store.related(id),
+    'messages.undoable': () => store.undoable(), 'messages.undo': id => store.undo(id),
     'messages.source': async id => { const raw = store.raw(id); if (!raw) throw new Error('This message is still downloading. Try again in a moment.'); return raw.toString('utf8').slice(0, 5e6); },
 
     'compose.create': async i => { if (i.attach) await arrived(i.attach); return composer.create(i); }, 'compose.load': id => composer.load(id), 'compose.save': d => composer.save(d), 'compose.attach': (id, f) => composer.attach(id, f), 'compose.detach': (id, f) => composer.detach(id, f), 'compose.file': (id, f) => composer.attached(id, f),
@@ -299,7 +387,10 @@ export function createEngine(o: EngineOptions) {
     'body.print': async ids => { await arrived(ids); const docs: string[] = []; for (const id of ids) docs.push(await api['body.html'](id, { print: true })); return together(docs); },
     'body.part': async (id, cid) => { const f = composer.file(id, cid); if (f) return f; const p = await parsed(id, p => p.parts.find(x => x.cid === cid)); return p ? { mime: p.mime, data: p.data } : null; },
 
-    'contacts.list': s => pim.contacts(s), 'contacts.save': c => pim.saveContact(c), 'contacts.delete': id => pim.deleteContact(id), 'contacts.suggest': p => pim.suggest(p), 'groups.list': () => pim.groups(), 'groups.save': g => pim.saveGroup(g), 'groups.delete': id => pim.deleteGroup(id),
+    'contacts.list': s => pim.contacts(s), 'contacts.save': c => pim.saveContact(c), 'contacts.delete': id => pim.deleteContact(id), 'contacts.suggest': p => pim.suggest(p),
+    'directory.search': (text, id) => directory.search(text, id), 'directory.person': address => directory.person(address),
+    'replies.get': id => replies.get(id), 'replies.set': (id, r, seen) => replies.set(id, r, seen), 'replies.known': id => replies.known(id), 'replies.on': () => replies.on(),
+    'groups.list': () => pim.groups(), 'groups.save': g => pim.saveGroup(g), 'groups.delete': id => pim.deleteGroup(id),
     'events.range': (a, b) => pim.events(a, b), 'events.get': id => pim.getEvent(id), 'events.series': (id, following) => pim.eventSeries(id, following), 'events.search': text => pim.searchEvents(text),
     'events.save': (e, part) => pim.saveEvent(e, part), 'events.delete': (id, part) => pim.deleteEvent(id, part), 'events.restore': id => pim.restoreEvent(id), 'events.respond': (id, answer) => invites.answerEvent(id, answer),
     'invites.respond': async (messageId, answer) => {
@@ -308,9 +399,9 @@ export function createEngine(o: EngineOptions) {
     },
     'reminders.list': () => reminders.due(Date.now()), 'reminders.snooze': (keys, until) => { reminders.set(keys, until); remind(); }, 'reminders.dismiss': keys => { reminders.set(keys, null); remind(); },
     'tasks.list': () => pim.tasks(), 'tasks.save': t => pim.saveTask(t), 'tasks.delete': id => pim.deleteTask(id),
-    'rules.list': () => manager.rules.list(), 'rules.save': r => manager.rules.save(r), 'rules.delete': id => manager.rules.delete(id), 'rules.run': (id, f) => manager.rules.run(id, f),
+    'rules.list': () => manager.rules.list(), 'rules.save': r => manager.rules.save(r), 'rules.delete': id => manager.rules.delete(id), 'rules.run': async (id, f) => { await arrived(manager.rules.missing(id, f)); return manager.rules.run(id, f); },
     'categories.list': () => store.categories(), 'categories.save': c => store.setCategories(c),
-    'settings.get': () => store.settings(), 'settings.set': p => { const s = store.setSettings(p); o.emit({ type: 'settings', settings: s }); return s; },
+    'settings.get': () => store.settings(), 'settings.set': p => { const s = store.setSettings(p); if (p.conversations) void gather(60).catch(fatal); o.emit({ type: 'settings', settings: s }); return s; },
 
     'health.status': status,
     'health.check': async () => {
@@ -332,7 +423,7 @@ export function createEngine(o: EngineOptions) {
     },
     'health.backup': async () => { if (await backup() === 'ok') store.vault.note('ok', 'Backed up the mail index.'); return status(); },
     'import.start': (k, p) => jobs.startImport(k, p), 'export.start': (f, k, p) => jobs.startExport(f, k, p), 'jobs.cancel': id => jobs.cancel(id),
-    'sync.now': id => manager.wake('full', id),
+    'sync.now': id => { manager.wake('full', id); void replies.look(id, true).catch(fatal); },
   };
 
   return {
@@ -340,6 +431,7 @@ export function createEngine(o: EngineOptions) {
     /** Ready to answer when this returns. Anything a restored index is missing is put back while people carry on, and the servers come after that. */
     async start() {
       if (o.demo && !store.kv('demo')) { if (!store.vault.restored) await (await import('./demo.ts')).seedDemo(store); store.setKv('demo', '1'); }
+      if (o.demo) { const { COLLEAGUES, PEOPLE } = await import('./demo-content.ts'); directory.invent(domainOf(PEOPLE.me.address), COLLEAGUES); }
       if (store.vault.restored) mending = mend(); else begin();
     },
     async call(method: string, args: unknown[]): Promise<unknown> {
@@ -348,8 +440,10 @@ export function createEngine(o: EngineOptions) {
       try { return await fn(...args); } catch (e) { if (isDamage(e)) damaged(e); throw isStorage(e) ? new Error(trouble(e)) : e; }
     },
     async stop() {
-      stopping = true; halt.abort();
-      await Promise.all([manager.stop(), Promise.race([jobs.stop(), tick(3000)]), store.vault.halt(), mending?.catch(() => {}), Promise.race([Promise.all(closing), tick(2000)])]);
+      stopping = true;
+      // Mail and automatic replies that are on their way get a moment to arrive. Nothing would try those replies again next time.
+      const mail = manager.stop(); await Promise.race([replies.saved(), tick(4000)]); halt.abort();
+      await Promise.all([mail, Promise.race([jobs.stop(), tick(3000)]), store.vault.halt(), mending?.catch(() => {}), Promise.race([Promise.all(closing), tick(2000)])]);
       if (timer) clearTimeout(timer);
       store.close();
     },

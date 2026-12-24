@@ -5,6 +5,7 @@ import { Composer } from '../../src/engine/compose.ts';
 import { Manager } from '../../src/engine/manager.ts';
 import { buildMail, newMessageId, parseMail } from '../../src/engine/mime.ts';
 import { MailError } from '../../src/engine/provider.ts';
+import { sha256 } from '../../src/engine/store/content.ts';
 import type { OutlookoutEvent } from '../../src/shared/types.ts';
 import { GraphProvider } from '../../src/engine/sync/graph.ts';
 import { connect, type Connected } from '../support/graph-server.ts';
@@ -14,6 +15,11 @@ type Files = Parameters<typeof buildMail>[0]['files'];
 const mail = (files: Files = [], p: Partial<Parameters<typeof buildMail>[0]> = {}) => buildMail({ from: me, to: [{ name: 'Ann', address: 'ann@fabrikam.com' }], cc: [], bcc: [{ name: '', address: 'quiet@fabrikam.com' }], subject: 'Plans', html: '<p>Hello</p>', importance: 2, readReceipt: true, messageId: newMessageId(me.address), inReplyTo: '<first@fabrikam.com>', references: ['<first@fabrikam.com>'], files, ...p });
 const envelope = { from: me.address, to: ['ann@fabrikam.com', 'quiet@fabrikam.com'] };
 const uncertain = (e: any) => e instanceof MailError && e.kind === 'offline' && (e as any).uncertain === true;
+/** It has looked, and there is nothing to go by. */
+const unclear = (e: any) => uncertain(e) && e.unclear === true;
+const noted = (c: Connected, raw: Buffer) => `graph:${c.account}:sending:${sha256(raw).slice(0, 32)}`;
+/** As if the last try had been that long ago. */
+const later = (c: Connected, raw: Buffer, minutes: number) => { const [how, at] = c.store.kv(noted(c, raw))!.split(' '); assert.equal(how, 'direct'); c.store.setKv(noted(c, raw), `direct ${Number(at) - minutes * 60_000}`); };
 const until = async (done: () => unknown, what: string, ms = 15_000) => { for (const end = Date.now() + ms; !done();) { if (Date.now() > end) assert.fail(`Waited too long for ${what}`); await new Promise(r => setTimeout(r, 20)); } };
 const draftIn = (c: Connected, raw: Buffer) => { const f = c.store.role(c.account, 'drafts'); const id = c.store.insert(c.account, f.id, { subject: 'Plans', from: me, to: [], received: Date.now(), size: raw.length, isRead: true, flag: 0, isDraft: true, hasAttachments: false }); c.store.saveBodies([{ id, raw }]); return id; };
 
@@ -63,6 +69,8 @@ for (const [name, size] of [['small', 1000], ['large', 5 * MB]] as const) {
     const raw = await mail([{ name: 'f.bin', mime: 'application/octet-stream', data: randomBytes(size) }]);
     server.fail(last, 'drop');
     await assert.rejects(c.provider.send(raw, envelope), uncertain); assert.equal(server.delivered.length, 0);
+    // The draft of a large one is still there, so it hasn't gone. Of a small one nobody knows until a copy has had the time to appear.
+    if (size < MB) { await assert.rejects(c.provider.send(raw, envelope), unclear); assert.equal(server.delivered.length, 0); later(c, raw, 6); }
     await c.provider.send(raw, envelope); assert.equal(server.delivered.length, 1); assert.equal(server.in('drafts').length, 0);
   });
   test(`a ${name} message, lost answer and then no connection: says it isn't sure, and checks before trying again`, async t => {
@@ -74,6 +82,37 @@ for (const [name, size] of [['small', 1000], ['large', 5 * MB]] as const) {
     assert.deepEqual(await c.provider.send(raw, envelope), { savedToSent: true }); assert.equal(server.delivered.length, 1);
   });
 }
+
+for (const how of ['moved to Deleted Items', 'deleted for good'] as const) test(`a large message whose draft was ${how} on a phone isn’t taken for sent, and goes when the person says so`, async t => {
+  const c = await connect(t), { server } = c; await c.sync(); const raw = await mail([{ name: 'f.bin', mime: 'application/octet-stream', data: randomBytes(5 * MB) }]);
+  server.fail(/POST .*\/send$/, 'drop'); await assert.rejects(c.provider.send(raw, envelope), uncertain);
+  const { key } = server.in('drafts')[0]!; if (how === 'deleted for good') server.remove(key); else server.move(key, 'deleteditems');
+  await assert.rejects(c.provider.send(raw, envelope), unclear); assert.equal(server.delivered.length, 0);
+  assert.deepEqual(await c.provider.send(raw, { ...envelope, unclear: true }), { savedToSent: true });
+  assert.deepEqual([server.delivered.length, server.in('drafts').length, server.in('sentitems').length], [1, 0, 1]);
+});
+
+test('a small message with a draft of the same number in Deleted Items isn’t taken for sent', async t => {
+  const c = await connect(t), { server } = c; await c.sync(); const raw = await mail();
+  server.add('deleteditems', { subject: 'Plans', isDraft: true, internetMessageId: (await parseMail(raw)).messageId });
+  server.fail(/sendMail/, 'drop'); await assert.rejects(c.provider.send(raw, envelope), uncertain); await assert.rejects(c.provider.send(raw, envelope), unclear);
+  later(c, raw, 6); await c.provider.send(raw, envelope); assert.equal(server.delivered.length, 1);
+});
+
+test('the disk is full, or everything stops, just as a large message is put together again: it is never taken for sent', async t => {
+  const log = console.error; console.error = () => {}; t.after(() => { console.error = log; });
+  const full = () => { throw Object.assign(new Error('database or disk is full'), { code: 'ERR_SQLITE_ERROR', errcode: 13 }); };
+  const once = async (first: 'refused' | 'dropped', at: number): Promise<boolean> => {
+    const c = await connect(t), { server } = c, setKv = c.store.setKv.bind(c.store), raw = await mail([{ name: 'f.bin', mime: 'application/octet-stream', data: randomBytes(3.5 * MB) }]); await c.sync();
+    // One of the notes about it can't be written, counted from the moment its draft is ready.
+    let n = 0, on = false, hit = false; c.store.setKv = (k, v) => { if (k.includes(':sending:')) { if (on && ++n === at) { hit = true; full(); } if (first === 'refused' && v && !/^(part|drop|direct)/.test(v)) on = true; } setKv(k, v); };
+    server.fail(/POST .*\/send$/, first === 'refused' ? { status: 403, body: { error: { code: 'ErrorMessageSubmissionBlocked', message: 'blocked' } } } : 'drop');
+    const gone = () => server.delivered.length; await assert.rejects(c.provider.send(raw, envelope)); assert.equal(gone(), 0); on = true;
+    for (let i = 0; i < 4 && !gone(); i++) { const said = await c.provider.send(raw, envelope).then(() => true, () => false); assert.equal(said, gone() === 1, `${first}, note ${at}: says that it has gone exactly when it has`); c.reopen(); }
+    assert.deepEqual([gone(), server.in('drafts').length, server.delivered[0]!.files.length], [1, 0, 1], `${first}, note ${at}`); return hit;
+  };
+  for (const first of ['refused', 'dropped'] as const) { const hits = await Promise.all([1, 2, 3, 4, 5, 6, 7, 8].map(at => once(first, at))); assert.ok(hits[0] && hits[4] && !hits[7], `every note has had its turn: ${hits}`); }
+});
 
 test('trouble here after the server has taken a message never looks like a failed send', async t => {
   const c = await connect(t), { server } = c; await c.sync();

@@ -116,6 +116,38 @@ test('new mail: rules run first, then only what stayed in the inbox is announced
   const news = x.events.filter(e => e.type === 'new-mail'); assert.equal(news.length, 1); assert.deepEqual(news[0]!.type === 'new-mail' && news[0]!.messages.map(m => m.id), [ids[0]]);
 });
 
+test('a rule that looks at the text still does its work when Outlookout is closed before the text is here', async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'outlookout-rules-')); let there = false; const fetchBody = async (m: { subject: string }) => { if (!there) throw new MailError('offline', 'No connection'); return Buffer.from(`Subject: ${m.subject}\r\nContent-Type: text/html\r\n\r\n<p>${'word '.repeat(300)}</p><p>unsubscribe here</p>`); };
+  const x = setup(t, { fetchBody }, dir), inbox = x.store.role(x.id, 'inbox'), keep = x.store.createFolder(x.id, null, 'Newsletters');
+  x.manager.rules.save({ name: 'News', enabled: true, stop: false, conditions: { body: 'unsubscribe' }, actions: { moveTo: keep.id } });
+  x.manager.start(); await until(() => x.ctx()); const ids = x.store.upsert(inbox.id, [1, 2, 3, 4].map(incoming)); x.ctx().arrived(ids, inbox, false);
+  await new Promise(r => setTimeout(r, 100)); await x.manager.stop(); there = true;
+  // One was moved by the person, and of one the text has come but nothing else.
+  x.store.move([ids[1]!], x.store.role(x.id, 'archive').id); x.store.saveBodies([{ id: ids[2]!, raw: await fetchBody({ subject: 'Hello 3' }) }]); x.store.db.run('DELETE FROM messages WHERE id=?', ids[3]!);
+  const events: OutlookoutEvent[] = [], again = new Manager({ store: x.store, emit: e => events.push(e), encrypt: async s => s, decrypt: async s => s, onFatal: assert.ifError, makeProvider: async () => ({ sync: async () => {}, wait: (ms, signal) => new Promise(r => { const n = setTimeout(r, 200); signal.addEventListener('abort', () => { clearTimeout(n); r(); }); }), execute: async () => {}, fetchBody, send: async () => ({ savedToSent: false }), close: async () => {} }) }); t.after(() => again.stop());
+  const waits = () => x.store.db.all("SELECT key FROM kv WHERE key LIKE 'sort:%'").length; assert.equal(waits(), 4); again.start(); await until(() => !waits());
+  assert.deepEqual(x.store.messages(ids).map(m => [m.id, m.folderId]).sort(), [[ids[0], keep.id], [ids[1], x.store.role(x.id, 'archive').id], [ids[2], keep.id]]); assert.deepEqual(events.filter(e => e.type === 'new-mail'), []);
+});
+
+test('a rule is done with a message once, whatever goes wrong right after, and leaves alone what was deleted while it was being read', async t => {
+  const big = Buffer.from(`Subject: Hello\r\n\r\n${'unsubscribe here, or stay with us\r\n'.repeat(200_000)}`), x = setup(t, { fetchBody: async () => big }), inbox = x.store.role(x.id, 'inbox'), { store } = x, log = console.error; console.error = () => {}; t.after(() => { console.error = log; });
+  x.manager.rules.save({ name: 'News', enabled: true, stop: false, conditions: { body: 'unsubscribe' }, actions: { flag: true } }); x.manager.start(); await until(() => x.ctx());
+  const waits = () => store.db.all("SELECT key FROM kv WHERE key LIKE 'sort:%'").length, setKv = store.setKv.bind(store); let full = false;
+  const [a] = store.upsert(inbox.id, [incoming(1)]) as [number]; store.setFlag = (f => (ids: number[], ...rest: never[]) => { const r = f.call(store, ids, ...rest as []); full = true; return r; })(store.setFlag as (ids: number[], ...rest: never[]) => never) as never;
+  store.setKv = (k, v) => { if (full && k.startsWith('sort:')) throw Object.assign(new Error('database or disk is full'), { code: 'ERR_SQLITE_ERROR', errcode: 13 }); setKv(k, v); };
+  x.ctx().arrived([a], inbox, false); await until(() => store.message(a)!.flag === 1); await new Promise(r => setTimeout(r, 100)); assert.equal(waits(), 0, 'what it has done and that it has done it are one thing'); full = false;
+  const [b] = store.upsert(inbox.id, [incoming(2)]) as [number], save = store.saveBodies.bind(store); store.saveBodies = d => { save(d); queueMicrotask(() => { if (d.some(m => m.id === b)) store.remove([b]); }); };
+  x.ctx().arrived([b], inbox, false); await until(() => store.message(b)!.bodyState === 1 && !waits()); assert.deepEqual([store.message(b)!.flag, store.message(b)!.folderId], [0, store.role(x.id, 'trash').id]);
+});
+
+test('two rules for one message: when the first takes it to another account, the second is about it there', async t => {
+  const x = setup(t), inbox = x.store.role(x.id, 'inbox'), other = x.store.addAccount({ kind: 'imap', email: 'work@example.com', name: 'Work', config: {}, secret: '{}' }), there = x.store.role(other, 'inbox'), kept = x.store.createFolder(other, null, 'Kept');
+  const [id] = x.store.upsert(inbox.id, [incoming(1)]) as [number]; x.store.saveBodies([{ id, raw: Buffer.from('Subject: Hello 1\r\n\r\nhello') }]);
+  const rule = (name: string, actions: object) => x.manager.rules.save({ name, enabled: true, stop: false, conditions: { subject: 'hello' }, actions });
+  rule('1', { moveTo: there.id }); rule('2', { flag: true }); rule('3', { moveTo: kept.id }); assert.deepEqual(x.manager.rules.apply([id]), []);
+  const all = x.store.db.all<{ f: number; flag: number }>('SELECT folder_id f, flag FROM messages ORDER BY id').map(r => [r.f, r.flag]); assert.deepEqual(all, [[x.store.role(x.id, 'trash').id, 0], [kept.id, 1]]);
+});
+
 test('drafts: kept on close, an untouched reply is not, attachments and inline pictures survive reopening', async t => {
   const x = setup(t), inbox = x.store.role(x.id, 'inbox').id, drafts = x.store.role(x.id, 'drafts').id;
   const [src] = x.store.upsert(inbox, [incoming(1)]) as [number]; x.store.saveBodies([{ id: src, raw: Buffer.from('From: Ann <ann@example.com>\r\nTo: me@example.com, carl@example.com\r\nCc: Dee <dee@example.com>\r\nSubject: Re: Hello 1\r\nMessage-ID: <1@example.com>\r\nDate: Tue, 22 Dec 2026 10:00:00 +1000\r\nContent-Type: text/html\r\n\r\n<p onclick="x()">Hi</p><script>bad()</script>') }]);
@@ -138,4 +170,28 @@ test('a move the server refuses puts the message back once, with no duplicate', 
   x.store.archive([a]); assert.equal(x.store.message(a)!.folderId, archive); x.manager.start();
   await until(() => x.store.pendingOps(x.id) === 0); await until(() => x.store.message(a)!.folderId === inbox);
   assert.deepEqual([x.store.message(a)!.uid, x.store.folder(inbox).total, x.store.folder(archive).total], [5, 1, 0]);
+});
+
+test('a shared mailbox uses its owner\'s sign-in, and both see a renewed one', async t => {
+  const x = setup(t), owner = x.store.addAccount({ kind: 'graph', email: 'dana@contoso.com', name: 'Dana', config: {}, secret: '{"refreshToken":"r1"}' }), shared = x.store.addAccount({ kind: 'graph', email: 'info@contoso.com', name: 'Info', config: { sharedFrom: owner } });
+  const a = x.manager.secrets(owner), b = x.manager.secrets(shared);
+  assert.equal((await b.secret()).refreshToken, 'r1');
+  await b.saveSecret({ refreshToken: 'r2' }); assert.equal((await a.secret()).refreshToken, 'r2');
+  assert.deepEqual([x.store.encryptedSecret(owner), x.store.encryptedSecret(shared)], ['{"refreshToken":"r2"}', null], 'kept once, with the account it belongs to');
+  x.store.updateAccount(owner, { secret: '{"refreshToken":"r3"}' }); x.manager.signedIn(owner);
+  assert.equal((await b.secret()).refreshToken, 'r3');
+});
+
+test('a saved sign-in that can’t be read asks for a new one, and is still there for the next start', async t => {
+  let asked = 0, readable = false;
+  const x = setup(t), secret = () => x.store.encryptedSecret(x.id), before = secret();
+  const manager = new Manager({ store: x.store, emit: () => {}, encrypt: async s => s, onFatal: e => { throw e; },
+    decrypt: async s => { asked++; if (!readable) throw new Error('Your Mac didn’t let Outlookout read its saved sign-in.'); return s; },
+    makeProvider: async c => { await c.secret(); return { sync: async () => {}, wait: (_ms, signal) => new Promise(r => { signal.addEventListener('abort', () => r()); }), execute: async () => {}, fetchBody: async () => Buffer.from(''), send: async () => ({ savedToSent: false }), close: async () => {} } as Provider; } });
+  t.after(() => manager.stop()); manager.start();
+  await until(() => manager.status(x.id).state === 'auth');
+  assert.equal(manager.status(x.id).message, 'Your Mac didn’t let Outlookout read its saved sign-in.');
+  await new Promise(r => setTimeout(r, 1000)); assert.ok(asked <= 3, `each part of an account asks once, not again and again (${asked})`);
+  assert.equal(secret(), before, 'nothing was thrown away');
+  readable = true; manager.wake('full'); await until(() => manager.status(x.id).state === 'idle');
 });

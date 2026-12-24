@@ -1,5 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { Composer } from '../../src/engine/compose.ts';
 import { parseMail } from '../../src/engine/mime.ts';
 import { MailStore } from '../../src/engine/store/mailstore.ts';
@@ -128,6 +129,47 @@ test('an upload whose answer never came is found again, and a change made to it 
   assert.deepEqual([there(c), here(c)], [['v1 and more from the phone'], ['v1 and more from the phone']]);
   await write(composer, id, 'v2'); await composer.close(id); await settle(c);
   assert.deepEqual([there(c), here(c)], [['v2'], ['v2']]);
+});
+
+test('an upload whose answer never came, and the draft is changed again before the next try: only the newest version is left', async t => {
+  // Its answer is lost, or what comes right after it, or half of its files are up.
+  const cases: [string, RegExp, 'lose' | 'drop', boolean][] = [['the answer', /POST \/me\/messages$/, 'lose', false], ['what comes after', /\$batch/, 'drop', false], ['a large file', /PUT \/upload/, 'drop', true]];
+  for (const [what, match, how, large] of cases) for (const phone of [false, true]) {
+    const { c, composer, id } = await start(t);
+    if (large) { await composer.load(id); composer.attach(id, [{ name: 'big.bin', mime: 'application/octet-stream', data: randomBytes(4 * 2 ** 20) }]); }
+    await write(composer, id, 'v1'); c.server.fail(match, how, Infinity); await composer.close(id); await c.sync().catch(() => {}); c.server.faults = [];
+    const v1 = c.server.in('drafts').find(m => m.props.subject === 'v1')!; assert.ok(v1, `${what}: v1 got there`);
+    if (phone) c.server.write(v1.key, 'v1 from the phone', 'a long evening of writing');
+    await write(composer, id, 'v2'); await composer.close(id); await settle(c); await settle(c);
+    const left = phone ? ['v1 from the phone', 'v2'] : ['v2']; assert.deepEqual([there(c), here(c), there(c, 'deleteditems')], [left, left, large && !phone ? ['v1'] : []], `${what}${phone ? ', and it was changed on a phone' : ''}`);
+    assert.equal(notes(c).length, phone ? 1 : 0, notes(c).join()); if (phone) assert.match(notes(c)[0]!, /Both versions are in Drafts/);
+    if (large) assert.deepEqual(c.server.in('drafts').find(m => m.props.subject === 'v2')!.files.map(f => f.name), ['big.bin']); assert.match(String(await text(c, id)), /text of v2/);
+  }
+});
+
+test('a draft on its way up, and what a phone does with it meanwhile: sent from there it stays sent, and a file changed there stays changed', async t => {
+  const small = (name: string) => ({ name, mime: 'text/plain', data: Buffer.from(name) });
+  for (const [what, large] of [['sent', true], ['sent', false], ['without its file', false], ['with another file', false]] as const) {
+    const { c, composer, id } = await start(t); await composer.load(id); composer.attach(id, [large ? { name: 'prices.pdf', mime: 'application/pdf', data: randomBytes(4 * 2 ** 20) } : small('prices.pdf')]); await write(composer, id, 'v1');
+    c.server.fail(large ? /PUT \/upload/ : /POST \/me\/messages$/, large ? 'drop' : 'lose', Infinity); await composer.close(id); await c.sync().catch(() => {}); c.server.faults = [];
+    const v1 = c.server.in('drafts').find(m => m.props.subject === 'v1')!; if (what === 'sent') { c.server.change(v1.key, { isDraft: false }); c.server.move(v1.key, 'sentitems'); } else { v1.inside = []; v1.files = what === 'with another file' ? [{ ...small('new prices.pdf'), inline: false, cid: null } as never] : []; c.server.change(v1.key, {}); }
+    await write(composer, id, 'v2'); await composer.close(id); await settle(c); await settle(c);
+    assert.deepEqual([there(c), there(c, 'sentitems'), there(c, 'deleteditems')], what === 'sent' ? [['v2'], ['v1'], []] : [['v1', 'v2'], [], []], `${what} ${large}`); assert.equal(notes(c).length, what === 'sent' ? 0 : 1);
+  }
+});
+
+test('an upload whose answer never came, and then the draft is sent or thrown away: nothing of it is left', async t => {
+  for (const what of ['sent', 'thrown away'] as const) for (const phone of [false, true]) {
+    const { c, composer, id } = await start(t); await write(composer, id, 'v1'); c.server.fail(/POST \/me\/messages$/, 'lose'); await composer.close(id); await c.sync().catch(() => {}); const v1 = c.server.in('drafts').find(m => m.props.subject === 'v1')!; assert.ok(v1);
+    if (phone) c.server.write(v1.key, 'v1 from the phone', 'a long evening of writing');
+    if (what === 'sent') { await write(composer, id, 'v2'); await composer.send(id); } else { await composer.load(id); composer.discard(id); }
+    c.reopen(); await settle(c); await settle(c); assert.deepEqual([there(c), here(c)], phone ? [['v1 from the phone'], ['v1 from the phone']] : [[], []], `${what} ${phone}`); if (phone) assert.match(notes(c).join(), /also changed on another device/); else assert.deepEqual(notes(c), []);
+  }
+});
+
+test('a draft that can’t be read here any more keeps what had arrived of it', async t => {
+  const { c, composer, id } = await start(t); await write(composer, id, 'v1'); c.server.fail(/POST \/me\/messages$/, 'lose'); await composer.close(id); await c.sync().catch(() => {}); assert.deepEqual(there(c), ['v0', 'v1']);
+  const raw = c.store.raw.bind(c.store); c.store.raw = i => i === id ? null : raw(i); c.reopen(); await c.sync(); assert.deepEqual([there(c), there(c, 'deleteditems')], [['v0', 'v1'], []]);
 });
 
 test('sending or discarding a draft leaves what was written in it on a phone', async t => {

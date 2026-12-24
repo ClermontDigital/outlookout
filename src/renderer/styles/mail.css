@@ -24,7 +24,8 @@
 .mw-search-hints { position: absolute; z-index: 900; inset: calc(100% + 4px) 0 auto; padding: 4px; max-height: 60vh; overflow: auto; background: var(--ribbon-bg); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: 0 8px 24px rgb(0 0 0 / .22); -webkit-app-region: no-drag; }
 .mw-search-hints > div { display: flex; align-items: center; gap: 10px; min-height: 30px; padding: 0 10px; border-radius: var(--radius); } .mw-search-hints > [aria-selected=true] { background: var(--hover); } .mw-search-hints span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .mw-search-hints small { margin-left: auto; color: var(--text3); font-size: 12px; white-space: nowrap; } .mw-search-hints svg { flex: none; color: var(--text2); }
 
-.mw-engine-banner { grid-area: banner; display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 14px; background: var(--info-bg); border-bottom: 1px solid var(--info-border); }
+.mw-banners { grid-area: banner; min-width: 0; }
+.mw-engine-banner, .mw-replies-bar, .mw-update-bar { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 14px; background: var(--info-bg); border-bottom: 1px solid var(--info-border); } .mw-update-bar > :is(svg, button) { flex: none; }
 
 /* ---- app bar ------------------------------------------------------------------------------------- */
 .mw-app-bar { grid-area: rail; display: flex; flex-direction: column; gap: 4px; width: 48px; padding: 8px 4px; background: var(--rail-bg); color: var(--rail-fg); }
@@ -55,7 +56,7 @@
 .mw-folder-pane { position: relative; display: flex; flex-direction: column; background: var(--pane-bg); }
 .mw-folder-head { position: absolute; z-index: 1; top: 4px; right: 4px; } .mw-folder-head .icon-btn { min-width: 24px; height: 24px; color: var(--text3); }
 .mw-folder-tree { flex: 1; overflow: hidden auto; padding: 4px 4px 12px; } .mw-folder-tree > .btn { margin: 8px; }
-.mw-line { --line: 28px; display: flex; align-items: center; gap: 6px; height: var(--line); padding-right: 8px; border-radius: var(--radius); white-space: nowrap; outline-offset: -2px; }
+.mw-line { --line: 28px; display: flex; align-items: center; gap: 6px; height: var(--line); padding-right: 8px; border-radius: var(--radius); white-space: nowrap; outline-offset: -2px; scroll-margin: 8px 0; /* they come in from 8 pixels above, and are scrolled to meanwhile */ }
 :root[data-density=compact] .mw-line { --line: 24px; } :root[data-density=roomy] .mw-line { --line: 34px; }
 .mw-line > svg { flex: none; color: var(--text2); } .mw-line:hover { background: var(--hover); } .mw-line[aria-selected=true] { background: var(--selected-inactive); font-weight: 600; } .mw-folder-tree:focus-within .mw-line[aria-selected=true] { background: var(--selected); } .mw-line[aria-selected=true] > svg { color: var(--accent); }
 .mw-line.mw-top { font-weight: 600; margin-top: 8px; } .mw-line.mw-top:first-child { margin-top: 0; padding-right: 28px; }
@@ -100,6 +101,13 @@
 .mw-cols { flex: none; height: 28px; padding: 0 22px 0 14px; border-bottom: 1px solid var(--border); color: var(--text2); font-size: 12px; } .mw-cols > button { display: flex; align-items: center; gap: 4px; height: 100%; padding: 0; border: 0; background: none; } .mw-cols > button:hover { color: var(--text); } .mw-cols > .mw-c-size { justify-content: flex-end; }
 .mw-wide > .mw-c-marks { display: flex; gap: 3px; color: var(--text3); } .mw-wide > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .mw-wide b { font-weight: 400; } .mw-wide > .mw-c-size { text-align: right; } .mw-wide > :is(.mw-c-date, .mw-c-size) { font-size: 12px; color: var(--text2); } .mw-wide > .mw-c-subject { display: flex; align-items: center; gap: 8px; } .mw-c-subject > :first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; } .mw-wide .mw-c-cats { display: flex; flex: none; gap: 4px; }
 .mw-row.mw-wide.mw-unread :is(.mw-c-from, b) { font-weight: 600; } .mw-row.mw-wide.mw-unread b { color: var(--unread); }
+/* Conversations: every row leaves room for the arrow, and the messages of an open one stand further in, on one line each. */
+.mw-grouped > .mw-list-inner > .mw-row, .mw-cols.mw-grouped { padding-left: 24px; } .mw-row > .mw-twist { position: absolute; left: 3px; top: 0; width: 20px; } .mw-row > .mw-twist:hover { color: var(--text); }
+.mw-size { flex: none; min-width: 18px; padding: 0 5px; border-radius: 8px; background: color-mix(in srgb, var(--text3) 20%, transparent); color: var(--text); font-size: 11px; font-weight: 600; line-height: 16px; text-align: center; } .mw-news { flex: none; color: var(--unread); font-size: 12px; font-weight: 600; }
+.mw-row.mw-unread.mw-sel .mw-news { color: inherit; } .mw-lines > .mw-l2 > .mw-subject:has(+ .mw-news) { flex: 0 1 auto; } .mw-lines > .mw-l2 > .mw-news { margin-right: auto; }
+.mw-grouped > .mw-list-inner > .mw-within { padding-left: 38px; gap: 8px; font-size: 13px; } .mw-within > .mw-from { flex: 0 1 auto; max-width: 45%; } .mw-within > .mw-in { max-width: 30%; } .mw-within .mw-quick .icon-btn { height: 20px; }
+:root[data-density=compact] .mw-within { font-size: 12px; } .mw-grouped > .mw-list-inner > .mw-within.mw-wide { padding-left: 24px; gap: 10px; } .mw-within.mw-wide > .mw-c-from { padding-left: 14px; } .mw-wide > .mw-c-all { display: flex; align-items: center; gap: 6px; } .mw-c-all > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
 .mw-skeleton { align-content: center; display: grid; gap: 7px; } .mw-skeleton > i { height: 9px; width: 45%; border-radius: 4px; background: color-mix(in srgb, var(--text3) 18%, transparent); } .mw-skeleton > i:nth-child(2) { width: 80%; } .mw-skeleton > i:nth-child(3) { width: 65%; }
 .mw-empty { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 8px; padding: 24px; text-align: center; color: var(--text2); } .mw-empty > svg { color: var(--accent); margin-bottom: 8px; } .mw-empty strong { font: 600 18px/1.3 var(--font-brand); color: var(--text); } .mw-empty .btn { margin-top: 8px; }
 .mw-drag-ghost { position: fixed; top: -100px; max-width: 280px; padding: 6px 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: var(--radius); background: var(--accent); color: var(--accent-fg); font-weight: 600; }
@@ -140,7 +148,7 @@
 
 /* ---- status bar ---------------------------------------------------------------------------------- */
 .mw-status-bar { grid-area: status; display: flex; align-items: center; gap: 14px; padding: 0 10px; font-size: 12px; color: var(--text2); background: var(--rail-bg); color: var(--rail-fg); white-space: nowrap; } .mw-status-bar i { display: inline-block; width: 14px; }
-.mw-status-link { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; } .mw-status-text, .mw-status-alert { display: inline-flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; } .mw-status-alert { border: 0; background: none; text-decoration: underline; color: inherit; }
+.mw-status-link { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; } .mw-status-text, .mw-status-alert { display: inline-flex; align-items: center; gap: 5px; min-width: 0; & > svg { flex: none; } & > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; } } .mw-status-alert { border: 0; background: none; text-decoration: underline; color: inherit; }
 .mw-status-bar progress { width: 90px; height: 4px; accent-color: var(--rail-active); }
 .mw-zoom { display: flex; align-items: center; gap: 2px; } .mw-zoom button { display: grid; place-items: center; height: 20px; min-width: 20px; padding: 0 2px; border: 0; background: none; border-radius: 3px; } .mw-zoom button:hover { background: color-mix(in srgb, currentColor 14%, transparent); } .mw-zoom .mw-zoom-value { width: 40px; text-align: right; }
 .mw-zoom input { width: 100px; height: 16px; margin: 0; appearance: none; background: none; } .mw-zoom input::-webkit-slider-runnable-track { height: 2px; background: color-mix(in srgb, currentColor 45%, transparent); } .mw-zoom input::-webkit-slider-thumb { appearance: none; width: 6px; height: 12px; margin-top: -5px; border-radius: 2px; background: currentColor; }

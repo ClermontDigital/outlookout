@@ -11,8 +11,16 @@ export interface EngineApi {
   'accounts.reauth': (id: string, password?: string) => Promise<void>;
   /** The person closed the window instead of finishing in the browser. */
   'accounts.cancelSignIn': () => void;
+  /** Whether something works for an account. ask: once someone has allowed it with accounts.allow. no: not for this kind of account. */
+  'accounts.can': (id: string, what: T.Permission) => Promise<'yes' | 'ask' | 'no'>;
+  /** Opens the system browser to ask. Resolves once it has been allowed; rejects with a plain-language reason if it wasn't. */
+  'accounts.allow': (id: string, what: T.Permission) => Promise<void>;
+  /** Opens a mailbox that the person signed in to this account has been let into. */
+  'accounts.addShared': (accountId: string, email: string, name?: string) => Promise<T.Account>;
   'accounts.update': (id: string, patch: { name?: string; position?: number }) => void;
   'accounts.remove': (id: string) => Promise<void>;
+  /** What would be lost by removing it now, along with the shared mailboxes it opens: mail that hasn't been sent, drafts and messages that no server has (or not in their latest version), and other changes the server hasn't had yet. */
+  'accounts.unsaved': (id: string) => { mail: number; kept: number; changes: number };
 
   'folders.list': () => T.Folder[];
   'folders.create': (accountId: string, parentId: number | null, name: string) => T.Folder;
@@ -32,10 +40,17 @@ export interface EngineApi {
   'messages.version': (q: T.MessageQuery) => number;
   /** The folders these messages are in, each once. */
   'messages.folders': (ids: number[]) => number[];
-  /** Position of a message inside a query's result, or -1. */
-  'messages.locate': (q: T.MessageQuery, id: number) => number;
-  /** Ids for a contiguous range (shift-click, select all). */
+  /** Position of a message inside a query's result, or -1. head: of its conversation's own row, also when that is open. */
+  'messages.locate': (q: T.MessageQuery, id: number, head?: boolean | 'around') => number;
+  /** Ids for a contiguous range (shift-click, select all). A conversation's row stands for all its messages in this list. */
   'messages.ids': (q: T.MessageQuery, offset: number, limit: number) => number[];
+  /** The ids from one row to another, both included, wherever they are by now. head: the row of its conversation. None if one of the two has gone. */
+  'messages.between': (q: T.MessageQuery, from: { id: number; head: boolean }, to: { id: number; head: boolean }) => number[];
+  /** Those of these messages that are still in the folder the list is about. */
+  'messages.still': (q: T.MessageQuery, ids: number[]) => number[];
+  /** These messages by themselves, as rows of a list, newest first. */
+  'messages.rows': (ids: number[]) => T.MessageRow[];
+  'messages.grouping': () => { ready: boolean; share: number };
   'messages.get': (id: number) => Promise<T.MessageDetail | null>;
   /** quiet: an automatic change (opened long enough), so Undo skips over it. */
   'messages.setRead': (ids: number[], read: boolean, quiet?: boolean) => void;
@@ -55,7 +70,6 @@ export interface EngineApi {
   'messages.undoable': () => string | null;
   /** Takes back the last move, delete, read, flag or category change, or the one with this number. Returns what was undone. */
   'messages.undo': (id?: number) => { id: number; label: string } | null;
-  'messages.related': (id: number) => T.MessageRow[];
   'messages.source': (id: number) => Promise<string>;
 
   /** attach: messages to put in a new one as files. */
@@ -91,6 +105,20 @@ export interface EngineApi {
   'contacts.save': (c: T.ContactInput) => T.Contact;
   'contacts.delete': (id: number) => void;
   'contacts.suggest': (prefix: string) => T.Address[];
+  /** People in the organisation's directory whose names or address start with this, best first. Without an account: from all that have a directory,
+   *  and nobody when it can't be asked. With one: rejects with the reason, and no text gives the first of everyone, by name.
+   *  complete: false when there may be others, because there are too many or a directory couldn't be reached. Then nobody is "the only one". */
+  'directory.search': (text: string, accountId?: string) => Promise<{ people: T.DirectoryPerson[]; complete: boolean }>;
+  /** The one with this address, or null. */
+  'directory.person': (address: string) => Promise<T.DirectoryPerson | null>;
+  /** As the server has them now. */
+  'replies.get': (accountId: string) => Promise<T.AutomaticReplies>;
+  /** Resolves to what the server made of it, and only once it has: nothing is saved for later. Only what differs from seen, or else from what is known, is sent. null: all of it. */
+  'replies.set': (accountId: string, r: T.AutomaticReplies, seen?: T.AutomaticReplies | null) => Promise<T.AutomaticReplies>;
+  /** As they were when the server was last asked, without asking it now. null: never yet. */
+  'replies.known': (accountId: string) => T.AutomaticReplies | null;
+  /** The accounts that answer mail by themselves at the moment, as far as is known. */
+  'replies.on': () => string[];
   'groups.list': () => T.ContactGroup[];
   /** Without an id it is new. */
   'groups.save': (g: Omit<T.ContactGroup, 'id'> & { id?: number }) => T.ContactGroup;
@@ -179,6 +207,10 @@ export interface HostApi {
   /** Marks these words in the message on screen and shows the nth of them, counted from 0 and going round. No words clears the marks. */
   'host.findInMessage': (messageId: number, words: string, nth: number) => Promise<{ count: number; at: number } | null>;
   'host.showDataFolder': () => void;
+  'host.update': () => T.UpdateStatus;
+  'host.checkUpdate': () => Promise<T.UpdateStatus>;
+  /** Closes Outlookout the usual way, installs what is ready and starts it again. */
+  'host.installUpdate': () => void;
   'host.setTitleColors': (bg: string, fg: string, page: string) => void;
   'host.setDefaultMailApp': () => boolean;
   'host.setBadge': (unread: number) => void;

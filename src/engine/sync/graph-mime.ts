@@ -1,5 +1,5 @@
 import type { Address, FlagState, Importance } from '../../shared/types.ts';
-import { parseMail, type Part } from '../mime.ts';
+import { esc, parseMail, type Part } from '../mime.ts';
 
 interface Leaf { from: number; to: number; start: number; end: number; head: string }
 const field = (head: string, name: string) => new RegExp(`^${name}:[ \\t]*(.*)$`, 'im').exec(head)?.[1]?.trim() ?? '';
@@ -57,6 +57,12 @@ export async function split(raw: Buffer, limit: number): Promise<{ rest: Buffer;
 
 const person = (a: Address) => ({ emailAddress: { address: a.address, name: a.name || a.address } });
 export const fileJson = (p: Part) => ({ '@odata.type': '#microsoft.graph.fileAttachment', name: p.name, contentType: p.mime, contentBytes: p.data.toString('base64'), isInline: p.inline, ...(p.cid ? { contentId: p.cid } : {}) });
+/** Says in the message itself which of its files aren't kept with it. */
+export function without(message: Record<string, unknown>, files: Part[]) {
+  const b = message.body as { contentType: string; content: string }, html = b.contentType === 'html', said = `These files were sent with this message, but Microsoft 365 doesn’t let files this large be kept in a shared mailbox: ${files.map(f => `${f.name} (${(f.data.length / 2 ** 20).toFixed(1)} MB)`).join(', ')}.`;
+  const body = html ? /<body\b[^>]*>/i.exec(b.content) : null, at = body ? body.index + body[0].length : 0;
+  message.body = { ...b, content: `${b.content.slice(0, at)}${html ? `<p><i>${esc(said)}</i></p>` : `${said}\r\n\r\n`}${b.content.slice(at)}` };
+}
 export const importanceName = (i: Importance) => (['low', 'normal', 'high'] as const)[i];
 export const flagStatus = (f: FlagState) => ({ flagStatus: (['notFlagged', 'flagged', 'complete'] as const)[f] });
 

@@ -52,7 +52,7 @@ function useSettled(id: number | null) {
 
 export function ReadingPane() {
   const l = useMailList(), selection = useStore(s => s.selection), seconds = useStore(s => s.settings.markReadSeconds);
-  const id = selection.length === 1 ? selection[0]! : null, shown = useSettled(id), auto = l.auto;
+  const id = l.shown(selection), shown = useSettled(id), auto = l.auto;
   useEffect(() => {
     if (id === null || auto || seconds < 0) return;
     const t = setTimeout(() => {
@@ -63,7 +63,7 @@ export function ReadingPane() {
     }, seconds * 1000);
     return () => clearTimeout(t);
   }, [id, auto, seconds]);
-  if (selection.length > 1) return <Many n={selection.length} />;
+  if (selection.length > 1 && id === null) return <Many n={selection.length} />;
   if (id === null || shown === null) return <div className="mw-reading mw-none"><Icon name="mail" size={56} /><p>{l.total ? 'Select an item to read' : 'Nothing to read here'}</p></div>;
   return <Message id={shown} row={l.byId(shown)} />;
 }
@@ -79,7 +79,7 @@ function Many({ n }: { n: number }) {
       <Button icon={unread ? 'mail_read' : 'mail_unread'} onClick={() => act.setRead(t, unread)}>{unread ? 'Mark as read' : 'Mark as unread'}</Button>
       <Button icon="flag" onClick={e => openMenu(e.currentTarget, act.flagItems(t))}>Follow up</Button><Button icon="tag" onClick={e => openMenu(e.currentTarget, act.categoryItems(t))}>Categorize</Button>
     </div>
-    <button type="button" className="mw-link" onClick={() => { const f = get().focused; if (f !== null) set({ selection: [f] }); }}>Cancel selection</button>
+    <button type="button" className="mw-link" onClick={() => { const f = get().focused; if (list.q.conversations && list.cursor) void list.pick(list.cursor); else if (f !== null) set({ selection: [f] }); }}>Cancel selection</button>
   </div>;
 }
 
@@ -133,10 +133,10 @@ function Outbox({ m }: { m: MessageDetail }) {
   const recall = async () => { const d = await attempt(call('compose.recall', m.id)); if (d) void attempt(call('host.openCompose', d.id)); else if (d === null) toast('This message has already been sent.'); };
   const change = async () => { const at = await askWhen(o.sendAt); if (at !== null) { await attempt(call('compose.reschedule', m.id, at)); } };
   if (o.state === 'queued' && o.sendAt && o.sendAt > Date.now()) return <Bar icon="mail_clock">This message will be sent {whenText(o.sendAt)}. <button type="button" className="mw-link" onClick={() => void change()}>Change the time…</button> <button type="button" className="mw-link" onClick={() => void attempt(call('compose.reschedule', m.id, null))}>Send now</button> <button type="button" className="mw-link" onClick={() => void recall()}>Stop and edit</button></Bar>;
-  const text = o.state === 'sending' ? 'This message is being sent now.' : o.state === 'queued' ? (o.sendAfter > Date.now() ? `This message will be sent at ${clock(o.sendAfter)}.` : 'This message is waiting to be sent.')
-    : o.state === 'failed' ? `This message wasn't sent. ${o.error ?? ''}` : `The connection dropped while sending, so this may or may not have gone. Check Sent Items before trying again. ${o.error ?? ''}`;
+  const text = o.state === 'sending' ? 'This message is being sent now.' : o.state === 'queued' ? (o.error ? `This message is waiting to be sent. ${o.error}` : o.sendAfter > Date.now() ? `This message will be sent at ${clock(o.sendAfter)}.` : 'This message is waiting to be sent.')
+    : o.state === 'failed' ? `This message wasn't sent. ${o.error ?? ''}` : o.error ?? 'The connection dropped while sending, so this may or may not have gone. Check Sent Items before trying again.';
   return <Bar icon={o.state === 'failed' || o.state === 'uncertain' ? 'warning' : 'mail_clock'} tone={o.state === 'failed' ? 'danger' : undefined}>{text} {o.state !== 'sending' && <>
-    {o.state !== 'queued' && <><button type="button" className="mw-link" onClick={() => void attempt(call('compose.retry', m.id))}>Send again</button> </>}<button type="button" className="mw-link" onClick={() => void recall()}>Stop and edit</button></>}</Bar>;
+    {o.state !== 'queued' && <><button type="button" className="mw-link" onClick={() => void attempt(call('compose.retry', m.id))}>{o.unclear && o.state === 'uncertain' ? 'Send anyway' : 'Send again'}</button> </>}<button type="button" className="mw-link" onClick={() => void recall()}>Stop and edit</button></>}</Bar>;
 }
 
 const withPictures = new Set<number>();
@@ -186,6 +186,7 @@ export function Message({ id, row, onGone }: { id: number; row?: MessageRow; onG
       {m.flag === 2 && <Bar icon="checkmark">Follow-up completed. <button type="button" className="mw-link" onClick={() => act.setFlag(t, 0)}>Clear</button></Bar>}
       {junk && <Bar icon="shield">This message is in Junk Email, so pictures are blocked. <button type="button" className="mw-link" onClick={() => void act.junk(t, false)}>It's not junk</button></Bar>}
       {d?.outbox && <Outbox m={d} />}
+      {d?.onlyHere && <Bar icon="warning">{m.isDraft ? 'This draft' : 'This message'} couldn’t be saved on the server, so it’s only on this computer. {d.onlyHere}</Bar>}
       {d?.hasRemoteImages && !pictures && <Bar icon="image"><button type="button" className="mw-link" onClick={showPictures}>Click here to download pictures.</button> To protect your privacy, Outlookout didn't download the pictures in this message. {!junk && <button type="button" className="mw-link" onClick={() => void saveSettings({ remoteImages: 'always' })}>Always download pictures</button>}</Bar>}
       {d?.invite && d.invite.method !== 'REPLY' && <Invite m={d} />}
       {d && <Attachments m={d} />}

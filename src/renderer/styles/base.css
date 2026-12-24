@@ -35,7 +35,13 @@ input:focus, select:focus, textarea:focus { outline: 0; border-bottom: 2px solid
 .menu { position: fixed; z-index: 1000; min-width: 190px; max-width: 340px; max-height: calc(100vh - 8px); overflow: auto; padding: 4px; background: var(--ribbon-bg); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: 0 8px 24px rgb(0 0 0 / .22); }
 .menu-item { display: grid; grid-template-columns: 20px 1fr auto auto; gap: 8px; align-items: center; min-height: 30px; padding: 3px 10px 3px 6px; border-radius: var(--radius); outline: 0; }
 .menu-item:focus { background: var(--hover); } .menu-item[aria-disabled=true] { opacity: .45; } .menu-item.danger { color: var(--danger); } .menu-icon { display: grid; place-items: center; } .menu-key { color: var(--text3); font-size: 12px; } .menu-sep { height: 1px; margin: 4px 0; background: var(--border); }
-.menu-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .menu:has(.who-line) { max-width: 440px; } .menu-label small { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--text2); font-size: 12px; }
+
+/* What the directory says about someone, below what can be done with them */
+.about-person { display: grid; gap: 4px; max-width: 320px; padding: 0 10px; overflow-wrap: anywhere; } .about-person > .menu-sep { margin: 4px -10px; } .about-person > :last-child:not(.menu-sep) { margin-bottom: 8px; } .about-person > b { font-weight: 600; } .about-person > span { display: flex; align-items: baseline; gap: 8px; } .about-person svg { flex: none; align-self: center; color: var(--text2); } .about-person small { color: var(--text2); font-size: 12px; }
+
+/* What somebody does and their address, on one line. It is the first that gives way when there is too little room. */
+small > .who-line { display: flex; gap: 5px; min-width: 0; } .who-line > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .who-line > span:not(:last-child) { flex-shrink: 1000; } .who-line > span:last-child { white-space: normal; overflow-wrap: anywhere; } .who-line > i { flex: none; font-style: normal; }
 
 .dialog { padding: 0; max-width: calc(100vw - 32px); max-height: calc(100vh - 32px); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--ribbon-bg); color: var(--text); box-shadow: 0 16px 48px rgb(0 0 0 / .3); overflow: hidden; }
 .dialog[open] { display: flex; flex-direction: column; } .dialog::backdrop { background: rgb(0 0 0 / .35); }

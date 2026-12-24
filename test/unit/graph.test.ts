@@ -113,6 +113,17 @@ test('changed here and there at once: ours wins, theirs is not lost', async t =>
   assert.equal(server.messages.get(k)!.props.flag.flagStatus, 'flagged');
 });
 
+test('Microsoft says which messages belong together, whatever their subject and ids', async t => {
+  const c = await connect(t), { server } = c, talk = { conversationId: 'AAQkAD-talk=' };
+  const first = server.add('inbox', { ...talk, subject: 'Plans', receivedDateTime: ago(30) }), mine = server.add('sentitems', { ...talk, subject: 'Something else now', receivedDateTime: ago(20) }), other = server.add('inbox', { subject: 'Plans', receivedDateTime: ago(10) });
+  await c.sync();
+  const rows = () => c.store.page({ folder: c.folder('inbox').id, filter: 'all', sort: 'date', desc: true, conversations: true, others: true }, 0, 10).map(m => [m.id, m.conversation?.ids, m.conversation?.others]), id = (k: string) => c.msg(k)!.id;
+  assert.deepEqual(rows(), [[id(other), undefined, undefined], [id(first), undefined, undefined]], 'nobody has asked for conversations yet'); c.store.setSettings({ conversations: true }); while (c.store.gather());
+  assert.deepEqual(rows(), [[id(other), undefined, undefined], [id(first), [id(first)], 1]], 'but what Microsoft said is still known');
+  const answer = server.add('inbox', { ...talk, subject: 'RE: Plans' }); await c.sync();
+  assert.deepEqual(rows(), [[id(answer), [id(answer), id(first)], 1], [id(other), undefined, undefined]]); assert.ok(c.msg(mine));
+});
+
 test('the days of a follow-up go to Microsoft 365 and come from it, whatever time zone the mailbox is in', async t => {
   const c = await connect(t), { server } = c, k = server.add('inbox'), other = server.add('inbox'), local = (n: number) => new Date(2027, 2, n).getTime();
   const has = () => { const m = c.msg(k)!; return [m.flag, m.flagStart, m.flagDue]; }, sent = () => server.messages.get(k)!.props.flag;

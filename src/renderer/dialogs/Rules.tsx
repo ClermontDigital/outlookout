@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { ownAccounts } from '../../shared/accounts.ts';
 import type { MessageRow, Rule, RuleInput } from '../../shared/types.ts';
 import { call } from '../lib/api.ts';
 import { Icon } from '../lib/icons.tsx';
@@ -28,7 +29,7 @@ function describe(r: Edit): string {
 
 export function Rules({ fromMessage, onClose }: { fromMessage?: number | MessageRow; onClose: () => void }) {
   const [rules, setRules] = useState<Rule[] | null>(null), [editing, setEditing] = useState<Edit | null>(null), [note, setNote] = useState(''), [error, setError] = useState('');
-  const [runIn, setRunIn] = useState<number>(() => typeof get().query.folder === 'number' ? get().query.folder as number : get().folders.find(f => f.role === 'inbox')?.id ?? 0), [busy, setBusy] = useState(0);
+  const [runIn, setRunIn] = useState<number>(() => { const own = new Set(ownAccounts(get().accounts).map(a => a.id)), mine = get().folders.filter(f => own.has(f.accountId)); return (mine.find(f => f.id === get().query.folder) ?? mine.find(f => f.role === 'inbox'))?.id ?? 0; }), [busy, setBusy] = useState(0);
   const folders = useStore(s => s.folders), accounts = useStore(s => s.accounts);
   const load = () => call('rules.list').then(setRules, e => { setRules([]); setError((e as Error).message); });
   useEffect(() => {
@@ -50,7 +51,7 @@ export function Rules({ fromMessage, onClose }: { fromMessage?: number | Message
   return <Dialog title="Rules" width={680} onClose={onClose} footer={<Button primary onClick={onClose}>Done</Button>}>
     <p className="lead">Rules sort new mail as it arrives, from the top of the list down.</p>
     <div className="bar"><Button icon="add" onClick={() => setEditing(blank())}>New rule</Button>
-      {!!rules?.length && <label className="inline">Run now in <select value={runIn} onChange={e => setRunIn(Number(e.target.value))}>{accounts.map(a => <optgroup key={a.id} label={accountLabel(a)}>{flatten(folders, a.id).map(n => <option key={n.folder.id} value={n.folder.id}>{n.path}</option>)}</optgroup>)}</select></label>}</div>
+      {!!rules?.length && <label className="inline">Run now in <select value={runIn} onChange={e => setRunIn(Number(e.target.value))}>{ownAccounts(accounts).map(a => <optgroup key={a.id} label={accountLabel(a)}>{flatten(folders, a.id).map(n => <option key={n.folder.id} value={n.folder.id}>{n.path}</option>)}</optgroup>)}</select></label>}</div>
     {rules && !rules.length && <div className="empty"><Icon name="arrow_repeat_all" size={36} /><b>No rules yet</b><p>For example: move newsletters to a folder, or flag everything from your manager.</p></div>}
     <ul className="rule-list">{rules?.map((r, i) => <li key={r.id} className={r.enabled ? '' : 'off'}>
       <input type="checkbox" checked={r.enabled} aria-label={`Turn on ${r.name}`} onChange={e => void tryTo(() => save({ ...r, enabled: e.target.checked }))} />

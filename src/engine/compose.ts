@@ -1,4 +1,5 @@
-import type { Address, ComposeMode, Draft, DraftAttachment } from '../shared/types.ts';
+import { isShared, senderName } from '../shared/accounts.ts';
+import type { Account, Address, ComposeMode, Draft, DraftAttachment } from '../shared/types.ts';
 import { fileName } from '../shared/unsafe.ts';
 import { buildMail, esc, innerHtml, newMessageId, parseMail, previewOf, type Parsed, type Part } from './mime.ts';
 import { ContentDamaged, ContentMissing, sha256 } from './store/content.ts';
@@ -27,6 +28,12 @@ export class Composer {
 
   /** Drafts still in their working form. After a normal start these are left from windows that were open when the app stopped. */
   unfinished(): number[] { return this.store.db.all<{ id: number }>('SELECT message_id id FROM drafts WHERE message_id NOT IN (SELECT message_id FROM outbox)').map(r => r.id).filter(id => !this.live.has(id)); }
+  /** Those that say something no server has yet, whether they are open or not. */
+  unsaved(): number[] {
+    return this.store.db.all<{ id: number }>('SELECT message_id id FROM drafts WHERE message_id NOT IN (SELECT message_id FROM outbox)').map(r => r.id).filter(id => { const d = this.data(id)!; return !this.blank(id, d) && !(this.store.message(id)?.remoteId && d.base?.as === this.looks(id)); });
+  }
+  /** Nothing was typed in it. */
+  private blank(id: number, d: Data) { return !d.savedAt || (!d.to.length && !d.cc.length && !d.bcc.length && !d.subject && !this.files(id).length && !previewOf({ html: unsigned(d.html) } as Parsed)); }
   /** Everything that decides what the finished message looks like. */
   private stamp(id: number) { return JSON.stringify([{ ...this.data(id), base: undefined }, this.store.db.all('SELECT id FROM draft_files WHERE message_id=? ORDER BY id', id), this.store.message(id)?.accountId]); }
   /** The same whenever it was saved, to see whether anything was changed since it was opened. */
@@ -37,7 +44,7 @@ export class Composer {
   }
 
   /** "Me" is whoever the mailbox belongs to: another account in the app can be another person. Mail kept only on this computer doesn't say whose it is. */
-  private mine(accountId: string) { const all = this.store.accounts(), own = all.find(a => a.id === accountId)?.email; return new Set((own ? [own] : all.map(a => a.email)).map(e => e.toLowerCase()).filter(Boolean)); }
+  private mine(accountId: string) { const all = this.store.accounts(), own = all.find(a => a.id === accountId)?.email; return new Set((own ? [own] : all.filter(a => !isShared(a)).map(a => a.email)).map(e => e.toLowerCase()).filter(Boolean)); }
   private async source(id: number) {
     const m = this.store.message(id), raw = m && this.store.raw(id);
     if (!m || !raw) throw new Error('This message is still downloading. Try again in a moment.');
@@ -61,7 +68,7 @@ export class Composer {
   async create(input: CreateInput): Promise<Draft> {
     const { store } = this, s = store.settings();
     const src = input.sourceId !== undefined && input.mode !== 'new' ? await this.source(input.sourceId) : null;
-    const accounts = store.accounts();
+    const accounts = store.accounts().filter(a => !isShared(a));
     const accountId = input.accountId ?? src?.m.accountId ?? (accounts.find(a => a.kind !== 'local') ?? accounts[0]!).id;
     const d: Data = { mode: input.mode, sourceId: input.sourceId ?? null, to: input.to ?? [], cc: [], bcc: [], subject: '', html: '', importance: 1, readReceipt: false, savedAt: 0 };
     if (input.mailto) Object.assign(d, readMailto(input.mailto));
@@ -82,7 +89,7 @@ export class Composer {
     const files = src ? src.p.parts.filter(x => x.inline || input.mode === 'forward') : input.attach ? await this.messagesAsFiles(input.attach) : [];
     const refs = files.length ? store.content.put(files.map(f => ({ raw: f.data, origin: { account: accountId, folder: '', role: null, remoteId: null, received: Date.now(), isRead: true, flag: 0, kind: 'file' as const } }))) : [];
     const id = store.db.tx(() => {
-      const id = store.insert(accountId, drafts.id, { subject: d.subject, from: { name: account.name, address: account.email }, to: d.to, cc: d.cc, received: Date.now(), size: 0, isRead: true, flag: 0, isDraft: true, hasAttachments: files.some(f => !f.inline) });
+      const id = store.insert(accountId, drafts.id, { subject: d.subject, from: { name: senderName(account), address: account.email }, to: d.to, cc: d.cc, received: Date.now(), size: 0, isRead: true, flag: 0, isDraft: true, hasAttachments: files.some(f => !f.inline), beside: src?.m.accountId === accountId ? src.m.id : undefined });
       store.db.run('UPDATE messages SET body_state=1 WHERE id=?', id);
       store.db.run('INSERT INTO drafts VALUES(?,?)', id, JSON.stringify(d));
       files.forEach((f, i) => store.db.run('INSERT INTO draft_files(message_id,name,mime,size,cid,content_hash,content_shard) VALUES(?,?,?,?,?,?,?)', id, f.name, f.mime, f.size, f.inline ? f.cid : null, refs[i]!.hash, refs[i]!.shard));
@@ -101,10 +108,17 @@ export class Composer {
     return { html: d.html, text: '', parts, calendar: null, subject: d.subject, from: { name: '', address: '' }, to: d.to, cc: d.cc, bcc: d.bcc, replyTo: [], date: d.savedAt, messageId: null, inReplyTo: null, references: [], importance: d.importance, header: () => null };
   }
   private draft(id: number, { base: _, ...d }: Data): Draft { return { id, accountId: this.store.message(id)!.accountId, ...d, attachments: this.files(id) }; }
+  /** Where the server has a draft, or an earlier version from before it refused a later one, and what those say. */
+  private there(id: number, from: string[]) {
+    const { store } = this, m = store.message(id)!, older = m.remoteId ? undefined : store.refusal(id)?.older;
+    return older ? { remoteId: older.remoteId, at: { from: older.from, fromRemote: older.fromRemote, uid: older.uid, base: [...new Set([...from, ...older.base ?? []])] } } : { remoteId: m.remoteId, at: { from: m.folderId, fromRemote: store.folder(m.folderId).remoteId, uid: m.uid, base: from } };
+  }
   /** Have the server's copy of a draft taken down, unless it was changed on another device. */
   private takeDown(id: number, why: 'sent' | 'moved' | 'discarded', base = this.data(id)?.base) {
-    const { store } = this, m = store.message(id)!;
-    if (m.remoteId) store.queue(m.accountId, 'draft-delete', null, m.remoteId, { from: m.folderId, fromRemote: store.folder(m.folderId).remoteId, uid: m.uid, base: base?.from ?? this.versions(id), subject: m.subject, why });
+    const { store } = this, m = store.message(id)!, { remoteId, at } = this.there(id, base?.from ?? this.versions(id));
+    store.setKv(`refused:${id}`, null);
+    // An earlier version is a draft of its own in the list. Nobody asked to throw that away too.
+    if (remoteId && (m.remoteId || why !== 'discarded')) store.queue(m.accountId, 'draft-delete', null, remoteId, { ...at, subject: m.subject, why });
   }
   private versions(id: number): string[] {
     const waiting = this.store.db.all<{ p: string }>("SELECT payload p FROM ops WHERE message_id=? AND kind='draft'", id).flatMap(o => (JSON.parse(o.p).base ?? []) as string[]);
@@ -144,7 +158,8 @@ export class Composer {
         // The From account changed, so the draft belongs in that account's Drafts folder now.
         this.takeDown(input.id, 'moved');
         store.db.run("UPDATE drafts SET data=json_remove(data,'$.base') WHERE message_id=?", input.id);
-        store.db.run('UPDATE messages SET account_id=?, folder_id=?, remote_id=NULL, uid=NULL WHERE id=?', account.id, store.role(account.id, 'drafts').id, input.id);
+        store.threads.leave(input.id);
+        store.db.run('UPDATE messages SET account_id=?, folder_id=?, remote_id=NULL, uid=NULL, thread_key=NULL WHERE id=?', account.id, store.role(account.id, 'drafts').id, input.id);
       }
       this.list(input.id, d, account);
     });
@@ -153,9 +168,9 @@ export class Composer {
   }
 
   /** What the list of messages shows of it. */
-  private list(id: number, d: Data, account: { name: string; email: string }) {
+  private list(id: number, d: Data, account: Pick<Account, 'name' | 'email' | 'config'>) {
     const files = this.files(id);
-    this.store.db.run('UPDATE messages SET subject=?, from_name=?, from_addr=?, to_text=?, recipients=?, received=?, preview=?, importance=?, has_attachments=?, size=?, index_state=0 WHERE id=?', d.subject, account.name, account.email,
+    this.store.db.run('UPDATE messages SET subject=?, from_name=?, from_addr=?, to_text=?, recipients=?, received=?, preview=?, importance=?, has_attachments=?, size=?, index_state=0 WHERE id=?', d.subject, senderName(account), account.email,
       d.to.map(a => a.name || a.address).join('; '), JSON.stringify({ to: d.to, cc: d.cc, bcc: d.bcc, replyTo: [] }), d.savedAt, previewOf({ html: d.html } as Parsed), d.importance, Number(files.some(f => !f.cid)), d.html.length + files.reduce((n, f) => n + f.size, 0), id);
   }
 
@@ -183,8 +198,8 @@ export class Composer {
     const { store } = this, m = store.message(id)!, account = store.account(m.accountId);
     const files = store.db.all<Row>('SELECT * FROM draft_files WHERE message_id=? ORDER BY id', id).map(f => ({ name: f.name, mime: f.mime, cid: f.cid, data: this.content(f) }));
     let thread: { inReplyTo: string; references: string[] } | null = null;
-    if (d.sourceId && d.mode !== 'new') try { const { p } = await this.source(d.sourceId); if (p.messageId) thread = { inReplyTo: p.messageId, references: [...p.references, p.messageId].slice(-30) }; } catch { /* the original is gone; the reply still goes */ }
-    return buildMail({ ...d, from: { name: account.name, address: account.email }, files, messageId: newMessageId(account.email), ...(thread ?? {}), date, headers: final ? {} : { 'X-Outlookout-Draft': `${d.mode} ${d.sourceId ?? 0}` } });
+    if (d.sourceId && d.mode !== 'new') try { const { p } = await this.source(d.sourceId); if (p.messageId) thread = { inReplyTo: p.messageId, references: [...p.references.slice(0, 1), ...p.references.slice(1).slice(-28), p.messageId] }; } catch { /* the original is gone; the reply still goes */ }
+    return buildMail({ ...d, from: { name: senderName(account), address: account.email }, files, messageId: newMessageId(account.email), ...(thread ?? {}), date, headers: final ? {} : { 'X-Outlookout-Draft': `${d.mode} ${d.sourceId ?? 0}` } });
   }
   /** Replace the working copy with the finished message, in one step. */
   private settle(id: number, raw: Buffer, messageId: string | null, more: () => void) {
@@ -203,12 +218,11 @@ export class Composer {
     if (!d || !m || store.db.get('SELECT 1 FROM outbox WHERE message_id=?', id)) return;
     if (this.unchanged(id, d)) return;
     // Opened and closed without typing anything: there is nothing to keep.
-    const untouched = !d.savedAt || (!d.to.length && !d.cc.length && !d.bcc.length && !d.subject && !this.files(id).length && !previewOf({ html: unsigned(d.html) } as Parsed));
-    if (untouched) { this.discard(id); return; }
+    if (this.blank(id, d)) { this.discard(id); return; }
     const before = this.stamp(id), raw = await this.build(id, d, false), p = await parseMail(raw);
     if (this.live.has(id) || this.stamp(id) !== before || store.db.get('SELECT 1 FROM outbox WHERE message_id=?', id)) return;
     if (d.base?.newer) this.list(id, d, store.account(m.accountId)); // until now it showed what came from the other device
-    this.settle(id, raw, p.messageId, () => { const { remoteId, uid } = store.message(id)!; if (store.account(m.accountId).kind !== 'local') store.queue(m.accountId, 'draft', id, remoteId, { from: m.folderId, fromRemote: store.folder(m.folderId).remoteId, uid, base: d.base?.from ?? [] }); });
+    this.settle(id, raw, p.messageId, () => { const { remoteId, at } = this.there(id, d.base?.from ?? []); if (store.account(m.accountId).kind !== 'local') store.queue(m.accountId, 'draft', id, remoteId, at); });
     store.onChange({ messages: [m.folderId] });
   }
   /** Opened and closed as it was: what is saved already stays, here and on the server. False if there is something to save after all. */
@@ -263,7 +277,7 @@ export class Composer {
     const envelope: Envelope = { from: account.email, to: [...new Set(everyone.map(a => a.address))], ...(at === undefined ? {} : { sendAt: at }) };
     this.settle(id, raw, p.messageId, () => {
       this.takeDown(id, 'sent', d.base);
-      store.db.run('UPDATE messages SET folder_id=?, remote_id=NULL, uid=NULL, is_draft=0, is_read=1, received=?, thread_key=? WHERE id=?', outbox.id, Date.now(), p.references[0] ?? p.inReplyTo ?? p.messageId, id);
+      store.db.run('UPDATE messages SET folder_id=?, remote_id=NULL, uid=NULL, is_draft=0, is_read=1, received=? WHERE id=?', outbox.id, Date.now(), id);
       store.db.run('INSERT INTO outbox(message_id,account_id,state,send_after,envelope) VALUES(?,?,?,?,?)', id, m.accountId, 'queued', sendAfter, JSON.stringify({ ...envelope, mode: d.mode, sourceId: d.sourceId }));
     });
     this.live.delete(id);

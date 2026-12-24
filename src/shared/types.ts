@@ -20,11 +20,19 @@ export interface AccountConfig {
   smtp?: ServerConfig;
   /** How imap/smtp sign in. Graph accounts are always microsoft. */
   auth?: 'password' | 'microsoft' | 'google';
+  /** A shared mailbox: the account whose sign-in opens it. Its email is the mailbox's own address. */
+  sharedFrom?: string;
+  /** What the organisation calls a shared mailbox. Its mail goes out under that name, whatever somebody calls it here. */
+  sharedName?: string;
 }
+/** Things Microsoft 365 offers beyond mail. A person, or their administrator, may have to allow one before it works. */
+export type Permission = 'replies' | 'directory' | 'shared';
 
 export interface Account {
   id: string; kind: AccountKind; email: string; name: string;
   config: AccountConfig; status: AccountStatus; position: number;
+  /** Of a shared mailbox whose calendar can't be opened (none) or only be looked at (read). */
+  calendar?: 'none' | 'read';
 }
 
 export interface Folder {
@@ -47,6 +55,17 @@ export interface MessageRow {
   sendAt?: number;
   /** Follow-up: the days it starts and is due (their first moment), and when to remind. */
   flagStart: number | null; flagDue: number | null; remindAt: number | null;
+  /** In a list of conversations: this is the newest of several. */
+  conversation?: Conversation;
+  /** In a list of conversations: this is one of those in an open one. elsewhere: it is in another folder. */
+  within?: { id: number; elsewhere: boolean };
+}
+/** ids: its messages in this list, newest first. The counts are of those. others: how many more are in other folders. people: whoever is in it, there too, last one first. */
+export interface Conversation {
+  id: number; ids: number[]; others: number; people: string[]; open: boolean;
+  unread: number; attachments: number; important: number; categories: Record<string, number>;
+  /** Those with a flag, and those where the follow-up is done. */
+  flagged: number[]; done: number[];
 }
 export type FollowUp = Pick<MessageRow, 'flagStart' | 'flagDue' | 'remindAt'>;
 
@@ -58,10 +77,13 @@ export interface MessageDetail extends MessageRow {
   /** ready: body can be shown at outlookout://mail/<id>. pending: being downloaded, wait for a body-ready event. */
   body: 'ready' | 'pending' | 'unavailable';
   bodyError?: string;
+  /** Why this message is nowhere but on this computer, if the server wouldn't have it. */
+  onlyHere?: string;
   hasRemoteImages: boolean;
   invite: (InviteInfo & InviteState) | null;
   /** Set for messages waiting in the Outbox. */
-  outbox?: { state: 'queued' | 'sending' | 'failed' | 'uncertain'; error?: string; sendAfter: number; /** The moment somebody chose for it, rather than the short wait that lets you undo. */ sendAt?: number };
+  outbox?: { state: 'queued' | 'sending' | 'failed' | 'uncertain'; error?: string; sendAfter: number; /** The moment somebody chose for it, rather than the short wait that lets you undo. */ sendAt?: number;
+    /** The server was asked whether it has gone, and nobody can tell. */ unclear?: boolean };
 }
 
 /** Mail that hasn't left yet. */
@@ -79,11 +101,22 @@ export interface MessageQuery {
   scope?: 'folder' | 'account' | 'all';
   /** Also look in Junk Email and Deleted Items when searching a whole mailbox. */
   everywhere?: boolean;
+  /** One row for each conversation. Only together with sort 'date' and without a search; otherwise this and the next two change nothing. */
+  conversations?: boolean;
+  /** Also show what is in other folders of the same conversation, except in Junk Email and Deleted Items. */
+  others?: boolean;
+  /** The conversations that are open: each has a row for every message below its own. */
+  open?: number[];
+  /** A message that stays in the list of conversations though it no longer fits the filter, because it is being read. */
+  keep?: number;
 }
 
-export interface ListGroup { key: string; label: string; count: number }
+/** count: rows, those of opened conversations included. conversations: without them. */
+export interface ListGroup { key: string; label: string; count: number; conversations?: number }
 export interface ListLayout {
-  total: number; groups: ListGroup[];
+  total: number; groups: ListGroup[]; conversations?: number;
+  /** Which rows are followed by the messages of an open conversation, from the top down, and how many of those there are. */
+  opened?: { row: number; lines: number }[];
   /** What messages.version said when this was read. */
   version?: number;
   /** For a search: the words to mark, what wasn't understood, and how many more are in Junk Email and Deleted Items. */
@@ -108,6 +141,36 @@ export interface Contact {
 export type ContactInput = Omit<Contact, 'id'> & { id?: number };
 /** People who are written to together. Kept on this computer, for all accounts. */
 export interface ContactGroup { id: number; name: string; members: Address[] }
+
+/** Someone in the organisation's directory. What the organisation doesn't tell is empty. */
+export interface DirectoryPerson {
+  accountId: string; id: string; name: string; address: string; title: string; department: string; office: string; company: string;
+  phones: { label: string; number: string }[];
+}
+
+/** Out of office. */
+export interface AutomaticReplies {
+  /** scheduled: from start to end, and off again after that. Whether they go out right now: shared/replies.ts. */
+  status: 'off' | 'on' | 'scheduled'; start: number | null; end: number | null;
+  /** Who outside the organisation gets an answer. */
+  outsiders: 'none' | 'contacts' | 'all';
+  /** HTML. */
+  inside: string; outside: string;
+  /** Somebody's own account, with no organisation around it. There is one text, in inside, and everybody gets it. */
+  personal?: boolean;
+}
+
+/** Where a newer version of Outlookout stands. */
+export interface UpdateStatus {
+  /** off: switched off, or this copy can't, and then message says why. ready: installed when Outlookout closes. installing: about to close for it.
+   *  manual: there is one, but it has to be installed by hand. Without a version, it couldn't be found out for so long that somebody should look. */
+  state: 'off' | 'current' | 'checking' | 'downloading' | 'ready' | 'installing' | 'manual' | 'failed';
+  /** The newer one. */
+  version: string | null;
+  /** 0 to 1. */ progress: number | null;
+  /** Plain language: why, for failed, manual and off, and what to expect, for ready. */
+  message: string | null; checked: number | null;
+}
 
 export interface Attendee { name: string; address: string; response: 'none' | 'accepted' | 'tentative' | 'declined' | 'organizer' }
 
@@ -218,6 +281,10 @@ export interface Settings {
   signatureFor: Record<string, { new: string | null; reply: string | null }>;
   replyFont: string; replySize: number;
   weekStart: 0 | 1; workStart: number; workEnd: number;
+  /** The list shows conversations rather than single messages. With what belongs to them in other folders, or without. */
+  conversations: boolean; conversationsElsewhere: boolean;
+  /** Newer versions are looked for and downloaded by themselves, and installed when Outlookout closes. */
+  updates: boolean;
   microsoftClientId: string; googleClientId: string; googleClientSecret: string;
 }
 
@@ -263,12 +330,19 @@ export type OutlookoutEvent =
   | { type: 'folders' }
   | { type: 'accounts' }
   | { type: 'messages'; folderIds: number[] }
+  /** Nothing in these folders has changed but which messages belong together. */
+  | { type: 'conversations'; folderIds: number[] }
+  /** How far putting conversations together is, from 0 to 1. Until it's ready, lists have a row for each message. */
+  | { type: 'grouping'; ready: boolean; share: number }
   | { type: 'body-ready'; id: number }
   | { type: 'new-mail'; messages: MessageRow[] }
   | { type: 'settings'; settings: Settings }
   | { type: 'calendar' } | { type: 'contacts' } | { type: 'tasks' }
   | { type: 'job'; job: JobProgress }
   | { type: 'health' }
+  /** An account's automatic replies are different now. on: whether they go out at the moment. */
+  | { type: 'replies'; accountId: string; on: boolean }
+  | { type: 'update'; update: UpdateStatus }
   /** What is due now, soonest first. fresh: the keys of those that have only just come up. */
   | { type: 'reminders'; due: Reminder[]; fresh: string[] }
   | { type: 'engine'; state: 'ready' | 'restarting' | 'repairing'; message?: string }

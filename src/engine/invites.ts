@@ -125,6 +125,7 @@ export class Invites {
     const { store, pim } = this, a = store.account(m.accountId), { db } = store, now = this.state(m, i);
     if (now.since === 'cancelled' || i.main.cancelled) throw new Error('This meeting has been called off, so there is nothing to answer.');
     if (now.since === 'changed') throw new Error('A later message changed this meeting. Answer that one instead.');
+    pim.writable(a.id);
     const again = now.answer === answer, had = this.seen(a.id, i, i.main.date), latest = had && !newer(i.main, had as Edition) ? had as Edition : i.main, row = now.eventId === null ? null : pim.event(now.eventId);
     db.tx(() => {
       if (a.kind === 'graph') { if (now.eventId !== null && !again) pim.setAnswer(now.eventId, answer); }
@@ -146,6 +147,7 @@ export class Invites {
     const { store, pim } = this, r = pim.event(id); if (!r) throw new Error('That event no longer exists.');
     if (r.response === null) throw new Error('You called this meeting yourself, so there is nobody to answer.');
     if (r.cancelled) throw new Error('This meeting has been called off, so there is nothing to answer.');
+    pim.writable(r.account_id);
     const a = store.account(r.account_id), series = pim.getEvent(id)!.seriesId, m = series && r.kind !== 'master' ? pim.row('event', series) : null, i = { uid: meetingId(r.uid ?? m?.uid ?? ''), organizer: String(r.organizer).toLowerCase() };
     const date = m ? (m.rule ? dateOn(m, r.day ?? dayOf(m, r.start))?.start : null) ?? r.start as number : 0, had = i.uid ? this.seen(a.id, i, date) ?? this.seen(a.id, i, 0) : undefined;
     if (a.kind === 'graph' && !r.remote_id) throw new Error('This meeting is still on its way to Microsoft 365. Try again in a moment.');

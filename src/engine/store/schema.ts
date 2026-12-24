@@ -147,10 +147,40 @@ ALTER TABLE messages ADD COLUMN was_there INTEGER NOT NULL DEFAULT 0; -- 1: remo
 -- Given up on after one refusal, which may have passed since. body_state 2 is now only for what no server has.
 UPDATE messages SET body_state = 0 WHERE body_state = 2 AND remote_id IS NOT NULL;
 UPDATE messages SET was_there = 1 WHERE remote_id IS NULL AND id IN (SELECT message_id FROM ops WHERE kind = 'move') AND id NOT IN (SELECT message_id FROM ops WHERE kind IN ('append', 'draft') AND message_id IS NOT NULL);
+`, `
+-- thread_key is the first of a message's references, or what Microsoft calls the conversation. It is only read to work out conversations, one message after the other.
+DROP INDEX messages_thread;
+-- For the list of conversations. All of this is empty until someone looks at one: see grouping.ts, which has the triggers as well.
+-- The conversation every message is in: the number of the message it began with, or one below zero. With what a list says about it.
+CREATE TABLE grouped(
+  thread INTEGER NOT NULL, id INTEGER NOT NULL, folder_id INTEGER NOT NULL, received INTEGER NOT NULL, is_read INTEGER NOT NULL, flag INTEGER NOT NULL,
+  importance INTEGER NOT NULL, has_attachments INTEGER NOT NULL, categories TEXT NOT NULL, PRIMARY KEY(thread, id)) WITHOUT ROWID;
+CREATE UNIQUE INDEX grouped_id ON grouped(id);
+-- The conversations a Message-ID leads to, whether that message is here or was only mentioned. key: see threads.ts.
+CREATE TABLE names(key INTEGER PRIMARY KEY, thread INTEGER NOT NULL);
+CREATE INDEX names_thread ON names(thread);
+-- What the list shows, for every folder and filter (0 all, 1 unread, 2 flagged, 3 with attachments, 4 important): each conversation with its
+-- newest message there that fits, and how many do.
+CREATE TABLE conversations(
+  folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE, filter INTEGER NOT NULL, thread INTEGER NOT NULL,
+  received INTEGER NOT NULL, id INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY(folder_id, filter, thread)) WITHOUT ROWID;
+CREATE INDEX conversations_list ON conversations(folder_id, filter, received DESC, id DESC);
+CREATE TABLE conversation_counts(
+  folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE, filter INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY(folder_id, filter)) WITHOUT ROWID;
+
+-- Finding what a server has just numbered, among mail that has no number yet. Many messages can have the same Message-ID.
+CREATE INDEX messages_unnumbered ON messages(folder_id, message_id) WHERE remote_id IS NULL AND message_id IS NOT NULL;
 `];
 
 export function migrate(db: Db, to = MIGRATIONS.length) {
-  const from = Number(db.get('PRAGMA user_version')!.user_version);
+  let from = Number(db.get('PRAGMA user_version')!.user_version);
   if (from > MIGRATIONS.length) throw new Error('This mailbox was last used by a newer version of Outlookout. Please update Outlookout.');
+  // Unfinished builds of 0.2 kept conversations for everyone. Out with it, and on from where 0.1.0 was.
+  if (from === 6 && !db.get("SELECT 1 FROM sqlite_schema WHERE name='grouped'")) db.tx(() => {
+    for (const t of ['conversations_added', 'conversations_removed', 'messages_joined', 'messages_left', 'messages_rejoined', 'messages_marked']) db.exec(`DROP TRIGGER ${t}`);
+    db.exec(`DROP TABLE names; DROP TABLE conversations; DROP TABLE conversation_counts; DROP INDEX messages_conversation; DROP INDEX messages_unnumbered;
+      CREATE INDEX messages_thread ON messages(account_id, thread_key) WHERE thread_key IS NOT NULL; DELETE FROM kv WHERE key = 'threads'; PRAGMA user_version=5;`);
+    from = 5;
+  });
   for (let v = from; v < to; v++) db.tx(() => { db.exec(MIGRATIONS[v]!); db.exec(`PRAGMA user_version=${v + 1}`); });
 }

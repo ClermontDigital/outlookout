@@ -15,7 +15,9 @@ const folders = () => call<Folder[]>('folders.list'), folder = async (name: stri
 const line = async (name: string) => page.locator(`[data-key="f:${(await folder(name)).id}"]`);
 /** With the mouse alone. Playwright's dragTo may scroll the pane while the button is down, and then something else is under the pointer. */
 const drag = async (from: Locator, to: Locator) => {
+  await to.scrollIntoViewIfNeeded(); await from.scrollIntoViewIfNeeded(); // on a small screen not everything fits
   const [a, z] = await Promise.all([from, to].map(async l => { const r = await l.boundingBox(); assert.ok(r, 'both are on the screen'); return [r.x + r.width / 2, r.y + r.height / 2] as const; })) as [readonly [number, number], readonly [number, number]];
+  for (const [l, [x, y]] of [[from, a], [to, z]] as const) assert.ok(await l.evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)), [x, y] as const), 'and nothing is in front of them');
   await page.mouse.move(...a); await page.mouse.down(); await page.mouse.move(...z, { steps: 8 }); await page.waitForTimeout(80); await page.mouse.up();
 };
 /** Until the pane shows a folder inside another one, or at the top. The engine knows a moment sooner. */
@@ -30,7 +32,7 @@ const shot = async (name: string) => { if (process.env.OUTLOOKOUT_SHOTS) await p
 
 before(async () => {
   ({ app, page, data } = await launch()); page.setDefaultTimeout(60_000); page.on('pageerror', e => problems.push(e.message));
-  await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 60_000 }); await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1440, 900));
+  await page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 60_000 }); await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('view=main'))!.setContentSize(1440, 900));
 });
 after(async () => { await app?.close(); if (data) rmSync(data, { recursive: true, force: true }); });
 
@@ -49,7 +51,7 @@ test('deleting a folder says what is in it, moves all of it to Deleted Items, an
 
 test('what will be gone for good is counted when asking, not taken from what the window last heard', async () => {
   const { id } = await call<Folder>('folders.create', (await folder('Inbox')).accountId, null, 'Short-lived'); await (await line('Short-lived')).waitFor();
-  const hold = (on: boolean) => app.evaluate(({ BrowserWindow }, on) => { const c = BrowserWindow.getAllWindows()[0]!.webContents as Electron.WebContents & { real?: Electron.WebContents['send'] }; c.real ??= c.send; c.send = on ? (channel, ...a) => { if ((a[0] as { type?: string })?.type !== 'folders') c.real!.call(c, channel, ...a); } : c.real; }, on);
+  const hold = (on: boolean) => app.evaluate(({ BrowserWindow }, on) => { const c = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('view=main'))!.webContents as Electron.WebContents & { real?: Electron.WebContents['send'] }; c.real ??= c.send; c.send = on ? (channel, ...a) => { if ((a[0] as { type?: string })?.type !== 'folders') c.real!.call(c, channel, ...a); } : c.real; }, on);
   await hold(true);
   try { await call('folders.delete', id); const asked = answer(false); await (await line('Deleted Items')).click({ button: 'right' }); await page.getByRole('menuitem', { name: 'Empty folder' }).click(); assert.match(await asked, /\n1 folder and \d+ messages? will be gone for good/); }
   finally { await hold(false); await call('folders.delete', id); }
