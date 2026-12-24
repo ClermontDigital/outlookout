@@ -247,7 +247,7 @@ export class MailStore {
       this.dropContent(rows.filter(r => r.h).map(r => ({ hash: r.h, shard: r.s })));
       await tick();
     }
-    this.db.tx(() => { this.db.run('DELETE FROM accounts WHERE id=?', id); this.db.run('DELETE FROM departed WHERE account_id=?', id); this.db.run('DELETE FROM kv WHERE key LIKE ? OR key=?', `graph:${id}:%`, `flat-trash:${id}`); this.db.run("DELETE FROM kv WHERE key LIKE 'refused:%' AND CAST(substr(key,9) AS INTEGER) NOT IN (SELECT id FROM messages)"); this.setKv('forget', '1'); });
+    this.db.tx(() => { this.db.run('DELETE FROM accounts WHERE id=?', id); this.db.run('DELETE FROM departed WHERE account_id=?', id); this.db.run('DELETE FROM kv WHERE key LIKE ? OR key LIKE ? OR key=?', `graph:${id}:%`, `sort:${id}:%`, `flat-trash:${id}`); this.db.run("DELETE FROM kv WHERE key LIKE 'refused:%' AND CAST(substr(key,9) AS INTEGER) NOT IN (SELECT id FROM messages)"); this.setKv('forget', '1'); });
     if (email) this.vault.forget(email);
     this.saveProfile();
     this.onChange({ calendar: true, contacts: true, tasks: true });

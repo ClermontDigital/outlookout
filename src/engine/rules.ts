@@ -74,10 +74,17 @@ export class Rules {
   apply(ids: number[], body = ''): number[] {
     const rules = this.working();
     if (!rules.length) return ids;
-    return this.store.aside(() => ids.filter(id => {
-      const folder = this.store.message(id)?.folderId;
-      for (const r of rules) { const m = this.store.message(id); if (!m) return false; if (this.matches(r, m, body)) { this.act(r, m); if (r.stop || r.actions.delete) break; } }
-      return this.store.message(id)?.folderId === folder;
+    return this.store.aside(() => ids.filter(first => {
+      const folder = this.store.message(first)?.folderId; let id = first;
+      for (const r of rules) {
+        const m = this.store.message(id); if (!m) return false;
+        if (!this.matches(r, m, body)) continue;
+        const away = this.away(r, m.accountId), done = this.act(r, m);
+        if (r.stop || r.actions.delete) break;
+        // In another account it is another message, and the rules after this one are about that. The old one is in Deleted Items.
+        if (away && done) id = this.store.db.get<{ id: number }>('SELECT MAX(id) id FROM messages WHERE folder_id=? AND content_hash=?', r.actions.moveTo!, m.content!.hash)?.id ?? id;
+      }
+      return this.store.message(first)?.folderId === folder;
     }));
   }
   /** Those a rule would take to another account, and that have to be downloaded for that. */

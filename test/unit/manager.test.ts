@@ -116,6 +116,27 @@ test('new mail: rules run first, then only what stayed in the inbox is announced
   const news = x.events.filter(e => e.type === 'new-mail'); assert.equal(news.length, 1); assert.deepEqual(news[0]!.type === 'new-mail' && news[0]!.messages.map(m => m.id), [ids[0]]);
 });
 
+test('a rule that looks at the text still does its work when Outlookout is closed before the text is here', async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'outlookout-rules-')); let there = false; const fetchBody = async (m: { subject: string }) => { if (!there) throw new MailError('offline', 'No connection'); return Buffer.from(`Subject: ${m.subject}\r\n\r\nunsubscribe here`); };
+  const x = setup(t, { fetchBody }, dir), inbox = x.store.role(x.id, 'inbox'), keep = x.store.createFolder(x.id, null, 'Newsletters');
+  x.manager.rules.save({ name: 'News', enabled: true, stop: false, conditions: { body: 'unsubscribe' }, actions: { moveTo: keep.id } });
+  x.manager.start(); await until(() => x.ctx()); const ids = x.store.upsert(inbox.id, [1, 2, 3, 4].map(incoming)); x.ctx().arrived(ids, inbox, false);
+  await new Promise(r => setTimeout(r, 100)); await x.manager.stop(); there = true;
+  // One was moved by the person, and of one the text has come but nothing else.
+  x.store.move([ids[1]!], x.store.role(x.id, 'archive').id); x.store.saveBodies([{ id: ids[2]!, raw: await fetchBody({ subject: 'Hello 3' }) }]); x.store.db.run('DELETE FROM messages WHERE id=?', ids[3]!);
+  const events: OutlookoutEvent[] = [], again = new Manager({ store: x.store, emit: e => events.push(e), encrypt: async s => s, decrypt: async s => s, onFatal: assert.ifError, makeProvider: async () => ({ sync: async () => {}, wait: (ms, signal) => new Promise(r => { const n = setTimeout(r, 200); signal.addEventListener('abort', () => { clearTimeout(n); r(); }); }), execute: async () => {}, fetchBody, send: async () => ({ savedToSent: false }), close: async () => {} }) }); t.after(() => again.stop());
+  const waits = () => x.store.db.all("SELECT key FROM kv WHERE key LIKE 'sort:%'").length; assert.equal(waits(), 4); again.start(); await until(() => !waits());
+  assert.deepEqual(x.store.messages(ids).map(m => [m.id, m.folderId]).sort(), [[ids[0], keep.id], [ids[1], x.store.role(x.id, 'archive').id], [ids[2], keep.id]]); assert.deepEqual(events.filter(e => e.type === 'new-mail'), []);
+});
+
+test('two rules for one message: when the first takes it to another account, the second is about it there', async t => {
+  const x = setup(t), inbox = x.store.role(x.id, 'inbox'), other = x.store.addAccount({ kind: 'imap', email: 'work@example.com', name: 'Work', config: {}, secret: '{}' }), there = x.store.role(other, 'inbox'), kept = x.store.createFolder(other, null, 'Kept');
+  const [id] = x.store.upsert(inbox.id, [incoming(1)]) as [number]; x.store.saveBodies([{ id, raw: Buffer.from('Subject: Hello 1\r\n\r\nhello') }]);
+  const rule = (name: string, actions: object) => x.manager.rules.save({ name, enabled: true, stop: false, conditions: { subject: 'hello' }, actions });
+  rule('1', { moveTo: there.id }); rule('2', { flag: true }); rule('3', { moveTo: kept.id }); assert.deepEqual(x.manager.rules.apply([id]), []);
+  const all = x.store.db.all<{ f: number; flag: number }>('SELECT folder_id f, flag FROM messages ORDER BY id').map(r => [r.f, r.flag]); assert.deepEqual(all, [[x.store.role(x.id, 'trash').id, 0], [kept.id, 1]]);
+});
+
 test('drafts: kept on close, an untouched reply is not, attachments and inline pictures survive reopening', async t => {
   const x = setup(t), inbox = x.store.role(x.id, 'inbox').id, drafts = x.store.role(x.id, 'drafts').id;
   const [src] = x.store.upsert(inbox, [incoming(1)]) as [number]; x.store.saveBodies([{ id: src, raw: Buffer.from('From: Ann <ann@example.com>\r\nTo: me@example.com, carl@example.com\r\nCc: Dee <dee@example.com>\r\nSubject: Re: Hello 1\r\nMessage-ID: <1@example.com>\r\nDate: Tue, 22 Dec 2026 10:00:00 +1000\r\nContent-Type: text/html\r\n\r\n<p onclick="x()">Hi</p><script>bad()</script>') }]);

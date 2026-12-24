@@ -38,6 +38,7 @@ class Runner {
   private refusals = new Refusals();
   /** Messages someone opened that couldn't be fetched, and when that was. They go first when it's time to try again. */
   private missed = new Map<number, number>();
+  /** New mail that a rule can only deal with once it is here in full. Also on disk, as Outlookout can be closed before that. */
   private awaitingRules = new Set<number>();
   private finished: Promise<unknown> = Promise.resolve();
   private closing = false;
@@ -186,8 +187,31 @@ class Runner {
   private arrived(ids: number[], folder: FolderRec, first: boolean) {
     this.bodyNudge.abort();
     if (first || folder.role !== 'inbox' || !ids.length || isShared(this.o.store.account(this.id))) return;
-    if (this.rules.needBody(this.id)) { for (const id of ids) { this.awaitingRules.add(id); this.fetchSoon(id); } return; }
+    if (this.rules.needBody(this.id)) {
+      const wait = this.o.store.messages(ids).filter(m => m.bodyState !== 1).map(m => m.id); // what is here in full already has only come back from another folder
+      this.o.store.db.tx(() => { for (const id of wait) this.o.store.setKv(this.waits(id), '1'); });
+      for (const id of wait) { this.awaitingRules.add(id); this.fetchSoon(id); }
+      return;
+    }
     this.announce(this.rules.apply(ids));
+  }
+  private waits(id: number | '') { return `sort:${this.id}:${id}`; }
+  /** The rules for messages that have waited for their content, or that won't get any. What was moved or deleted meanwhile is left alone. */
+  private async sort(got: { id: number; raw?: Buffer }[]) {
+    const { store } = this.o, inbox = store.role(this.id, 'inbox').id, done: number[] = [];
+    for (const { id, raw } of got) {
+      this.awaitingRules.delete(id);
+      const m = store.message(id); if (m?.folderId !== inbox) { done.push(id); continue; }
+      try { this.announce(this.rules.apply([id], raw && (await store.careful.read(m.content?.hash, () => parseMail(raw))).text)); done.push(id); }
+      catch (e) { if (isDamage(e)) throw e; if (!isStorage(e)) done.push(id); this.announce([id]); }
+    }
+    if (done.length) store.db.tx(() => { for (const id of done) store.setKv(this.waits(id), null); });
+  }
+  /** Those that were still waiting when Outlookout was closed. */
+  private resume() {
+    const { store } = this.o, key = this.waits(''), ids = store.db.all<{ k: string }>('SELECT key k FROM kv WHERE key>=? AND key<?', key, `${key}:`).map(r => Number(r.k.slice(key.length))), here: { id: number; raw?: Buffer }[] = [];
+    for (const id of ids) { const m = store.message(id); if (m && m.bodyState !== 1) { this.awaitingRules.add(id); this.fetchSoon(id); } else here.push({ id, raw: store.raw(id) ?? undefined }); }
+    return this.sort(here);
   }
   private announce(ids: number[]) {
     const fresh = this.o.store.messages(ids).filter(m => !m.isRead && Date.now() - m.received < 2 * 86_400_000);
@@ -202,6 +226,7 @@ class Runner {
   private async bodies() {
     const { signal } = this.stopper, { store } = this.o, lanes = store.account(this.id).kind === 'graph' ? 3 : 8;
     let low = false, count = 0;
+    await this.resume();
     while (!signal.aborted) {
       this.bodyNudge = new AbortController();
       const urgent = store.messages(this.urgent.splice(0)).filter(m => m.bodyState !== 1 && m.remoteId);
@@ -210,7 +235,7 @@ class Runner {
       if (!batch.length) { await sleep(30_000, AbortSignal.any([signal, this.bodyNudge.signal])); continue; }
       const queue = [...batch], done: { id: number; raw: Buffer }[] = [];
       let pause = 0;
-      const save = () => { const d = done.splice(0); if (d.length) { store.saveBodies(d); for (const b of d) if (this.awaitingRules.delete(b.id)) void store.careful.read(store.message(b.id)?.content?.hash, () => parseMail(b.raw)).then(p => this.announce(this.rules.apply([b.id], p.text))).catch(() => this.announce([b.id])); } };
+      const save = () => { const d = done.splice(0); if (d.length) { store.saveBodies(d); void this.sort(d.filter(b => this.awaitingRules.has(b.id))).catch(e => console.error('rules', e)); } };
       await Promise.all(Array.from({ length: Math.min(lanes, queue.length) }, async () => {
         for (let m = queue.shift(); m && !pause && !signal.aborted; m = queue.shift()) {
           if (this.urgent.length) { queue.length = 0; }
@@ -222,7 +247,7 @@ class Runner {
             if (urgent.length) { this.missed.delete(m.id); this.missed.set(m.id, performance.now()); if (this.missed.size > 20) this.missed.delete(this.missed.keys().next().value!); }
             if (err.kind === 'gone' || err.kind === 'rejected') {
               store.bodyFailed(m.id, err.kind === 'gone' ? 'This message is no longer on the server.' : err.message, this.refusals.refused(m.id, m.folderId));
-              if (this.awaitingRules.delete(m.id)) this.announce(this.rules.apply([m.id])); // as far as they can do without
+              if (this.awaitingRules.has(m.id)) await this.sort([{ id: m.id }]); // as far as they can do without
             }
             else { if (urgent.length) store.bodyFailed(m.id, err.message, err.retryAfter ?? 15_000); else if (err.kind === 'retry') store.bodyFailed(m.id, err.message, 60_000); pause = err.retryAfter ?? (err.kind === 'retry' ? 1000 : 15_000); }
           }
