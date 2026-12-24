@@ -41,7 +41,7 @@ export async function launch(opts: { demo?: boolean; data?: string; args?: strin
   const data = opts.data ?? mkdtempSync(path.join(tmpdir(), 'outlookout-ui-'));
   const app = await _electron.launch({
     executablePath: electron as unknown as string,
-    args: [path.join(out, 'main/main.cjs'), `--data=${data}`, '--hidden=1', ...(opts.demo === false ? [] : ['--demo']), ...(opts.args ?? [])],
+    args: [path.join(out, 'main/main.cjs'), `--data=${data}`, '--hidden=1', '--use-mock-keychain', ...(opts.demo === false ? [] : ['--demo']), ...(opts.args ?? [])],
     env: { ...process.env, ...opts.env } as Record<string, string>,
   });
   if (!opts.data) folders.add(data);

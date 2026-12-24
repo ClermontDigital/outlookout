@@ -100,8 +100,10 @@ export class KeyRing {
   private dir: string; private safe: Safe;
   /** Why there is no key, if there is none. Mail is then kept as it was before. */
   why: string | null = null;
+  /** Once it is open. */
+  key: Key | null = null;
   private note: Note | null = null;
-  constructor(dir: string, safe: Safe) { this.dir = dir; this.safe = safe; }
+  constructor(dir: string, safe: Safe) { this.dir = dir; this.safe = safe; mkdirSync(dir, { recursive: true }); }
 
   private places() { return ['', 'backup', 'content'].filter(d => !d || existsSync(path.join(this.dir, d))).map(d => path.join(this.dir, d, 'key.json')); }
   private notes(): Note[] {
@@ -126,32 +128,38 @@ export class KeyRing {
   async open(fresh: boolean): Promise<{ key: Key | null; use: boolean }> {
     const { empty } = this, needed = existsSync(path.join(this.dir, 'index.db')) || sealed(this.dir, null).length > 0, notes = this.notes(); let trouble: unknown = null;
     for (const n of notes) {
-      const key = await this.unlock(n).catch(e => { trouble = e; return null; }); if (!key) continue;
+      const { key, spare } = await this.unlock(n).catch(e => { trouble = e; return { key: null, spare: false }; }); if (!key) continue;
       if (foreign(this.dir, key)) { trouble = new Error('The key that is kept here belongs to other mail.'); continue; }
-      const note = { ...n, proved: n.proved || fresh || undefined }; if (note.proved !== n.proved) this.save(note); this.note = note;
-      return { key, use: needed || !!note.proved };
+      const note = { ...n, proved: n.proved || fresh || undefined }; if (note.proved !== n.proved) this.save(note); this.note = note; this.key = key;
+      // The app has another safe now than when this was locked, so it is locked again with that one.
+      if (spare) await this.keep(key, { made: n.made, kept: n.kept, proved: note.proved }).catch(e => { console.error('the key could not be locked again', (e as Error).message); this.save(note); });
+      return { key, use: needed || empty || !!note.proved };
     }
     if (needed) throw new Locked(notes.length ? (trouble as Error)?.message ?? '' : 'The file with the key is gone.');
     // Nothing depends on a key yet, so one that can't be opened is no loss.
-    try { const key = new Key(); await this.keep(key); return { key, use: empty }; } catch (e) { this.why = (e as Error).message; return { key: null, use: false }; }
+    try { const key = new Key(); await this.keep(key); this.key = key; return { key, use: empty }; } catch (e) { this.why = (e as Error).message; return { key: null, use: false }; }
   }
-  private async unlock(n: Note): Promise<Key> {
+  /** spare: it took what was kept for when the app's note of the safe is lost. */
+  private async unlock(n: Note): Promise<{ key: Key; spare: boolean }> {
     const read = (s: string) => { const key = Key.read(s); if (key.check !== n.check) throw new Error('The key that is kept here is damaged.'); return key; };
-    try { return read(await this.safe.decrypt(n.locked)); } catch (e) { if (!n.spare || !this.safe.decryptWith) throw e; try { return read(await this.safe.decryptWith(n.locked, n.spare)); } catch { throw e; } }
+    try { return { key: read(await this.safe.decrypt(n.locked)), spare: false }; } catch (e) { if (!n.spare || !this.safe.decryptWith) throw e; try { return { key: read(await this.safe.decryptWith(n.locked, n.spare)), spare: true }; } catch { throw e; } }
   }
   /** Lock it with this computer's safe, write that down, and see that it can be read back from there. */
   private async keep(key: Key, more: Partial<Note> = {}) {
     const locked = await this.safe.encrypt(key.toString()), spare = await this.safe.spare?.().catch(() => null) ?? undefined;
     this.save({ version: 1, made: new Date().toISOString(), locked, check: key.check, spare, ...more });
-    const back = this.notes().find(n => n.locked === locked); if (!back || (await this.unlock(back)).check !== key.check) throw new Error('This computer could not read back the key it was given.');
+    const back = this.notes().find(n => n.locked === locked); if (!back || (await this.unlock(back)).key.check !== key.check) throw new Error('This computer could not read back the key it was given.');
   }
+
+  /** The app writes down how its safe is opened only some time after it has first used it. */
+  async refresh() { const { note } = this, spare = note && await this.safe.spare?.().catch(() => null); if (note && spare && spare !== note.spare && note === this.note) this.save({ ...note, spare }); }
 
   /** Someone has typed the recovery key. Throws in words for them. */
   async enter(text: string): Promise<Key> {
     const key = Key.read(text), known = this.notes().find(n => n.check === key.check); if (!known && !sealed(this.dir, key).includes('sealed')) throw new Error('This is a recovery key, but not the one for this mail.');
     // If this computer won't keep it, the mail can still be read until the app is closed.
     try { await this.keep(key, { proved: true, kept: known?.kept ?? new Date().toISOString() }); } catch (e) { this.why = (e as Error).message; }
-    return key;
+    return this.key = key;
   }
   /** Begin with an empty mailbox. Everything there was stays in a folder of its own, for when the recovery key turns up. */
   leave(): string {
@@ -161,7 +169,7 @@ export class KeyRing {
     // All of it or none of it: half a mailbox in each place would be worse than either.
     for (const f of all.sort((a, b) => Number(a === 'key.json') - Number(b === 'key.json'))) try { renameSync(path.join(this.dir, f), path.join(to, f)); moved.push(f); } catch (e) { last = e; break; }
     if (last) { for (const f of moved.reverse()) try { renameSync(path.join(to, f), path.join(this.dir, f)); } catch { /* it is safe there too */ } throw last; }
-    this.note = null; return to;
+    this.note = null; this.key = null; return to;
   }
   get kept() { return this.note?.kept ?? null; }
   /** The person has the recovery key somewhere else now. */

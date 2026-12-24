@@ -244,7 +244,7 @@ export async function changes(flavour: Flavour) {
     const rows = ['Inbox', 'Work', 'Drafts', 'Sent'].flatMap(f => a.rows(f)).filter(m => !a.store.raw(m.id)); a.store.saveBodies(await Promise.all(rows.map(async m => ({ id: m.id, raw: await a.provider.fetchBody(a.store.message(m.id)!) }))));
     await draft('Idea'); file('Letter'); a.store.move(ids(a, 'Inbox', 'm3'), a.folder('Work').id); await a.close(); // only here when it happens
     await c.mailboxOpen('INBOX'); await c.messageDelete('5', { uid: true }); await c.append('INBOX', 'Subject: meanwhile\r\nMessage-ID: <mw@example.com>\r\n\r\nx');
-    for (const f of ['mail.db', 'mail.db-wal', 'mail.db-shm', 'search.db', 'search.db-wal', 'search.db-shm', 'backup']) rmSync(path.join(a.dir, f), { recursive: true, force: true });
+    for (const f of ['index.db', 'index.db-wal', 'index.db-shm', 'mail.db', 'mail.db-wal', 'mail.db-shm', 'search.db', 'search.db-wal', 'search.db-shm', 'backup']) rmSync(path.join(a.dir, f), { recursive: true, force: true });
     a.open(); assert.equal(a.store.vault.restored, true); assert.ok(await a.store.reconcile(summarize) >= 20); await settle();
     assert.deepEqual([(await real('Drafts')).map(x => x.split(' ')[0]).sort(), (await real('Sent')).map(x => x.split(' ')[0]).sort()], [['Idea', 'Plan'], ['Letter', 'Report']]);
     assert.deepEqual(a.subjects('Inbox').sort(), ['m1', 'm10', 'm11', 'm12', 'm2', 'm3', 'm4', 'm6', 'm7', 'm8', 'm9', 'meanwhile']); assert.equal(a.find('Work', 'Work2').flag, 1); assert.equal(a.store.pendingOps(a.id), 0);

@@ -274,6 +274,12 @@ export class Vault {
   /** What was kept before there was a key, and anyone can still read. Backups are of no use any more once there is an encrypted one. */
   get exposed() { return this.key ? this.backups().filter(b => { try { return kindOf(b.file, this.lock) === 'plain'; } catch { return false; } }) : []; }
 
+  /** What was set aside because something was wrong with it, and isn't sealed yet. */
+  leftOpen(): string[] {
+    if (!this.key) return []; const list = (d: string, re: RegExp) => { try { return readdirSync(d).filter(f => re.test(f) && !/\.sealed(\.|$)/.test(f)).map(f => path.join(d, f)); } catch { return []; } };
+    return [...list(this.dir, /\.damaged$/), ...list(this.quarantineDir, /^(mail|content)-/)];
+  }
+
   /** After an account is removed: the newest backup no longer has it, so nothing older may stay around. */
   forgetOlder() {
     for (const b of this.backups().slice(1)) rmSync(b.file, { force: true });

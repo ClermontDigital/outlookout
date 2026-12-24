@@ -1,7 +1,7 @@
 import type { EngineApi, Handlers } from '../shared/api.ts';
 import { isShared, opensShared } from '../shared/accounts.ts';
 import { domainOf } from '../shared/people.ts';
-import type { Account, HealthStatus, OutlookoutEvent, MessageDetail, MessageQuery } from '../shared/types.ts';
+import type { Account, HealthStatus, KeyStatus, OutlookoutEvent, MessageDetail, MessageQuery } from '../shared/types.ts';
 import { canOpen } from '../shared/unsafe.ts';
 import { Composer } from './compose.ts';
 import { Directory } from './directory.ts';
@@ -15,7 +15,9 @@ import { Replies } from './replies.ts';
 import { mayOpen, openShared } from './shared.ts';
 import { isDamage, isStorage, trouble, type Row } from './store/db.ts';
 import { ContentAway, sha256 } from './store/content.ts';
+import type { Key, KeyRing } from './store/keys.ts';
 import { MailStore, type Change, type Secret } from './store/mailstore.ts';
+import { sealFile } from './store/sealing.ts';
 import { Pim } from './store/pim.ts';
 import { checkLogin, detect } from './sync/detect.ts';
 import { GraphProvider, type GraphOptions } from './sync/graph.ts';
@@ -33,6 +35,8 @@ export interface EngineOptions {
   hung?: boolean;
   /** The app itself has just started, so nothing is open in any window yet. */
   fresh?: boolean;
+  /** What to encrypt the mail with, and where that key is kept. Without the first it isn't encrypted, or not yet. */
+  key?: Key | null; ring?: KeyRing;
   /** For tests: a stand-in for Microsoft. */
   graph?: Pick<GraphOptions, 'baseUrl' | 'endpoints'>;
 }
@@ -41,8 +45,9 @@ const BLOCKED = { test: (name: string) => !canOpen(name) };
 const tick = (ms = 0) => new Promise<void>(r => ms ? setTimeout(r, ms) : setImmediate(r));
 
 export function createEngine(o: EngineOptions) {
-  const store = new MailStore(o.dataDir, { hung: o.hung }), composer = new Composer(store), pim = new Pim(store), invites = new Invites(store, pim), reminders = new Reminders([pim.reminders, store.reminders]);
+  const store = new MailStore(o.dataDir, { hung: o.hung, key: o.key }), composer = new Composer(store), pim = new Pim(store), invites = new Invites(store, pim), reminders = new Reminders([pim.reminders, store.reminders]);
   let stopping = false, checking = false;
+  o.ring?.spread();
   const halt = new AbortController(), leftovers = o.fresh ? composer.unfinished() : [];
   /** Damage to the index: have every byte of it checked at the next start, which is now. */
   const damaged = (e: unknown) => { store.vault.suspect(); o.onFatal(e); };
@@ -157,7 +162,29 @@ export function createEngine(o: EngineOptions) {
       }
     } finally { gathering = false; }
   }
+  /** Encrypt what is left from before there was a key, a little at a time: at least half of the time is for everything else. */
+  async function protect() {
+    const { key } = store.vault; if (!key || store.vault.restored || checking) return;
+    let began = performance.now(), done = 0; const rest = async () => { await tick(Math.max(5, performance.now() - began)); began = performance.now(); return !stopping; };
+    try {
+      // The old backups first: each of them has the whole list of messages.
+      if (store.vault.exposed.length && await backup() === 'ok') done++;
+      for (const n of store.content.exposed()) { if (stopping) return; if (await store.content.seal(n, rest)) { done++; o.emit({ type: 'health' }); } }
+      for (const f of store.vault.leftOpen()) { if (stopping) return; await sealFile(f, key, async () => { await rest(); }); done++; }
+      if (done && !unprotected()) store.vault.note('ok', 'All the mail that Outlookout keeps on this computer is encrypted now.');
+    } catch (e) { if (!isStorage(e)) throw e; store.vault.note('problem', `Some of your mail could not be encrypted yet. ${trouble(e)}`); }
+    if (done) o.emit({ type: 'health' });
+  }
+  const unprotected = () => store.vault.exposed.length + store.content.exposed().length + store.vault.leftOpen().length;
+  function keyStatus(): KeyStatus {
+    const { key, later } = store.vault, { ring } = o, left = key ? unprotected() : 0;
+    // Sample mailboxes are kept like mail that no server has.
+    const local = o.demo ? [] : store.accounts().filter(a => a.kind === 'local' && !isShared(a)).map(a => a.id), alone = store.folders().filter(f => local.includes(f.accountId)).reduce((n, f) => n + f.total, 0);
+    return { state: key ? left ? 'going' : 'on' : ring?.key ? 'next' : 'off', why: (key ? null : later ?? ring?.why) ?? undefined, left, kept: ring?.kept ?? null, alone };
+  }
   function begin() {
+    if (o.key) every(10 * 60_000, protect, 15_000);
+    if (o.ring) every(24 * HOUR, () => o.ring!.refresh(), 60_000);
     every(1500, async () => { while (!stopping && await indexSome()) await tick(5); }, 500);
     every(60_000, gather, 2000);
     every(HOUR, async () => { if (Date.now() - (store.vault.backups()[0]?.at ?? 0) > 6 * HOUR && store.stats().messages) await backup(); }, 3 * 60_000);
@@ -403,6 +430,8 @@ export function createEngine(o: EngineOptions) {
     'categories.list': () => store.categories(), 'categories.save': c => store.setCategories(c),
     'settings.get': () => store.settings(), 'settings.set': p => { const s = store.setSettings(p); if (p.conversations) void gather(60).catch(fatal); o.emit({ type: 'settings', settings: s }); return s; },
 
+    'key.status': keyStatus, 'key.show': () => { if (!o.ring?.key) throw new Error('This computer has no key for your mail.'); return o.ring.key.toString(); }, 'key.kept': () => { o.ring?.wasKept(); o.emit({ type: 'health' }); },
+    'key.enter': () => { throw new Error('Your mail is already open.'); }, 'key.startOver': () => { throw new Error('Your mail is already open.'); },
     'health.status': status,
     'health.check': async () => {
       if (checking) return status();

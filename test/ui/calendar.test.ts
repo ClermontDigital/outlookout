@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import type { ElectronApplication, Page } from 'playwright-core';
 import type { Account, CalendarEvent, EventInput, MessageDetail, MessageRow, Reminder } from '../../src/shared/types.ts';
+import { Look, sampleKey } from '../support/mailbox.ts';
 import { launch } from './app.ts';
 
 const MIN = 60_000, DAY = 864e5, key = process.platform === 'darwin' ? 'Meta' : 'Control', data = mkdtempSync(path.join(tmpdir(), 'outlookout-cal-'));
@@ -45,7 +45,7 @@ async function start() {
 before(async () => {
   // The sample mailbox has appointments today, and near their time their reminders would come up in the middle of a test.
   const first = await launch({ data }); await first.page.locator('.mw-row:not(.mw-skeleton)').first().waitFor({ timeout: 60_000 }); await first.app.close();
-  const db = new DatabaseSync(path.join(data, 'Mail/mail.db')); db.exec('UPDATE events SET reminder=NULL; UPDATE messages SET remind_at=NULL'); db.close();
+  const db = new Look(path.join(data, 'Mail/index.db'), sampleKey(path.join(data, 'Mail'))); db.exec('UPDATE events SET reminder=NULL; UPDATE messages SET remind_at=NULL'); db.close();
   await start();
 });
 after(async () => { await app?.close().catch(() => {}); rmSync(data, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }); });

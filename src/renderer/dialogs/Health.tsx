@@ -6,6 +6,7 @@ import { Icon } from '../lib/icons.tsx';
 import { attempt, useStore } from '../lib/store.ts';
 import { Button } from '../lib/ui.tsx';
 import { Dialog } from './Frame.tsx';
+import { useKey } from './Security.tsx';
 import { bytes, count, fullTime, plural } from '../mail/format.ts';
 
 /** "5 minutes ago", for things that happened recently; the full date otherwise. */
@@ -48,7 +49,7 @@ export function HealthBanner({ h }: { h: HealthStatus }) {
 }
 
 export function Health({ onClose }: { onClose: () => void }) {
-  const { h, setH, error } = useHealth();
+  const { h, setH, error } = useHealth(), k = useKey();
   const [saving, setSaving] = useState(false), [all, setAll] = useState(false);
   const check = async () => { if (h) setH({ ...h, checking: true }); const r = await attempt(call('health.check')); if (r) setH(r); };
   const backup = async () => { setSaving(true); const r = await attempt(call('health.backup')); if (r) setH(r); setSaving(false); };
@@ -60,6 +61,7 @@ export function Health({ onClose }: { onClose: () => void }) {
         <div><dt>Messages</dt><dd>{count(h.messages)}</dd></div>
         <div><dt>Kept on this computer</dt><dd>{h.messages && h.bodies >= h.messages ? 'All of them' : count(h.bodies)}</dd></div>
         <div><dt>Mailbox size</dt><dd>{bytes(h.indexBytes + h.contentBytes + h.searchBytes)}</dd></div>
+        {k && <div><dt>Encrypted</dt><dd>{{ on: 'Yes', going: `${plural(k.left, 'file')} to go`, next: 'From the next start', off: 'No' }[k.state]}</dd></div>}
         <div><dt>Last checked</dt><dd title={h.lastCheck ? fullTime(h.lastCheck) : undefined}>{h.lastCheck ? ago(h.lastCheck).replace(/^j/, 'J') : 'Not yet'}</dd></div>
       </dl>
       <div className="two">

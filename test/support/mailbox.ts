@@ -18,6 +18,9 @@ if (KEY) {
 /** The files with the index, and the name of a small file. */
 export const INDEX = KEY ? 'index.db' : 'mail.db', INDEXES = KEY ? ['index.db', 'mail.db'] : ['mail.db'], small = (name: string) => name + (KEY ? '.sealed' : '.json');
 
+/** The key of a sample mailbox, which isn't locked with anything. */
+export const sampleKey = (dir: string) => Key.read((JSON.parse(readFileSync(path.join(dir, 'key.json'), 'utf8')) as { locked: string }).locked);
+
 /** What a file in a mailbox is encrypted with. */
 export function lockOf(file: string, key = KEY): Lock | null {
   const name = path.basename(file); if (!key || name === 'mail.db') return null;

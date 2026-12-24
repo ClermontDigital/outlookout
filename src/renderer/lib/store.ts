@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import type { Account, Category, Folder, MessageQuery, Settings } from '../../shared/types.ts';
+import type { Account, Category, EngineState, Folder, MessageQuery, Settings } from '../../shared/types.ts';
 import { call, on } from './api.ts';
 import { applyTheme } from './theme.ts';
 
@@ -12,7 +12,7 @@ export interface State {
   selection: number[]; focused: number | null;
   dialog: { name: string; props?: Record<string, unknown> } | null;
   toasts: { id: number; text: string; action?: { label: string; run: () => void }; error?: boolean; leaving?: boolean }[];
-  engine: { state: 'ready' | 'restarting' | 'repairing'; message?: string };
+  engine: { state: EngineState; message?: string };
   linkHover: string;
   /** How far the engine is with putting conversations together. */
   grouping: { ready: boolean; share: number };
@@ -81,5 +81,7 @@ on('settings', e => { applyTheme(e.settings); set({ settings: e.settings }); });
 on('grouping', ({ ready, share }) => set({ grouping: { ready, share } }));
 on('accounts', () => { void call('accounts.list').then(accounts => set({ accounts })); });
 on('folders', () => { void call('folders.list').then(folders => set({ folders })); void undoable(); });
-on('engine', e => { set({ engine: e }); if (e.state === 'ready' && state.ready) void load().catch(() => {}); });
+// Said before this window was there to hear it.
+let heard = false; void call('host.engine').then(engine => { if (!heard && !state.ready) set({ engine }); }, () => {});
+on('engine', e => { heard = true; set({ engine: e }); if (e.state === 'ready' && state.ready) void load().catch(() => {}); });
 on('link-hover', e => set({ linkHover: e.url }));

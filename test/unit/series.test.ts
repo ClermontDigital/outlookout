@@ -8,6 +8,7 @@ import { MailStore } from '../../src/engine/store/mailstore.ts';
 import { Pim } from '../../src/engine/store/pim.ts';
 import type { CalendarEvent, EventInput, Repeat } from '../../src/shared/types.ts';
 import { older } from '../support/older.ts';
+import { INDEX } from '../support/mailbox.ts';
 
 process.env.TZ = 'Australia/Sydney'; // clocks change on 4 October 2026 and 4 April 2027
 const open: (() => void)[] = [];
@@ -148,7 +149,7 @@ test('Microsoft 365 is told of each change to a series once, in order', () => {
 
 test('calendars from before series were kept open as they are', () => {
   const f = fresh(), start = Date.now() - 20 * DAY; f.store.close();
-  const db = older(path.join(f.dir, 'mail.db'), 2); db.run("INSERT INTO kv VALUES('graph:x:calendar','{}')");
+  const db = older(path.join(f.dir, INDEX), 2); db.run("INSERT INTO kv VALUES('graph:x:calendar','{}')");
   for (const w of [0, 1, 2, 3, 4]) db.run("INSERT INTO events(account_id,uid,master_id,kind,subject,start,end,reminder) VALUES(?,'u','u','occurrence','Imported',?,?,10)", f.account, start + w * 7 * DAY, start + w * 7 * DAY + 3_600_000);
   db.raw.close();
   const store = new MailStore(f.dir), pim = new Pim(store); open.unshift(() => store.close());

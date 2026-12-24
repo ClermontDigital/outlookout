@@ -8,6 +8,7 @@ import { Icon } from '../lib/icons.tsx';
 import { home, isMailbox } from './folders.ts';
 import { list, setQuery } from './list.ts';
 import { focusList, useMainKeys } from './keys.ts';
+import { Locked } from './Locked.tsx';
 import { MailDialogs } from './MailDialogs.tsx';
 import { MessageList } from './MessageList.tsx';
 import { ReadingPane } from './ReadingPane.tsx';
@@ -85,7 +86,9 @@ export default function MainWindow() {
   }); }, []);
   useEffect(() => on('show', e => show(e.what, e.id)), []);
   useMainKeys();
-  if (!ready) return error ? <div className="mw-reading mw-none"><Icon name="warning" size={48} /><p>{engine.state !== 'ready' && engine.message || error}</p></div> : null;
+  if (engine.state === 'locked') return <Locked why={engine.message} />;
+  const why = engine.state !== 'ready' && engine.message || error;
+  if (!ready) return why ? <div className="mw-reading mw-none"><Icon name={error ? 'warning' : 'shield_lock'} size={48} /><p role="status">{why}</p></div> : null;
   return <Ready module={module} skin={skin} backstage={backstage} />;
 }
 

@@ -159,6 +159,15 @@ export interface EngineApi {
   'settings.get': () => T.Settings;
   'settings.set': (patch: Partial<T.Settings>) => T.Settings;
 
+  'key.status': () => T.KeyStatus;
+  /** The recovery key, in nine groups of four. */
+  'key.show': () => string;
+  /** The person has it somewhere else now. */
+  'key.kept': () => void;
+  /** Only while the engine is locked. Both reject with a plain-language reason. */
+  'key.enter': (recoveryKey: string) => Promise<void>;
+  /** Begins with an empty mailbox. The locked one is kept in a folder beside it. */
+  'key.startOver': () => Promise<void>;
   'health.status': () => T.HealthStatus;
   'health.check': () => Promise<T.HealthStatus>;
   'health.backup': () => Promise<T.HealthStatus>;
@@ -207,6 +216,10 @@ export interface HostApi {
   /** Marks these words in the message on screen and shows the nth of them, counted from 0 and going round. No words clears the marks. */
   'host.findInMessage': (messageId: number, words: string, nth: number) => Promise<{ count: number; at: number } | null>;
   'host.showDataFolder': () => void;
+  /** What the mail engine said last, for windows that weren't there yet. */
+  'host.engine': () => { state: T.EngineState; message?: string };
+  /** Closes the app the usual way and opens it again. */
+  'host.restart': () => void;
   'host.update': () => T.UpdateStatus;
   'host.checkUpdate': () => Promise<T.UpdateStatus>;
   /** Closes Outlookout the usual way, installs what is ready and starts it again. */

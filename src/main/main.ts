@@ -349,6 +349,8 @@ const host: Handlers<HostApi> = {
   'host.turnPage': (messageId, pages) => { const c = caller.getStore(); return c ? turnPage(c, messageId, pages) : Promise.resolve(null); },
   'host.findInMessage': (messageId, words, nth) => { const c = caller.getStore(); return c ? findWords(c, messageId, words, nth) : Promise.resolve(null); },
   'host.showDataFolder': () => { void shell.openPath(dataDir); },
+  'host.engine': () => ({ state: engine.state.state, message: engine.state.message }),
+  'host.restart': () => { if (quitting) return; again = STAY; app.quit(); },
   'host.update': () => updates.status,
   'host.checkUpdate': () => updates.check(true),
   'host.installUpdate': async () => { if (quitting || !await updates.prepare() || quitting) return; again = STAY; app.quit(); },
@@ -498,7 +500,7 @@ let asking: BrowserWindow | null = null, answer: ((go: boolean) => void) | null 
  */
 const isGoingDown = () => performance.now() - goingDown < 60_000; // someone may have called the shutdown off since
 async function mayQuit(): Promise<boolean> {
-  if (isGoingDown()) return true;
+  if (isGoingDown() || engine.state.state === 'locked') return true;
   const unsent = await Promise.race([engine.call('outbox.unsent', []) as Promise<Unsent[]>, new Promise<null>(r => setTimeout(r, 2000, null))]).catch(() => null);
   if (!unsent?.length) return true;
   const go = await new Promise<boolean>(done => {
