@@ -546,6 +546,15 @@ test('formatting, links and lists', async () => {
   await call(main, 'compose.discard', id); await w.close({ runBeforeUnload: false });
 });
 
+test('the next words get what was chosen for them, also after Clear formatting and with buttons and shortcuts mixed', async () => {
+  const { w, id } = await open({ mode: 'new' }), press = (name: string) => w.getByRole('button', { name, exact: true }).first().click(); await text(w).click();
+  const typed = async (what: string) => { await w.keyboard.type(what); return text(w).evaluate((el, what) => { const all = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); while (all.nextNode()) if (all.currentNode.textContent!.includes(what)) { const s = getComputedStyle(all.currentNode.parentElement!); return `${Number(s.fontWeight) > 500 ? 'bold ' : ''}${s.fontStyle === 'italic' ? 'italic' : ''}`.trim() || 'plain'; } return 'not there'; }, what.trim()); };
+  assert.equal(await typed('one '), 'plain'); await press('Bold'); await press('Clear formatting'); assert.equal(await typed('cleared '), 'plain');
+  await press('Bold'); await w.keyboard.press(`${MOD}+b`); await press('Italic'); assert.equal(await typed('slanted'), 'italic', 'the shortcut took bold off again');
+  await w.keyboard.press(`${MOD}+i`); assert.equal(await typed(' two '), 'plain'); await w.keyboard.press(`${MOD}+b`); await press('Italic'); assert.equal(await typed('both'), 'bold italic', 'the shortcut counts, too, when a button follows');
+  await call(main, 'compose.discard', id); await w.close({ runBeforeUnload: false });
+});
+
 test('every dialog opens, takes the focus, and closes with Escape', async () => {
   const inbox = (await folder('inbox'))[0]!, m = await firstMail();
   const all: [string, object?][] = [['add-account'], ['options'], ['options', { page: 'appearance' }], ['options', { page: 'compose' }], ['rules'], ['rules', { fromMessage: m.id }], ['categories'], ['new-folder', { accountId: inbox.accountId, parentId: null }], ['rename-folder', { id: inbox.id }], ['move-to', { ids: [m.id] }], ['health'], ['reauth', { accountId: inbox.accountId }], ['shortcuts'], ['about'], ['import'], ['export', { folderId: inbox.id }], ['recipients', {}], ['send-later'], ['send-later', { at: Date.now() + 7 * 86_400_000 }]];

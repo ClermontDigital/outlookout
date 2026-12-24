@@ -110,6 +110,7 @@ export class RichText {
     if (this.range && this.root.contains(this.range.commonAncestorContainer)) this.select(this.range);
   }
   exec(cmd: string, value?: string) {
+    if (cmd === 'removeFormat') this.next = null; // that goes for what was chosen for the next words, too
     this.restore();
     document.execCommand('styleWithCSS', false, 'true');
     this.resume();
@@ -263,7 +264,7 @@ export class RichText {
     this.track();
     const k = e.key.toLowerCase();
     if (mod(e) && !e.altKey) {
-      const cmd = e.shiftKey ? { l: 'insertUnorderedList' }[k] : { l: 'justifyLeft', e: 'justifyCenter', r: 'justifyRight', ' ': 'removeFormat' }[k];
+      const cmd = e.shiftKey ? { l: 'insertUnorderedList' }[k] : { b: 'bold', i: 'italic', u: 'underline', l: 'justifyLeft', e: 'justifyCenter', r: 'justifyRight', ' ': 'removeFormat' }[k];
       if (cmd) { e.preventDefault(); this.exec(cmd); }
       else if (k === 'k') { e.preventDefault(); this.on.askLink(); }
       else if (e.shiftKey && (e.code === 'Period' || e.code === 'Comma')) { e.preventDefault(); this.setSize(nextSize(JSON.parse(this.last).size, e.code === 'Period' ? 1 : -1)); }
