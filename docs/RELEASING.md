@@ -13,7 +13,8 @@ From 0.2.0 on, Outlookout looks for a new release once a day and installs it whe
 
 - **Whoever can change `main` can run code on every computer with Outlookout on it.** Protect the branch: changes only through reviewed pull requests, also for administrators, and two-factor sign-in for everybody with write access.
 - **If a release turns out bad, make a new one with a higher version.** Deleting the bad one only stops it from spreading. Nobody goes back to an older version by themselves, because a release that is older than one a copy has already seen is ignored.
-- **A version that changes the layout of the mail store** (a new entry in `MIGRATIONS`) can't be undone by installing the one before: that one says the mailbox was used by a newer version, and leaves it alone. Take out the advice about going back in `.github/release-notes.md` for such a release.
+- **A version that changes the layout of the mail store** (a new entry in `MIGRATIONS`) can't be undone by installing the one before: that one says the mailbox was used by a newer version, and leaves it alone. Say so in `.github/release-notes.md`, as it does for 0.2.0. After a release without one, the version before can be installed over it again.
+- **If the `check` job fails, nobody gets the release.** Installed copies wouldn't have taken it, and it stays a draft. *Re-run all jobs* throws the draft away and makes a new one with a new proof. *Re-run failed jobs* only looks at the same proof again.
 
 Installed copies recognise a release by the things below. They can't be told about a change afterwards. If one of them has to change, first release a version that accepts both, and give people time to get it. The workflow only asks the code of the release before. Copies older than that say after a month that they can't look for new versions any more.
 
