@@ -296,6 +296,11 @@ test('a rule that files into it takes the whole message there, or leaves it as i
   c.server.faults = []; await c.call('sync.now'); assert.equal(await c.call('rules.run', rule.id, c.s.role(c.me, 'inbox').id), 1, 'Run now downloads it first'); await until(() => box.in('inbox').length === 2, 'the second one'); assert.deepEqual(c.subjects(c.me, 'inbox'), []);
 });
 
+test('renamed here, it still writes under its own name', async t => {
+  const c = await start(t); c.server.share(INFO, { name: 'Contoso Info' }); const a = await c.call<Account>('accounts.addShared', c.me, INFO); await c.call('accounts.update', a.id, { name: 'The one with all the questions' }); assert.equal((await c.account()).name, 'The one with all the questions');
+  await c.send(a.id); await until(() => c.server.delivered.length, 'it to go'); assert.match(c.server.delivered[0]!.raw.toString(), /^From: "?Contoso Info"? <info@contoso\.com>/m); assert.equal(c.s.db.get<{ n: string }>('SELECT from_name n FROM messages WHERE account_id=?', a.id)!.n, 'Contoso Info');
+});
+
 for (const whose of ['shared', 'own'] as const) test(`a draft the server won’t have (${whose} mailbox) stays here in its latest version, says so, counts as something to lose, and can be sent`, async t => {
   const c = await start(t), x = c.server.share(INFO), a = whose === 'own' ? await c.account('me@contoso.com') : await c.call<Account>('accounts.addShared', c.me, INFO), box = whose === 'own' ? c.server : x.box; await until(async () => (await c.account(a.email)).status.state === 'idle', 'the mailbox');
   const d = await c.call<Draft>('compose.create', { mode: 'new', accountId: a.id, to: [ANN] }), unsaved = () => c.call('accounts.unsaved', c.me), drafts = () => c.s.page({ folder: c.s.role(a.id, 'drafts').id, filter: 'all', sort: 'date', desc: true }, 0, 9);

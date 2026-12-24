@@ -322,7 +322,7 @@ export function createEngine(o: EngineOptions) {
       if (!covers(r.secret, microsoft(), PERMISSIONS[what])) throw new Error('Microsoft didn\'t give Outlookout that permission. Your organisation may not allow it. Ask your IT admin.');
     },
     'accounts.addShared': async (id, address, name) => {
-      const typed = address.trim(), check = (email: string) => mayOpen(store.account(id), email, store.accounts()), add = (kind: 'graph' | 'local', m: { email: string; name: string }) => store.addAccount({ kind, email: m.email, name: name?.trim() || m.name, config: { sharedFrom: id } });
+      const typed = address.trim(), check = (email: string) => mayOpen(store.account(id), email, store.accounts()), add = (kind: 'graph' | 'local', m: { email: string; name: string }) => store.addAccount({ kind, email: m.email, name: name?.trim() || m.name, config: { sharedFrom: id, sharedName: m.name } });
       check(typed);
       if (o.demo) return shown(store.account(await (await import('./demo.ts')).openSample(store, typed, m => add('local', m))));
       const signal = signingIn();

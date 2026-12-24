@@ -19,3 +19,5 @@ export const isPersonal = (email: string) => PERSONAL.test(email);
 export const opensShared = (a: Pick<Account, 'kind' | 'email' | 'config'>): boolean => !isShared(a) && (a.kind === 'graph' ? !isPersonal(a.email) : a.kind === 'local' && a.email.endsWith('@harrowfinch.example'));
 /** What an account goes by in lists: its address, as two of them can share a person's name. A shared mailbox has a name of its own. */
 export const accountName = (a: Pick<Account, 'name' | 'email' | 'config'>) => isShared(a) ? a.name : a.email || a.name;
+/** The name on mail that goes out. */
+export const senderName = (a: Pick<Account, 'name' | 'config'>) => a.config.sharedName || a.name;

@@ -22,6 +22,8 @@ export interface AccountConfig {
   auth?: 'password' | 'microsoft' | 'google';
   /** A shared mailbox: the account whose sign-in opens it. Its email is the mailbox's own address. */
   sharedFrom?: string;
+  /** What the organisation calls a shared mailbox. Its mail goes out under that name, whatever somebody calls it here. */
+  sharedName?: string;
 }
 /** Things Microsoft 365 offers beyond mail. A person, or their administrator, may have to allow one before it works. */
 export type Permission = 'replies' | 'directory' | 'shared';
