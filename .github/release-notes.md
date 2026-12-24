@@ -1,8 +1,9 @@
 **New in 0.3.0: your mail is encrypted on your computer**
 
 - **Everything Outlookout keeps is encrypted**: messages, the message list, search, calendar, contacts, tasks and backups. Windows or your Mac's keychain holds the key, so your mail opens by itself when you're signed in to your computer.
-- **Damage shows at once.** Every 4 KB of a mail file now has its own seal. A disk fault or another program changing the file is noticed as soon as that part is read, and only the messages it hit are affected. Anything your mail server still has is downloaded again.
+- **Damage shows at once.** Every 4 KB of a mail file now has its own seal. A disk fault or another program changing the file is noticed as soon as that part is read, and only the messages it hit are affected, even if it hits one of the places that lead to all the others. Anything your mail server still has is downloaded again.
 - **Save your recovery key**: *Options → Security → Show recovery key*. You need it if Windows or macOS is installed again, a password is reset by an administrator, or you move your mail to another computer. Mail that is only on this computer can't be opened without it, and nobody can make a new one. [More about the recovery key](https://github.com/ClermontDigital/outlookout/blob/main/docs/RECOVERY.md).
+- **An empty message list is repaired.** If a power cut emptied the file with the message list, 0.2.0 started with an empty mailbox. Now the list is restored from its backup or from the stored messages.
 - **A way in without the app.** With the recovery key, a small script gets every readable message out of a mailbox as an ordinary `.eml` file.
 
 **What happens to the mail you have**

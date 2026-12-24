@@ -18,7 +18,7 @@ import { sealFile, unsealFile } from '../../src/engine/store/sealing.ts';
 import { markedKey, markKey, notKey, openWithNote } from '../../src/main/safe.ts';
 import { bytesOf, flip, hurt, Look, lockOf } from '../support/mailbox.ts';
 
-type T = { after(fn: () => void): void };
+type T = { after(fn: () => unknown): void };
 const temp = (t: T) => { const d = mkdtempSync(path.join(tmpdir(), 'outlookout-sealed-')); t.after(() => rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })); return d; };
 const key = new Key(Buffer.from('0123456789abcdefghij')), skip = !!process.env.OUTLOOKOUT_TEST_KEY;
 const mail = (n: number): RemoteMessage => ({ remoteId: `r${n}`, messageId: `<m${n}@example.com>`, subject: `Zanzibar ${n}`, from: { name: 'Quentin', address: 'quentin@example.com' }, to: [{ name: 'Me', address: 'me@example.com' }], received: Date.now() - n * 60_000, size: 1000, isRead: false, flag: 0, hasAttachments: false, preview: 'Marmalade for everyone' });
@@ -324,8 +324,8 @@ test('when encrypting ends the app twice, the mail stays as it was and can be us
 test('one thing that can\'t be encrypted now doesn\'t keep the others from it, and nothing half done is left', { skip }, async t => {
   quiet(t); const dir = await earlier(t, 30_000), file = path.join(dir, 'quarantine', 'content-9-1.db'); mkdirSync(path.dirname(file)); writeFileSync(file, 'Marmalade'); await assert.rejects(sealFile(file, key, async () => { throw new Error('no'); }), /no/); assert.deepEqual(readdirSync(path.dirname(file)), ['content-9-1.db']);
   for (const f of ['content/0001.db.new', 'content/0001.db.sample', 'index.db.new', 'quarantine/content-9-1.db.sealed.new']) writeFileSync(path.join(dir, f), 'left by a crash');
-  const e = createEngine({ dataDir: dir, key, emit: () => {}, encrypt: async x => x, decrypt: async x => x, openUrl: async () => {}, onFatal: x => { throw x; } }), s = e.store, seal = s.content.seal.bind(s.content); assert.ok(s.content.exposed().length > 2);
+  const e = createEngine({ dataDir: dir, key, emit: () => {}, encrypt: async x => x, decrypt: async x => x, openUrl: async () => {}, onFatal: x => { throw x; } }), s = e.store, seal = s.content.seal.bind(s.content); let ended = false; t.after(() => ended ? undefined : e.stop()); assert.ok(s.content.exposed().length > 2);
   s.vault.backup = async () => { throw Object.assign(new Error('held'), { code: 'EBUSY' }); }; s.content.seal = async (n, rest) => { if (n === 2) throw Object.assign(new Error('held'), { code: 'EBUSY' }); return seal(n, rest); }; assert.deepEqual(everything(dir).filter(f => /\.(new|sample)$/.test(f)), []);
   await e.start(); for (const at = Date.now(); s.vault.leftOpen().length; await new Promise(r => setTimeout(r, 100))) assert.ok(Date.now() - at < 40_000, 'it takes too long'); await new Promise(r => setTimeout(r, 200));
-  assert.deepEqual(s.content.exposed(), [2]); assert.match(s.vault.events.map(x => x.text).join('\n'), /could not be encrypted yet.*Another program/); await e.stop();
+  assert.deepEqual(s.content.exposed(), [2]); assert.match(s.vault.events.map(x => x.text).join('\n'), /could not be encrypted yet.*Another program/); ended = true; await e.stop();
 });

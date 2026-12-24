@@ -31,7 +31,16 @@ Outlookout shows this when it can't open the key. Nothing has been changed by th
 | Windows | `%LOCALAPPDATA%\Outlookout\Mail` |
 | Mac | `~/Library/Application Support/Outlookout/Mail` |
 
-To back it up or move it to another computer, close Outlookout and copy the whole folder. You need the recovery key to open it there.
+To back it up, close Outlookout and copy the whole folder.
+
+To move it to another computer:
+
+1. Close Outlookout on both computers.
+2. If there is a `Mail` folder on the new computer already, rename it, for example to `Mail-old`. **Don't copy one mailbox over another**, because files with the same name would be replaced.
+3. Copy the whole `Mail` folder from the old computer to the same place on the new one.
+4. Start Outlookout there and enter the recovery key of the old computer. Mail from before 0.3.0 opens without one.
+
+If an old mailbox from before 0.3.0 has been copied over one that is in use, its messages are added, in the folder *Recovered* if their account isn't there. Its old message list, with the contacts and tasks, is kept in the folder `quarantine`.
 
 ## Opening an old mailbox next to the one you use
 

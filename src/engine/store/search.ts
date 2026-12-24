@@ -32,7 +32,7 @@ export class SearchIndex {
   }
   private setup(file: string | null) {
     this.db.attach(file, 'search', this.lock);
-    this.db.exec(`PRAGMA search.journal_mode=WAL; PRAGMA search.synchronous=NORMAL;
+    this.db.exec(`PRAGMA search.journal_mode=WAL; PRAGMA search.synchronous=NORMAL; PRAGMA search.cache_size=-${this.lock ? 32000 : 2000};
       CREATE VIRTUAL TABLE IF NOT EXISTS search.fts USING fts5(subject, sender, recipients, body, files, content='', contentless_delete=1, tokenize="unicode61 remove_diacritics 2 tokenchars '_'", prefix='2 3');
       CREATE TABLE IF NOT EXISTS search.info(key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID;`);
     if (!file) return;

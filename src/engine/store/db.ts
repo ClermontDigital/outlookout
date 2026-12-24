@@ -90,6 +90,7 @@ export class Db {
   private statements = new Map<string, Sqlite.Statement<unknown[]>>();
   private depth = 0;
 
+  /** The system keeps what it has read from a file as well, but of an encrypted one that saves only half of the work. So more of it is kept here. */
   constructor(file: string, opts: { shared?: boolean; incremental?: boolean; /** in KB */ cache?: number; lock?: Lock | null; lenient?: boolean; plain?: boolean } = {}) {
     this.file = file;
     this.raw = openRaw(file, opts.lock ?? null, { lenient: opts.lenient, plain: opts.plain });
@@ -101,7 +102,7 @@ export class Db {
       // drive's own cache, so ask for the real thing.
       this.raw.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA fullfsync=ON; PRAGMA checkpoint_fullfsync=ON;
         PRAGMA foreign_keys=ON; PRAGMA cell_size_check=ON; PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF; PRAGMA mmap_size=0;
-        PRAGMA temp_store=MEMORY; PRAGMA cache_size=-${opts.cache ?? 32000}; PRAGMA journal_size_limit=67108864;`);
+        PRAGMA temp_store=MEMORY; PRAGMA cache_size=-${opts.cache ?? (opts.lock ? 128000 : 32000)}; PRAGMA journal_size_limit=67108864;`);
     } catch (e) { this.raw.close(); throw e; }
   }
 

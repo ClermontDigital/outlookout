@@ -249,7 +249,7 @@ test('until conversations are together, the list, the button and a note say so',
   const { query, talk } = await mailbox(false), { conversations } = await import('../../src/renderer/mail/tabs.ts'), step = store.gather; listeners.add(e => { if (e.type === 'grouping') set({ grouping: { ready: e.ready, share: e.share } }); });
   store.setSettings({ conversations: false }); while (gather()); store.gather = () => { gather(0); return true; }; set({ toasts: [], grouping: { ready: false, share: 0 } });
   try {
-    conversations().run(); void list.open(query); await pause(1100); assert.equal(store.grouping.on, true); assert.deepEqual([list.q.conversations, list.layout!.conversations, list.total], [true, undefined, 180], 'a row for each message');
+    conversations().run(); void list.open(query); await pause(1100); for (const at = Date.now(); !list.layout && Date.now() - at < 30_000;) await pause(50); assert.equal(store.grouping.on, true); assert.deepEqual([list.q.conversations, list.layout!.conversations, list.total], [true, undefined, 180], 'a row for each message');
     assert.match(conversations().tip, /^Conversations are being put together\. /); assert.deepEqual(get().toasts.map(t => t.text), [conversations().tip]);
   } finally { store.gather = step; }
   await rest(); assert.equal(list.layout!.conversations, 121); assert.match(conversations().tip, /^Show messages that belong together/); assert.ok(list.row(engine.store.locate(list.q, talk.ids[0]!, true))!.conversation);

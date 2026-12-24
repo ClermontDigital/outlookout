@@ -62,7 +62,7 @@ const big = size(/^mail\.db$/) > 2 ** 30; if (N >= 1e6) assert.ok(big, 'the page
 
 // ---- encrypting it, with the plug pulled again and again --------------------------------------------
 let stops = 0; const quick = N / 1e6;
-for (const ms of [900, 4000, 9000, 15000, 30000, 12000, 45000, 20000]) { const said = await killed('encrypt', 300 + ms * quick); if (said.at(-1) === 'finished') break; stops++; }
+for (const ms of [900, 4000, 9000, 15000, 30000, 12000, 45000, 20000]) { const said = await killed('encrypt', 300 + ms * quick); if (said.at(-1) === 'finished') break; stops++; rmSync(at('encrypting'), { force: true }); /* a day goes by, or it would be left as it is after two of these */ }
 await timed(`encrypted after being stopped ${stops} times, the last go`, async () => { assert.equal((await killed('encrypt', 3_600_000)).at(-1), 'finished'); });
 s = await timed('opening it', () => new MailStore(dir, { key })); assert.equal(s.vault.restored, false); assert.deepEqual(s.content.exposed(), []); assert.equal(await timed('looking at everything', () => sound(s, total)), total);
 
