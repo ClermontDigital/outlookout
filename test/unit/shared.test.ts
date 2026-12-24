@@ -100,7 +100,8 @@ test('it stays out of All Inboxes, notifications, reminders, the to-do list and 
   const told = c.said.filter(x => x.type === 'new-mail'); assert.ok(told.length); assert.ok(!JSON.stringify(told).includes('ladders'));
   assert.deepEqual((await c.call<{ subject: string }[]>('messages.page', { folder: 'inboxes', filter: 'all', sort: 'date', desc: true }, 0, 50)).map(m => m.subject), ['Hello you']);
   const m = c.s.page({ folder: inbox.id, filter: 'all', sort: 'date', desc: true }, 0, 1)[0]!; await c.call('messages.setFlag', [m.id], 1);
-  assert.equal(c.s.message(m.id)!.flag, 1); assert.deepEqual(await c.call('tasks.list'), []);
+  assert.equal(c.s.message(m.id)!.flag, 1); assert.deepEqual(await c.call('tasks.list'), []); assert.deepEqual(await c.call('reminders.list'), []);
+  await c.call('messages.setFlag', [m.id], 1, { remindAt: Date.now() - 1000 }); assert.deepEqual((await c.call<{ subject: string }[]>('reminders.list')).map(r => r.subject), ['Sale on ladders'], 'but a reminder somebody sets here is theirs');
 });
 
 test('contacts and tasks can’t be kept in it', async t => {

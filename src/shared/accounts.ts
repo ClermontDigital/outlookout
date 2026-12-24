@@ -2,8 +2,9 @@ import type { Account } from './types.ts';
 
 /**
  * A mailbox opened with somebody's own sign-in, such as info@contoso.com. Other people work in it too, so it waits until it is
- * looked at: it isn't in All Inboxes or in the number of unread messages, new mail in it isn't announced, its flags and events
- * remind nobody, and the rules on this computer leave it alone. Whatever treats it differently asks here, or uses OWN in db.ts.
+ * looked at: it isn't in All Inboxes or in the number of unread messages, new mail in it isn't announced, its flags aren't on
+ * anybody's to-do list, its events remind nobody, and the rules on this computer leave it alone. A reminder that somebody sets
+ * here on a message in it is theirs, and does come. Whatever treats it differently asks here, or uses OWN in db.ts.
  */
 export const isShared = (a: Pick<Account, 'config'> | undefined): boolean => Boolean(a?.config.sharedFrom);
 /** The person's own. Contacts and tasks can only be kept in these: Microsoft 365 gives out those of a shared mailbox to nobody. */
