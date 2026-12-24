@@ -1,3 +1,18 @@
+**New in 0.2.0**
+
+- **Shared mailboxes.** Open info@ or accounts@ next to your own mailbox, answer from its address, and see its calendar.
+- **Your organisation's address list.** Type part of a colleague's name to find them, even if they aren't in your contacts.
+- **Automatic replies** for when you're away, with a different text for people outside your organisation.
+- **Conversations.** Turn them on in the View tab to see messages that belong together as one row.
+- **Updates.** Outlookout now keeps itself up to date, and you can turn that off.
+- **A Solar Juice theme.**
+- **Fixed:** Enter could pick a suggestion that belonged to what you had typed before, so mail could go to somebody else. If you stay on 0.1.0, check the To line before you send.
+- **Fixed:** Insert could mark a message as complete instead of flagging it.
+
+Shared mailboxes, the address list and automatic replies work with Microsoft 365. They need new permissions, which an administrator may have to approve: [Setting up Microsoft 365](https://github.com/ClermontDigital/outlookout/blob/main/docs/MICROSOFT-365.md). They have been tested against a stand-in for Microsoft's servers, and not yet with a real organisation. So try them with a test mailbox first.
+
+**Mail on your disk isn't encrypted by Outlookout yet.** That is planned for the next version. Until then, use BitLocker or FileVault.
+
 **Download**
 
 | Your computer | File |

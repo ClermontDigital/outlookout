@@ -1,7 +1,7 @@
 {
   "name": "outlookout",
   "productName": "Outlookout",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A fast, corruption-resistant desktop email client for Windows and macOS.",
   "license": "MIT",
   "author": "Outlookout contributors",

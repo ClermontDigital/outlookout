@@ -30,6 +30,11 @@ try {
   await look('clermont-digital'); await shot('mail-clermont');
   await look('solar-juice'); await shot('mail-solar-juice');
   await look('forest', 'classic'); await shot('mail-classic');
+  await look('colorful'); await call('settings.set', { conversations: true }); await page.locator('.mw-twist').first().waitFor(); await rest(page, 1500);
+  // The longest one on the screen, open.
+  const long = await page.locator('.mw-row').evaluateAll(rows => rows.filter(r => r.querySelector('.mw-twist')).map(r => ({ id: r.id, n: Number(/, (\d+) messages/.exec(r.getAttribute('aria-label') ?? '')?.[1] ?? 0), y: r.getBoundingClientRect().bottom })).filter(r => r.y < innerHeight - 250).sort((a, b) => b.n - a.n)[0]!.id);
+  await page.locator(`#${long} .mw-twist`).click(); await rest(page, 800); await page.locator(`#${long}`).click(); await rest(page, 2500); await shot('conversations');
+  await call('settings.set', { conversations: false }); await rest(page, 1500);
   await look('colorful'); await go('Calendar');
   await page.locator('.cal-view').evaluate(el => { el.scrollTop = 7.75 * 48; }); await shot('calendar'); // the working day, whatever the time is now
   await go('Mail');

@@ -56,6 +56,10 @@ These pictures are of the sample mailbox (`npm run demo`).
 
 <img src="docs/images/compose.webp" width="720" alt="A reply being written, with the message ribbon, the address fields and the original message quoted below">
 
+**Conversations**, with one of them open:
+
+<img src="docs/images/conversations.webp" alt="The message list with conversations turned on: messages that belong together are one row, and one of them is open and shows each message in it">
+
 **Calendar**:
 
 <img src="docs/images/calendar.webp" alt="The calendar showing a work week, with two small months and the list of calendars at the side">
@@ -96,6 +100,7 @@ npm start       # your own mail
 
 - Colleagues' calendars, and public folders
 - Automatic replies for accounts that aren't Microsoft 365 or Outlook.com
+- Encrypting the mail on your disk, which is planned for the next version. Until then, use BitLocker or FileVault
 - Encrypted or signed mail (S/MIME)
 - On-premises Exchange (IMAP works if your server offers it)
 - Calendar and contacts for accounts that aren't Microsoft 365 stay on this computer, and meetings in them can't invite people
