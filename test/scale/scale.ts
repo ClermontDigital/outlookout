@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { summarize } from '../../src/engine/mime.ts';
 import { ContentStore } from '../../src/engine/store/content.ts';
 import { Db, type Lock } from '../../src/engine/store/db.ts';
+import { genuine, PAGE, read } from '../../src/engine/store/firstpage.ts';
 import { Key } from '../../src/engine/store/keys.ts';
 import { MailStore, type RemoteMessage } from '../../src/engine/store/mailstore.ts';
 import type { MessageQuery } from '../../src/shared/types.ts';
@@ -85,18 +86,26 @@ s = new MailStore(dir, { key }); assert.equal(await sound(s, total), total); say
 
 // ---- damage ------------------------------------------------------------------------------------------
 let have = total; const files = () => ['index.db', 'index.db', ...readdirSync(at('content')).filter(f => /^\d+\.db$/.test(f)).map(f => `content/${f}`)];
-const HARM: [string, number, (f: string, to: number) => void][] = [
-  ['one wrong byte', 1, (f, to) => { const fd = openSync(f, 'r+'), b = Buffer.alloc(1); readSync(fd, b, 0, 1, to); b[0]! ^= 0x10; writeSync(fd, b, 0, 1, to); closeSync(fd); }],
-  ['a sector of 512 zeros', 2, (f, to) => { const fd = openSync(f, 'r+'); writeSync(fd, Buffer.alloc(512), 0, 512, to - to % 512); closeSync(fd); }],
-  ['64 KB of rubbish', 60, (f, to) => { const fd = openSync(f, 'r+'); writeSync(fd, Buffer.alloc(65536, 0xa5), 0, 65536, Math.min(to, statSync(f).size - 65536)); closeSync(fd); }],
-  ['the last 100 KB missing', 90, f => truncateSync(f, statSync(f).size - 102_400)]];
+// What is done, to how many bytes from where on, and how.
+const HARM: [string, (size: number, to: number) => [number, number], (f: string, from: number) => void][] = [
+  ['one wrong byte', (_, to) => [to, 1], (f, to) => { const fd = openSync(f, 'r+'), b = Buffer.alloc(1); readSync(fd, b, 0, 1, to); b[0]! ^= 0x10; writeSync(fd, b, 0, 1, to); closeSync(fd); }],
+  ['a sector of 512 zeros', (_, to) => [to - to % 512, 512], (f, to) => { const fd = openSync(f, 'r+'); writeSync(fd, Buffer.alloc(512), 0, 512, to); closeSync(fd); }],
+  ['64 KB of rubbish', (size, to) => [Math.min(to, size - 65536), 65536], (f, to) => { const fd = openSync(f, 'r+'); writeSync(fd, Buffer.alloc(65536, 0xa5), 0, 65536, to); closeSync(fd); }],
+  ['the last 100 KB missing', size => [size - 102_400, 102_400], (f, to) => truncateSync(f, to)]];
+/** How many messages have their text on the pages these bytes are on. So many may be lost, and not one more. */
+function hit(name: string, from: number, some: number): number {
+  const lock = key.lock(name.replace(/^content\/0*(\d+)\.db$/, 'content/$1')), fd = openSync(at(name), 'r'), b = Buffer.alloc(PAGE); let n = 0;
+  for (let p = Math.floor(from / PAGE) + 1; p <= Math.floor((from + some - 1) / PAGE) + 1; p++) if (p > 1 && readSync(fd, b, 0, PAGE, (p - 1) * PAGE) === PAGE) { assert.ok(genuine(b, p, lock), 'this was damaged already'); const page = read(b, p, lock); if (page[0] === 13) n += page.readUInt16BE(3); }
+  closeSync(fd); return n;
+}
 for (let round = 0; round < Number(process.env.ROUNDS ?? 16); round++) {
-  const all = files(), name = round === 0 ? 'index.db' : all[Math.floor(Math.random() * all.length)]!, [what, most, harm] = HARM[round % 4]!, file = at(name), to = round === 1 && big && name === 'index.db' ? 2 ** 30 + 100 : Math.floor(Math.random() * statSync(file).size), t = Date.now();
+  const all = files(), name = round === 0 ? 'index.db' : all[Math.floor(Math.random() * all.length)]!, [what, where, harm] = HARM[round % 4]!, file = at(name), { size: whole } = statSync(file),
+    [to, some] = where(whole, round === 1 && big && name === 'index.db' ? 2 ** 30 + 100 : Math.floor(Math.random() * whole)), most = name === 'index.db' ? 0 : hit(name, to, some), t = Date.now();
   harm(file, to); writeFileSync(at('check-index'), ''); s = new MailStore(dir, { key }); const { replaced } = s.vault, was = s.content.list().join();
   if (s.vault.restored) await s.reconcile(r => summarize(r));
   for (const n of s.content.list()) if (!await s.content.verify(n)) await s.repairContent(n);
-  const now = await sound(s, total, 1000), lost = have - now; say(`${what} in ${name} at ${to.toLocaleString()}: ${lost} messages lost their text, ${replaced ? 'index put back' : s.content.list().join() !== was ? 'file put right' : s.vault.events.some(e => e.at >= t && e.level === 'repair') ? 'lookup table made again' : 'nothing there was in use'}, all well after ${((Date.now() - t) / 1000).toFixed(0)} s`);
-  assert.ok(lost <= (name === 'index.db' ? 0 : most), `${lost} are too many`); have = now; assert.equal(await s.backup(verify), 'ok'); s.close();
+  const now = await sound(s, total, 1000), lost = have - now; say(`${what} in ${name} at ${to.toLocaleString()}: ${lost} messages lost their text${name === 'index.db' ? '' : `, with ${most} on the pages that were hit`}, ${replaced ? 'index put back' : s.content.list().join() !== was ? 'file put right' : s.vault.events.some(e => e.at >= t && e.level === 'repair') ? 'lookup table made again' : 'nothing there was in use'}, all well after ${((Date.now() - t) / 1000).toFixed(0)} s`);
+  assert.ok(lost <= most, `${lost} are too many, ${most} were hit`); have = now; assert.equal(await s.backup(verify), 'ok'); s.close();
   for (const f of existsSync(at('quarantine')) ? readdirSync(at('quarantine')) : []) rmSync(at(`quarantine/${f}`), { force: true });
 }
 // ---- and out again, with nothing but the mail files and the key --------------------------------------
