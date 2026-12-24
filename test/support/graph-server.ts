@@ -12,6 +12,10 @@ import { MailStore, type Secret } from '../../src/engine/store/mailstore.ts';
 import { GraphProvider } from '../../src/engine/sync/graph.ts';
 import type { AccountStatus } from '../../src/shared/types.ts';
 
+// Whatever a setting says or forgets to say, no test talks to anything but this computer.
+const real = globalThis.fetch;
+globalThis.fetch = (to, o) => { const { hostname } = new URL(to instanceof Request ? to.url : to); if (!['127.0.0.1', 'localhost', '[::1]'].includes(hostname)) throw new Error(`A test tried to reach ${hostname}.`); return real(to, o); };
+
 /**
  * A stand-in for the parts of Microsoft Graph that Outlookout uses, written from Microsoft's published documentation.
  * It is strict on purpose: whatever the documentation doesn't allow is refused, so passing here means something.
@@ -35,6 +39,8 @@ export interface Rights {
   open: 'full' | 'some' | 'none'; send: boolean; calendar: 'write' | 'read' | 'none';
   /** Where the copy of what was sent lands: "the sending user's Sent Items folder, the from user's Sent Items folder, or both. It can also not be saved at all". */
   copy: 'theirs' | 'own' | 'both' | 'none';
+  /** How long that takes, in milliseconds. */
+  copyAfter: number;
   /** The documentation doesn't say that these work with the .Shared permissions, so here they can be refused. */
   refuses: ('mail delta' | 'calendar delta' | 'calendar delta later' | 'permanentDelete')[];
 }
@@ -155,7 +161,7 @@ export class GraphServer {
   share(address: string, o: Partial<Rights> & { name?: string; mail?: string } = {}) {
     const { name = address.split('@')[0]!, mail = address, ...r } = o, box = new GraphServer(); box.seed(); box.me = mail; box.url = this.url; box.loginUrl = this.loginUrl; box.n = 1000 * (this.others.size + 1); // ids are never the same in two mailboxes
     box.delivered = this.delivered;
-    const x = { box, name, mail, rights: { open: 'full', send: true, calendar: 'write', copy: 'theirs', refuses: [], ...r } as Rights }; this.others.set(address.toLowerCase(), x); return x;
+    const x = { box, name, mail, rights: { open: 'full', send: true, calendar: 'write', copy: 'theirs', copyAfter: 0, refuses: [], ...r } as Rights }; this.others.set(address.toLowerCase(), x); return x;
   }
 
   // ---- the wire -----------------------------------------------------------------------------------------
@@ -285,10 +291,7 @@ export class GraphServer {
       if (send && !rights.send) return no(403, 'ErrorSendAsDenied', 'The user account which was used to submit this request does not have the right to send mail on behalf of the specified sending account. Cannot submit message.');
     }
     const before = new Set(box.messages.keys()), sent = box.folder('sentitems').id, a = await box.route(method, `/me/${s.map(encodeURIComponent).join('/')}${query ? `?${query}` : ''}`, headers, body);
-    if (send) for (const m of box.in(sent)) if (s[0] === 'sendMail' ? !before.has(m.key) : m.key === /k\d+/.exec(s[1]!)![0]) {
-      if (rights.copy === 'own' || rights.copy === 'both') this.add('sentitems', structuredClone(m.props), m.raw);
-      if (rights.copy === 'own' || rights.copy === 'none') box.remove(m.key);
-    }
+    if (send) for (const m of box.in(sent)) if (s[0] === 'sendMail' ? !before.has(m.key) : m.key === /k\d+/.exec(s[1]!)![0]) this.copies(box, m, rights, rights.copy === 'own' ? [this] : rights.copy === 'both' ? [box, this] : rights.copy === 'none' ? [] : [box]);
     // Links lead back to where the question was asked.
     for (const k of ['@odata.nextLink', '@odata.deltaLink']) if (a.body?.[k]) a.body[k] = a.body[k].replace(`${box.url}/me/`, `${this.url}${path.split('/').slice(0, 3).join('/')}/`);
     return a;
@@ -429,6 +432,12 @@ export class GraphServer {
     for (const [k, v] of ext) m.ext.set(k, v);
     m.files = files; m.inside = inside; m.ext.set('Integer 0xe08', String(raw?.length ?? 1000));
     return m;
+  }
+  /** What was sent for somebody else, taken from where it lies and filed where it belongs. */
+  private copies(lies: GraphServer, m: Msg, { copyAfter }: Rights, to: GraphServer[]) {
+    const file = () => { for (const s of to) if (s !== lies || copyAfter) { const c = s.messages.get(s.add('sentitems', structuredClone(m.props), m.raw))!; c.files = m.files; c.inside = m.inside; } };
+    if (!to.includes(lies) || copyAfter) lies.remove(m.key);
+    if (copyAfter) setTimeout(file, copyAfter).unref(); else file();
   }
   /** Off it goes, and a moment later it turns up in Sent Items. */
   private dispatch(m: Msg) {

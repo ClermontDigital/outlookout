@@ -1133,6 +1133,8 @@ export class MailStore {
   }
   /** Whether this is the server's number of a message that was here before another one. Copies look the same, so one that was there all along could be taken for the new one. */
   wasBefore(accountId: string, remoteId: string, id: number | null) { return !!this.db.get('SELECT 1 FROM messages WHERE account_id=? AND remote_id=? AND id<?', accountId, remoteId, id ?? Number.MAX_SAFE_INTEGER); }
+  /** What was sent is on the server in another place, so it isn't kept here as well. */
+  forget(id: number) { const m = this.message(id); if (!m) return; this.db.run('DELETE FROM messages WHERE id=?', id); if (m.content) this.dropContent([m.content]); this.changed([m]); }
   /** A copy that can't be made any more: the original went from the server before it was asked, and its content was never here. */
   dropCopy(id: number) { const m = this.message(id); if (m && !m.content && !m.remoteId) { this.db.run('DELETE FROM messages WHERE id=?', id); this.changed([m]); } }
   /** Keep the labels on stored content current, so a rebuild would put everything back where it is now. */

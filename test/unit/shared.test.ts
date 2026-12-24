@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext as T } from 'node:test';
@@ -145,8 +145,29 @@ test('not allowed to send: says who can change that, and the message waits in th
 for (const [size, bytes] of [['small', 1000], ['large', 5 * 2 ** 20]] as const) for (const copy of ['theirs', 'own'] as const) test(`a ${size} message whose answer is lost (copy: ${copy}) isn’t sent twice`, async t => {
   const c = await connect(t), s = c.shared(INFO, { copy }); t.after(() => s.provider.close()); await s.sync();
   const raw = await letter(INFO, [{ name: 'f.bin', mime: 'application/octet-stream', data: randomBytes(bytes) }]); c.server.fail(size === 'large' ? /POST \/users\/.*\/send$/ : /POST \/users\/.*\/sendMail/, 'lose');
-  const went = await s.provider.send(raw, envelope).then(r => r.savedToSent, (e: MailError & { uncertain?: boolean }) => { assert.equal(e.uncertain, true, e.message); return null; });
-  assert.equal(went, true); assert.equal(c.server.delivered.length, 1);
+  assert.deepEqual(await s.provider.send(raw, envelope), { savedToSent: false, look: true }); assert.equal(c.server.delivered.length, 1);
+  // Until it has left the Outbox, asking again changes nothing, also after a restart.
+  s.reopen(); assert.deepEqual(await s.provider.send(raw, envelope), { savedToSent: false, look: true }); assert.equal(c.server.delivered.length, 1);
+});
+
+test('Outlookout stopped just after a message has gone: it is filed and nothing else, whatever anybody presses', async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'outlookout-shared-')), later = `${dir}-later`, server = await new GraphServer().start(), c = await start(t, { dir, server }), open = [c]; t.after(async () => { for (const x of open) await x.stop(); await server.close(); for (const d of [dir, later]) rmSync(d, { recursive: true, force: true, maxRetries: 5 }); });
+  const { box } = server.share(INFO, { copy: 'none' }), a = await c.call<Account>('accounts.addShared', c.me, INFO); await until(async () => (await c.account()).status.state === 'idle', 'the mailbox'); await c.send(a.id);
+  await until(() => server.seen(/GET \/users\/info.*\$filter=internetMessageId/).length, 'the search for a copy'); cpSync(dir, later, { recursive: true }); await open.pop()!.stop(); assert.equal(server.delivered.length, 1); for (const m of box.in('sentitems')) box.remove(m.key);
+  const b = await start(t, { dir: later, server }); open.push(b); assert.deepEqual([b.outbox(), b.subjects(a.id, 'sent')], [[], ['Opening hours']]); for (const { id } of b.s.db.all<{ id: number }>('SELECT message_id id FROM outbox')) await b.call('compose.retry', id);
+  await until(() => box.in('sentitems').length === 1 && !b.s.nextOp(a.id), 'the copy'); await new Promise(r => setTimeout(r, 1200)); assert.equal(server.delivered.length, 1);
+});
+
+test('with yourself in Cc and the shared address in To, Sent Items still gets its copy', async t => {
+  const c = await start(t), { box } = c.server.share(INFO, { copy: 'none' }), a = await c.call<Account>('accounts.addShared', c.me, INFO); await until(async () => (await c.account()).status.state === 'idle', 'the mailbox');
+  c.server.fail(/sendMail/, r => { const internetMessageId = /^Message-ID: *(.+)$/im.exec(c.server.delivered[0]!.raw.toString())![1]!.trim(); for (const s of [c.server, box]) s.add('inbox', { subject: 'Opening hours', internetMessageId }); return r; });
+  await c.send(a.id, { to: [ANN, { name: '', address: INFO }], cc: [{ name: '', address: 'me@contoso.com' }] }); await until(() => box.in('sentitems').length === 1 && c.subjects(a.id, 'sent').length === 1 && !c.s.nextOp(a.id), 'the copy'); assert.equal(c.server.delivered.length, 1);
+});
+
+for (const [when, copyAfter] of [['a moment', 1500], ['long', 7000]] as const) test(`the server’s copy that comes ${when} after a message has gone is the only one there is`, async t => {
+  const c = await start(t), { box } = c.server.share(INFO, { copyAfter }), a = await c.call<Account>('accounts.addShared', c.me, INFO); await until(async () => (await c.account()).status.state === 'idle', 'the mailbox'); await c.send(a.id);
+  await until(() => c.server.delivered.length, 'it to go'); await new Promise(r => setTimeout(r, copyAfter + 500)); await c.call('sync.now'); await until(() => !c.s.nextOp(a.id) && box.in('sentitems').length === 1 && c.subjects(a.id, 'sent').length === 1, 'one copy', 25_000);
+  await c.call('sync.now'); await new Promise(r => setTimeout(r, 400)); assert.deepEqual([box.in('sentitems').length, c.subjects(a.id, 'sent').length, box.in('deleteditems').length, c.server.delivered.length], [1, 1, 0, 1]);
 });
 
 test('nothing went, and it says so: refused large ones leave no half message behind', async t => {

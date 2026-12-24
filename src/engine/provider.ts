@@ -38,7 +38,10 @@ export interface Provider {
   /** Tell the server about one local change. Repeating one that already happened must succeed. */
   execute(op: Op): Promise<void>;
   fetchBody(m: MessageRec): Promise<Buffer>;
-  /** Resolves once the server has accepted the message. savedToSent: the server files a copy itself. look: it might yet, so look for it before adding ours. */
+  /**
+   * Resolves as soon as the server has accepted the message, as from then on it mustn't be sent again: anything else that takes time
+   * comes after that is on disk. savedToSent: the server files a copy itself. look: it may, so look for it before adding ours.
+   */
   send(raw: Buffer, envelope: Envelope): Promise<{ savedToSent: boolean; look?: boolean }>;
   close(): Promise<void>;
 }

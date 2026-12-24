@@ -266,7 +266,7 @@ class Runner {
       if (m) store.db.tx(() => {
         store.db.run('DELETE FROM outbox WHERE message_id=?', id);
         if (savedToSent) store.db.run('DELETE FROM messages WHERE id=?', id); // the server's own copy arrives in a moment
-        else { store.db.run('UPDATE messages SET folder_id=?, received=? WHERE id=?', sent.id, Date.now(), id); store.queue(this.id, 'append', id, null, { to: sent.id, ...(look && { look }) }); }
+        else { store.db.run('UPDATE messages SET folder_id=?, received=? WHERE id=?', sent.id, Date.now(), id); store.queue(this.id, 'append', id, null, { to: sent.id, ...(look && { sent: true }) }); }
         if (envelope.sourceId && envelope.mode !== 'new') store.setAnswered(envelope.sourceId, envelope.mode === 'forward' ? 'forwarded' : 'answered');
       });
       this.accepted.delete(id);
