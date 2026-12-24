@@ -217,12 +217,13 @@ test('access taken away: the mail and the changes stay, it says so, and it all g
   await until(() => c.subjects(a.id, 'inbox').length === 3, 'its mail'); await until(async () => (await c.account()).status.state === 'idle', 'it to be done'); const inbox = await c.folder(a.id, 'inbox');
   rights.open = 'none'; rights.calendar = 'none'; const rows = c.s.page({ folder: inbox.id, filter: 'all', sort: 'date', desc: true }, 0, 9); await c.call('messages.setRead', [rows[0]!.id], true); await c.call('messages.delete', [rows[1]!.id]); const sent = await c.send(a.id);
   await until(async () => (await c.account()).status.state === 'error', 'it to be noticed'); assert.match((await c.account()).status.message!, /no longer have access to info@contoso\.com\. Ask your IT admin to give you Full Access.*so do your changes/);
-  await until(() => c.outbox()[0]?.[0] === 'failed', 'the message'); assert.match(c.outbox()[0]![1]!, /no longer have access/); assert.ok(c.s.raw(sent));
+  await until(() => /no longer have access/.test(c.outbox()[0]?.[1] ?? ''), 'the message'); assert.equal(c.outbox()[0]![0], 'queued', 'it waits like everything else'); assert.ok(c.s.raw(sent));
+  const set = await c.call<Draft>('compose.create', { mode: 'new', accountId: a.id, to: [ANN] }); await c.call('compose.save', { ...set, subject: 'At noon', html: '<p>x</p>' }); await c.call('compose.send', set.id, Date.now() + 300); await until(() => c.outbox().every(([state, why]) => state === 'queued' && why), 'the one for a chosen time to be due');
   assert.equal(c.subjects(a.id, 'inbox').length, 2); assert.equal(c.subjects(a.id, 'trash').length, 1); assert.deepEqual(c.s.db.all<{ kind: string }>('SELECT kind FROM ops WHERE account_id=? ORDER BY id', a.id).map(o => o.kind).slice(0, 2), ['read', 'move']);
   assert.equal((await c.account('me@contoso.com')).status.state, 'idle', 'my own goes on as ever');
-  for (const id of [a.id, c.me]) { const lost = await c.call<{ mail: number; changes: number }>('accounts.unsaved', id); assert.equal(lost.mail, 1); assert.ok(lost.changes >= 2, 'closing it now would lose these'); }
+  for (const id of [a.id, c.me]) { const lost = await c.call<{ mail: number; changes: number }>('accounts.unsaved', id); assert.equal(lost.mail, 2); assert.ok(lost.changes >= 2, 'closing it now would lose these'); }
   rights.open = 'full'; rights.calendar = 'write'; await c.call('sync.now'); await until(async () => (await c.account()).status.state === 'idle' && !c.s.nextOp(a.id), 'it to be back');
-  assert.equal(box.in('deleteditems').length, 1); assert.equal(keys.filter(k => box.messages.get(k)!.props.isRead).length, 1); await c.call('compose.retry', sent); await until(() => c.server.delivered.length === 1, 'the message');
+  assert.equal(box.in('deleteditems').length, 1); assert.equal(keys.filter(k => box.messages.get(k)!.props.isRead).length, 1); await until(() => c.server.delivered.length === 2 && !c.outbox().length, 'both messages, by themselves');
 });
 
 test('only whole answers count: access that ends in the middle of a round deletes nothing here', async t => {

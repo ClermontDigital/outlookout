@@ -45,8 +45,9 @@ class Runner {
   /** Taken by the server but not filed here yet, and whether the server files its own copy. These must never be sent again. */
   private accepted = new Map<number, { savedToSent: boolean; look?: boolean }>();
   private swept = false;
-  /** A shared mailbox that can't be opened any more. */
+  /** A shared mailbox that can't be opened any more, and its mail that waits for that to change. */
   private closed = false;
+  private locked = new Set<number>();
 
   constructor(id: string, o: RunnerOptions, rules: Rules) { this.id = id; this.o = o; this.rules = rules; }
 
@@ -131,6 +132,7 @@ class Runner {
           if (full) this.lastFull = Date.now();
         }
         failures = 0; this.closed = false;
+        for (const id of this.locked) { this.o.store.db.run("UPDATE outbox SET send_after=? WHERE message_id=? AND state='queued'", Date.now(), id); this.locked.delete(id); }
         this.setStatus({ state: 'idle', lastSync: Date.now() });
         this.bodyNudge.abort();
         this.nudgedForOpsOnly = false;
@@ -250,7 +252,8 @@ class Runner {
       } catch (e) {
         const err = e as MailError & { uncertain?: boolean };
         if (err.uncertain) again(id, 'uncertain', 'The connection dropped just as this was being sent, so it may or may not have gone. Check Sent Items before sending it again.');
-        else if (err.kind === 'rejected' || err.kind === 'gone' || err.kind === 'closed') again(id, 'failed', err.message);
+        else if (err.kind === 'rejected' || err.kind === 'gone') again(id, 'failed', err.message);
+        else if (err.kind === 'closed') { this.locked.add(id); again(id, 'queued', err.message, LOCKED_OUT); this.wake('quick'); }
         else again(id, 'queued', err.kind ? err.message : 'This could not be sent yet. Trying again shortly.', Math.min(err.retryAfter ?? 5000 * 2 ** Math.min(o.attempts, 6), err.retryAfter ? LONGEST : 5 * 60_000));
         if (err.kind === 'auth') this.setStatus({ state: 'auth', message: err.message });
       } finally { this.sending = null; }
