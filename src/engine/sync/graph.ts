@@ -48,6 +48,10 @@ const writeBegun = (b: Begun) => `${b.id}${b.had === undefined ? '' : `,${b.had}
 /** Who a message is for, and what it says, the same whether we wrote it or the server tells us. */
 const readers = (p: Parsed) => [p.to, p.cc, p.bcc].flatMap(l => l.map(a => a.address.toLowerCase() || a.name).sort());
 const gist = (subject: string, text: string, to: string[]) => JSON.stringify([...[subject, text].map(s => s.replace(/\s+/g, ' ').trim()), to.join()]);
+/** Which version of a draft is on its way up: what it says, the names of its files, and of those that go along at once. */
+type Uploading = { op: number; id: string; gist: string; names: string[]; first: string[] };
+const within = (some: string[], all: string[]) => { const left = [...all]; return some.every(n => { const i = left.indexOf(n); if (i >= 0) left.splice(i, 1); return i >= 0; }); };
+const same = (a: string[], b: string[]) => a.length === b.length && within(a, b);
 /** How a draft is mentioned to the person. */
 const named = (subject?: string) => subject ? `The draft “${subject}”` : 'A draft without a subject';
 const people = (r: any) => (Array.isArray(r) ? r : []).map(person).filter(a => a.address || a.name);
@@ -530,13 +534,17 @@ export class GraphProvider implements Provider {
       }
       case 'draft': {
         const raw = m && this.store.raw(m.id), old = op.remoteKey ?? m?.remoteId ?? null;
-        if (!m || !raw || !this.draftHere(m)) return; // sent, discarded or moved to another account since
+        if (!m || !this.draftHere(m)) { // sent, discarded or moved to another account since
+          if (!await this.outdated(op, null)) this.store.vault.note('problem', `${named(m?.subject)} was also changed on another device. That version is still in the Drafts folder of ${this.me().address}.`);
+          return;
+        }
+        if (!raw) return; // It can't be read here any more, so whatever is on the server is all there is.
         // Saved again since, so only the latest version needs to go.
         if (op.attempts === 0 && !this.begun(op) && this.store.db.get("SELECT 1 FROM ops WHERE message_id=? AND id>? AND kind='draft'", m.id, op.id)) return;
         const hash = sha256(raw), from: string[] = op.payload.base ?? [];
         if (old && old === m.remoteId && this.written(old)?.hash === hash) return; // went up along with an earlier change
         // MIME can't be edited in place: put the new draft up, then take the old one down.
-        const alone = await this.outdated(op, raw, m), { id, fresh } = await this.make(op, (mark, begun) => this.upload(raw, undefined, mark, begun), () => this.search(header(raw, 'message-id'), DRAFTS, m, 'drafts', m.id, op.remoteKey));
+        const alone = await this.outdated(op, raw), { id, fresh } = await this.make(op, (mark, begun) => this.upload(raw, undefined, mark, begun), () => this.search(header(raw, 'message-id'), DRAFTS, m, 'drafts', m.id, op.remoteKey));
         if (!this.draftHere(this.store.message(m.id))) return this.discard(id, true); // the change that came meanwhile sees to the old one
         await this.adopt(op, m.id, id);
         if (fresh && (m.flag || m.categories.length)) await this.http.call('PATCH', `/me/messages/${enc(id)}`, { body: { flag: flagStatus(m.flag), categories: m.categories }, prefer: 'return=minimal' });
@@ -623,19 +631,28 @@ export class GraphProvider implements Provider {
   }
   private begun(op: Op) { return this.store.kv(this.kv('making'))?.split(' ')[0] === String(op.id); }
   /**
-   * A draft can be written in again while its last version is still on its way up. Then that one has to go, whether or not we heard that
-   * it had arrived. False if somebody has been writing in it since: then it stays.
+   * A draft can be written in again, sent or thrown away while its last version is still on its way up. Then that one has to go, whether or
+   * not we heard that it had arrived. But only if it is still what went up from here, word for word and file for file. False if it isn't:
+   * then somebody has been writing in it on another device, or has sent it from there, and it stays.
    */
-  private async outdated(op: Op, raw: Buffer, m: MessageRec): Promise<boolean> {
-    const key = this.kv('making'), of = this.kv('making-of'), p = await parseMail(raw), now = { op: op.id, id: header(raw, 'message-id'), gist: sha256(Buffer.from(gist(p.subject, textOf(p), readers(p)))), files: p.parts.length };
-    const was = JSON.parse(this.store.kv(of) ?? 'null') as typeof now | null; let free = true;
-    if (this.begun(op) && was?.op === op.id && was.id !== now.id) {
-      const [, made, part] = this.store.kv(key)!.split(' '), id = made === 'part' ? readBegun(part!).id : made ?? await this.search(was.id, DRAFTS, m, 'drafts', m.id, op.remoteKey);
-      const there = id && made !== 'part' ? await this.version(id) : null;
-      if (there?.open && (there.files > was.files || sha256(Buffer.from(gist(there.subject, there.text, there.to))) !== was.gist)) free = false;
-      else if (id && (there?.open || made === 'part')) await this.discard(id, true);
+  private async outdated(op: Op, raw: Buffer | null): Promise<boolean> {
+    const key = this.kv('making'), of = this.kv('making-of'), was = this.begun(op) ? JSON.parse(this.store.kv(of) ?? 'null') as Uploading | null : null, id = raw && header(raw, 'message-id');
+    let free = true;
+    if (was?.op === op.id && was.id !== id) {
+      const [, made, part] = this.store.kv(key)!.split(' '), at = made === 'part' ? readBegun(part!).id : made ?? await this.search(was.id, DRAFTS, { subject: '', fromAddr: '', received: 0 }, 'drafts', op.messageId!, op.remoteKey);
+      const there = at ? await this.version(at) : null;
+      if (there?.open) {
+        // Its files follow one by one, so until all of it is there some can be missing.
+        const files = made === undefined ? same(there.names, was.first) : made === 'part' ? within(was.first, there.names) && within(there.names, was.names) : same(there.names, was.names);
+        free = files && sha256(Buffer.from(gist(there.subject, there.text, there.to))) === was.gist;
+        // Names are all there is to go by for files, so with those it goes to Deleted Items, from where it can be had back.
+        if (free) await (was.names.length ? this.http.call('DELETE', `/me/messages/${enc(at!)}`).catch(e => { if ((e as MailError).kind !== 'gone') throw e; }) : this.discard(at!, true));
+      }
       this.store.setKv(key, `${op.id}`);
     }
+    if (!raw) { this.store.setKv(of, null); return free; }
+    const p = await parseMail(raw), names = p.parts.map(f => f.name), later = raw.length > SIMPLE_LIMIT ? (await split(raw, SIMPLE_LIMIT))?.files.map(f => f.name) ?? [] : [];
+    const now: Uploading = { op: op.id, id: id!, gist: sha256(Buffer.from(gist(p.subject, textOf(p), readers(p)))), names, first: later.reduce((l, n) => l.toSpliced(l.indexOf(n), 1), names) };
     this.store.setKv(of, JSON.stringify(now));
     return free;
   }
@@ -661,12 +678,12 @@ export class GraphProvider implements Provider {
     for (const x of r) if (x.status !== 200) throw toError(x);
     const m = r[0]!.body, files = r[1]!.body.value as { name: string; size: number }[], to = (l: any) => people(l).map(a => a.address.toLowerCase() || a.name).sort();
     return { key: m.changeKey as string, open: m.isDraft === true && m.parentFolderId !== this.find('trash')?.remoteId, print: sha256(Buffer.from(JSON.stringify([m.subject, m.body?.content, to(m.toRecipients), to(m.ccRecipients), to(m.bccRecipients), m.importance, files.map(f => `${f.size} ${f.name}`).sort()]))).slice(0, 32),
-      subject: String(m.subject ?? ''), text: textOf({ html: m.body?.contentType === 'html' ? m.body.content : null, text: m.body?.content ?? '' } as Parsed), to: [...to(m.toRecipients), ...to(m.ccRecipients), ...to(m.bccRecipients)], files: files.length };
+      subject: String(m.subject ?? ''), text: textOf({ html: m.body?.contentType === 'html' ? m.body.content : null, text: m.body?.content ?? '' } as Parsed), to: [...to(m.toRecipients), ...to(m.ccRecipients), ...to(m.bccRecipients)], names: files.map(f => f.name) };
   }
   /** Whether a draft says what this computer wrote, so that nobody has been writing in it since. */
   private async says(v: NonNullable<Awaited<ReturnType<GraphProvider['version']>>>, raw: Buffer) {
     const p = await parseMail(raw);
-    return gist(p.subject, textOf(p), readers(p)) === gist(v.subject, v.text, v.to) && p.parts.length === v.files;
+    return gist(p.subject, textOf(p), readers(p)) === gist(v.subject, v.text, v.to) && p.parts.length === v.names.length;
   }
   /** Take down a draft that was replaced, sent or thrown away here. False if it isn't the version that was opened here: then it is somebody's work, and stays. */
   private async retire(id: string, from: string[]): Promise<boolean> {
