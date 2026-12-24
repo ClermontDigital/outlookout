@@ -4,9 +4,9 @@ import path from 'node:path';
 import type { HealthEvent } from '../../shared/types.ts';
 import { codeOf, Db, isDamage, isStorage, kindOf, type Lock } from './db.ts';
 import { copyFlushed, flush, renamePatiently, writeAtomic } from './files.ts';
-import { Cabinet, type Key } from './keys.ts';
+import { Cabinet, foreign, Locked, type Key } from './keys.ts';
 import { migrate } from './schema.ts';
-import { encryptInto } from './sealing.ts';
+import { clear, encryptInto, tidy } from './sealing.ts';
 
 /** What is wrong with a database file; empty when it is sound, null when it couldn't be looked at. */
 export type Verify = (file: string, lock: Lock | null) => Promise<string[] | null>;
@@ -76,6 +76,8 @@ export class Vault {
   suspect() { try { writeFileSync(this.suspectMark, ''); } catch { rmSync(this.cleanMark, { force: true }); } }
 
   open(): Db {
+    // Without this, everything would look damaged and be set aside.
+    if (this.key && foreign(this.dir, this.key)) throw new Locked('The key that is kept here belongs to other mail.');
     if (this.key && !existsSync(this.indexFile) && this.old()) this.convert();
     try { if (this.key) this.shut(); return this.openIndex(); } catch (e) { this.release(); throw e; }
   }
@@ -86,14 +88,14 @@ export class Vault {
   }
   /** Encrypt an index that is there already. Everything that can be wrong with it is put right first, as at any other start. If it can't be done now, it stays as it is until the next one. */
   private convert() {
-    const { key } = this, next = path.join(this.dir, 'index.db.new'), clear = () => { for (const s of [...PARTS, '.lead']) rmSync(next + s, { force: true }); };
-    this.key = null; this.cabinet = new Cabinet(this.dir, null); let old: Db | null = null;
+    const { key } = this, next = path.join(this.dir, 'index.db.new');
+    this.key = null; this.cabinet = new Cabinet(this.dir, null); const old = this.openIndex();
     try {
-      old = this.openIndex(); old.exec('PRAGMA wal_checkpoint(TRUNCATE)'); old.close(); old = null; this.closed(); clear();
+      try { old.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } finally { old.close(); } this.closed(); clear(next);
       const disk = statfsSync(this.dir), size = statSync(this.oldFile).size; if (disk.bavail * disk.bsize < size * 1.2 + 200 * 2 ** 20) throw Object.assign(new Error('There is not enough free disk space to encrypt your mail yet.'), { code: 'ENOSPC' });
-      encryptInto(this.oldFile, next, key!.lock('index')); flush(next); renamePatiently(next, path.join(this.dir, 'index.db')); clear();
+      encryptInto(this.oldFile, next, key!.lock('index')); flush(next); renamePatiently(next, path.join(this.dir, 'index.db'));
     } catch (e) {
-      old?.close(); clear(); if (isDamage(e)) this.suspect(); else if (!isStorage(e)) throw e; // damaged after all: the next start goes through every byte of it
+      tidy(next); if (isDamage(e)) this.suspect(); else if (!isStorage(e)) console.error(e); // damaged after all: the next start goes through every byte of it
       this.later = (e as { code?: string }).code === 'ENOSPC' ? (e as Error).message : `Your mail could not be encrypted yet (${(e as Error).message}). It is tried again at the next start.`; this.note('problem', this.later); return;
     }
     this.key = key; this.cabinet = new Cabinet(this.dir, key); this.converted = true;
@@ -127,7 +129,7 @@ export class Vault {
     this.replaced = true;
     return this.ready(this.db(this.indexFile));
   }
-  private db(file: string) { return new Db(file, { lock: this.lock }); }
+  private db(file: string, lenient = false) { return new Db(file, { lock: this.lock, lenient }); }
   private ready(db: Db) {
     this.restored = Boolean(db.get("SELECT 1 FROM kv WHERE key='needs-reconcile'"));
     // Only now: a start that failed half-way must not make the next one skip its checks.
@@ -146,7 +148,12 @@ export class Vault {
       let problems = suspect ? db.check('full') : clean ? [] : db.check('quick');
       if (problems.length && suspect) {
         // Often it is only one of the lookup tables inside the index, and those can be made again from the real data.
-        try { db.exec('REINDEX'); const left = db.check('full'); if (!left.length) this.note('repair', 'A lookup table inside the mail index was damaged and has been made again. No mail was affected.'); problems = left; } catch (e) { if (!isDamage(e)) throw e; }
+        // An encrypted page is unreadable as a whole when a byte of it is wrong. For this it is read all the same, and afterwards everything has to be right again without that.
+        try {
+          if (this.lock) { db.close(); db = this.db(this.indexFile, true); }
+          db.exec('REINDEX'); if (this.lock) { db.close(); db = this.db(this.indexFile); }
+          const left = db.check('full'); if (!left.length) this.note('repair', 'A lookup table inside the mail index was damaged and has been made again. No mail was affected.'); problems = left;
+        } catch (e) { if (!isDamage(e)) throw e; }
       }
       if (!problems.length) {
         migrate(db);
@@ -168,7 +175,7 @@ export class Vault {
 
   /** Put the newest sound backup in the index's place, or an empty index when every backup has been read and is no good. */
   private replace() {
-    const next = `${this.indexFile}.new`, clear = (file: string) => { for (const s of [...PARTS, '.lead']) rmSync(file + s, { force: true }); };
+    const next = `${this.indexFile}.new`;
     let from: { at: number } | null = null, writing = false;
     for (const b of this.backups()) {
       clear(next);
@@ -184,7 +191,7 @@ export class Vault {
     if (!from) { clear(next); const db = this.db(next); try { this.prepare(db, false); } finally { db.close(); } }
     // What is left of the old index's log must never be applied to the new one.
     this.setAside();
-    flush(next); renamePatiently(next, this.indexFile); clear(next);
+    flush(next); renamePatiently(next, this.indexFile); tidy(next);
     this.note('repair', from ? `Restored the mail index from the backup made ${new Date(from.at).toLocaleString()}.${writing ? ' A message you were writing then is back in Drafts, even if it has been sent since. Check Sent Items before sending it.' : ''}` : 'Rebuilding the mail index from your stored messages.');
   }
   private prepare(db: Db, old: boolean) {
@@ -247,7 +254,7 @@ export class Vault {
     db.exec('PRAGMA wal_autocheckpoint=0');
     try {
       if (db.get('PRAGMA main.wal_checkpoint(TRUNCATE)')!.busy) throw new Error('The mail index is in use.');
-      const from = await open(db.file, 'r'), size = db.bytes();
+      const from = await open(db.file, 'r'), { size } = await from.stat();
       try {
         const out = await open(to, 'w');
         try {
@@ -255,7 +262,7 @@ export class Vault {
           for (let at = 0; at < size;) {
             if (this.halting) throw new Error('stopping');
             if (at === LOCKED_AT) { await out.write(Buffer.alloc(PAGE), 0, PAGE, at); at += PAGE; continue; }
-            const want = Math.min(b.length, (at < LOCKED_AT ? Math.min(size, LOCKED_AT) : size) - at), { bytesRead } = await from.read(b, 0, want, at); if (!bytesRead) throw new Error('The mail index is shorter than it says.');
+            const want = Math.min(b.length, (at < LOCKED_AT ? Math.min(size, LOCKED_AT) : size) - at), { bytesRead } = await from.read(b, 0, want, at); if (!bytesRead) throw new Error('The mail index became shorter while it was copied.');
             for (let done = 0; done < bytesRead;) done += (await out.write(b, done, bytesRead - done, at + done)).bytesWritten; at += bytesRead;
           }
           await out.sync();
@@ -265,7 +272,7 @@ export class Vault {
   }
 
   /** What was kept before there was a key, and anyone can still read. Backups are of no use any more once there is an encrypted one. */
-  get exposed() { return this.key ? this.backups().filter(b => kindOf(b.file, this.lock) === 'plain') : []; }
+  get exposed() { return this.key ? this.backups().filter(b => { try { return kindOf(b.file, this.lock) === 'plain'; } catch { return false; } }) : []; }
 
   /** After an account is removed: the newest backup no longer has it, so nothing older may stay around. */
   forgetOlder() {

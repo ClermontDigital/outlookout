@@ -1,5 +1,6 @@
 // Writes mail as fast as it can and reports each message only once the store says it is saved. The test kills it.
 import { MailStore } from '../../src/engine/store/mailstore.ts';
+import './mailbox.ts';
 const s = new MailStore(process.argv[2]!, { shardLimit: 3_000_000 });
 const id = s.accounts().find(a => a.kind === 'graph')?.id ?? s.addAccount({ kind: 'graph', email: 'me@example.com', name: 'Me', config: {} });
 const inbox = s.role(id, 'inbox').id, trash = s.role(id, 'trash').id;

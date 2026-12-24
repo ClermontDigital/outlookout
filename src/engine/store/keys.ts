@@ -72,6 +72,16 @@ export class Cabinet {
   }
 }
 
+/** The databases of a mailbox that are encrypted: 'sealed' if it is with this key, 'other' if it is another one or the beginning of the file is damaged. */
+function sealed(dir: string, key: Key | null): ReturnType<typeof kindOf>[] {
+  const list = (d: string, re: RegExp) => { try { return readdirSync(path.join(dir, d)).filter(f => re.test(f)).map(f => path.join(dir, d, f)); } catch { return []; } };
+  const files: [string, string][] = [...list('', /^index\.db$/).map(f => [f, 'index'] as [string, string]), ...list('backup', /^mail-\d+\.db$/).map(f => [f, 'index'] as [string, string]), ...list('content', /^\d+\.db$/).map(f => [f, `content/${parseInt(path.basename(f))}`] as [string, string])];
+  // One that can't be looked into just now says nothing, and is no reason to stop.
+  return files.map(([f, name]) => { try { return kindOf(f, key?.lock(name) ?? null); } catch { return 'none'; } }).filter(k => k === 'sealed' || k === 'other');
+}
+/** Whether this is plainly not the key of this mailbox. One file on its own may have lost its beginning, but not all of them. */
+export const foreign = (dir: string, key: Key) => { const kinds = sealed(dir, key); return kinds.length > 1 && !kinds.includes('sealed'); };
+
 /** What the computer's own safe place for passwords does. Both can fail: it can be shut, or be another one than before. */
 export interface Safe {
   encrypt(s: string): Promise<string>; decrypt(s: string): Promise<string>;
@@ -106,12 +116,6 @@ export class KeyRing {
   /** Called again once all folders are there, so that each has its copy. */
   spread() { if (this.note) for (const f of this.places()) if (!existsSync(f)) try { writeAtomic(f, JSON.stringify(this.note, null, 1)); } catch { /* next time */ } }
 
-  /** The files of this mailbox that are encrypted, with what each would begin with if this were the key. */
-  private sealed(key: Key | null): ReturnType<typeof kindOf>[] {
-    const list = (d: string, re: RegExp) => { try { return readdirSync(path.join(this.dir, d)).filter(f => re.test(f)).map(f => path.join(this.dir, d, f)); } catch { return []; } };
-    const files: [string, string][] = [...list('', /^index\.db$/).map(f => [f, 'index'] as [string, string]), ...list('backup', /^mail-\d+\.db$/).map(f => [f, 'index'] as [string, string]), ...list('content', /^\d+\.db$/).map(f => [f, `content/${parseInt(path.basename(f))}`] as [string, string])];
-    return files.map(([f, name]) => kindOf(f, key?.lock(name) ?? null)).filter(k => k === 'sealed' || k === 'other');
-  }
   /** Whether nothing has been kept here yet. */
   private get empty() { return !['mail.db', 'index.db', 'profile.json', 'profile.sealed', 'content', 'backup', 'quarantine'].some(f => existsSync(path.join(this.dir, f))); }
 
@@ -120,10 +124,10 @@ export class KeyRing {
    * fresh: the app itself has just started, so what opens the key now is what was written down before.
    */
   async open(fresh: boolean): Promise<{ key: Key | null; use: boolean }> {
-    const { empty } = this, needed = existsSync(path.join(this.dir, 'index.db')) || this.sealed(null).length > 0, notes = this.notes(); let trouble: unknown = null;
+    const { empty } = this, needed = existsSync(path.join(this.dir, 'index.db')) || sealed(this.dir, null).length > 0, notes = this.notes(); let trouble: unknown = null;
     for (const n of notes) {
       const key = await this.unlock(n).catch(e => { trouble = e; return null; }); if (!key) continue;
-      const files = this.sealed(key); if (files.length > 1 && !files.includes('sealed')) { trouble = new Error('The key that is kept here belongs to other mail.'); continue; }
+      if (foreign(this.dir, key)) { trouble = new Error('The key that is kept here belongs to other mail.'); continue; }
       const note = { ...n, proved: n.proved || fresh || undefined }; if (note.proved !== n.proved) this.save(note); this.note = note;
       return { key, use: needed || !!note.proved };
     }
@@ -144,7 +148,7 @@ export class KeyRing {
 
   /** Someone has typed the recovery key. Throws in words for them. */
   async enter(text: string): Promise<Key> {
-    const key = Key.read(text), known = this.notes().find(n => n.check === key.check); if (!known && !this.sealed(key).includes('sealed')) throw new Error('This is a recovery key, but not the one for this mail.');
+    const key = Key.read(text), known = this.notes().find(n => n.check === key.check); if (!known && !sealed(this.dir, key).includes('sealed')) throw new Error('This is a recovery key, but not the one for this mail.');
     // If this computer won't keep it, the mail can still be read until the app is closed.
     try { await this.keep(key, { proved: true, kept: known?.kept ?? new Date().toISOString() }); } catch (e) { this.why = (e as Error).message; }
     return key;

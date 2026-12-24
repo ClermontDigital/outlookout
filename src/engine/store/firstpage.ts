@@ -29,9 +29,10 @@ const keys = (page: Buffer, lock: Lock, number = 1) => { const nonce = page.suba
 /** Whether this is a page that was encrypted with this key, at that place in its file, and is still as it was. */
 export const genuine = (page: Buffer, number: number, lock: Lock) => timingSafeEqual(poly1305(page.subarray(0, END + 16), keys(page, lock, number).once), page.subarray(END + 16));
 /** The first page as it would be without encryption, or null if anything in it is wrong. */
-export function openFirst(sealed: Buffer, lock: Lock): Buffer | null {
-  if (!genuine(sealed, 1, lock)) return null; const page = Buffer.from(sealed), { nonce, counter, once } = keys(page, lock);
-  stir(page.subarray(FROM, END), once.subarray(32), nonce, counter + 1); PLAIN.copy(page); return page;
+export const openFirst = (sealed: Buffer, lock: Lock): Buffer | null => genuine(sealed, 1, lock) ? read(sealed, 1, lock) : null;
+/** Any page as it would be without encryption, whether or not it is still what was written. */
+export function read(sealed: Buffer, number: number, lock: Lock): Buffer {
+  const page = Buffer.from(sealed), { nonce, counter, once } = keys(page, lock, number); stir(page.subarray(number === 1 ? FROM : 0, END), once.subarray(32), nonce, counter + 1); if (number === 1) PLAIN.copy(page); return page;
 }
 export function sealFirst(plain: Buffer, lock: Lock): Buffer {
   const page = Buffer.from(plain); randomBytes(16).copy(page, END); page[END + 15]! &= 0x7f; // so that counting never starts again from the beginning

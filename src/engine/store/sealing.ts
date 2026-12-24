@@ -6,18 +6,22 @@ import type { Key } from './keys.ts';
 
 const PARTS = ['', '-wal', '-shm', '-journal'], bad = (what: string) => Object.assign(new Error(what), { errcode: 11 });
 
+/** Before a file is made: nothing of an earlier one may be left. */
+export const clear = (file: string) => { for (const s of PARTS) rmSync(file + s, { force: true }); };
+/** Afterwards. What can't be deleted just now, because a virus scanner has it open for example, is deleted the next time. */
+export const tidy = (file: string) => { for (const s of PARTS) try { rmSync(file + s, { force: true }); } catch { /* next time */ } };
+
 /**
  * Write an encrypted copy of a database file that anyone can read, and prove that everything is in it. The other file must not be in use.
  * SQLite does it in one go and without a copy in between: an encrypted file is written with the key of whatever is open first, so that is
  * a small one that is thrown away.
  */
 export function encryptInto(from: string, to: string, lock: Lock) {
-  const lead = `${to}.lead`, clear = () => { for (const s of PARTS) rmSync(lead + s, { force: true }); };
-  clear(); const raw = openRaw(lead, lock);
+  const lead = `${to}.lead`; clear(lead); const raw = openRaw(lead, lock);
   try {
     raw.exec('CREATE TABLE lead(x)'); raw.prepare("ATTACH DATABASE ? AS old KEY ''").run(from); raw.exec('PRAGMA cache_size=-32000; PRAGMA old.cache_size=-32000; PRAGMA temp_store=MEMORY');
     raw.prepare('VACUUM old INTO ?').run(to);
-  } finally { raw.close(); clear(); }
+  } finally { raw.close(); tidy(lead); }
   const [a, b] = [openRaw(from, null), openRaw(to, lock)];
   try {
     const problems = b.prepare('PRAGMA integrity_check(5)').all().map(r => String(Object.values(r as Row)[0])).filter(r => r !== 'ok'); if (problems.length) throw bad(problems[0]!);
@@ -29,8 +33,8 @@ export function encryptInto(from: string, to: string, lock: Lock) {
 }
 /** Put an encrypted copy in the place of a file. Its log has to be gone by then: that of one file must never be applied to another. */
 export function encryptInPlace(file: string, lock: Lock) {
-  const next = `${file}.new`; for (const s of PARTS) rmSync(next + s, { force: true });
-  try { encryptInto(file, next, lock); if (existsSync(`${file}-wal`)) throw Object.assign(new Error('The file is in use.'), { code: 'EBUSY' }); renamePatiently(next, file); } finally { for (const s of PARTS) rmSync(next + s, { force: true }); }
+  const next = `${file}.new`; clear(next);
+  try { encryptInto(file, next, lock); if (existsSync(`${file}-wal`)) throw Object.assign(new Error('The file is in use.'), { code: 'EBUSY' }); renamePatiently(next, file); } finally { tidy(next); }
 }
 
 const STREAM = Buffer.from('OUTLOOKOUT-2\n'), PIECE = 2 ** 20;
