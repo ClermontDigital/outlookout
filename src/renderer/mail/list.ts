@@ -264,14 +264,14 @@ class MailList {
   /** Load whatever is on screen and missing. */
   ensure() {
     if (!this.layout) return;
-    const gen = this.gen, q = this.live;
+    const gen = this.gen, q = this.live, since = this.changes;
     for (const p of this.visiblePages()) {
       if (this.pages.has(p) || this.loading.has(p) || this.loading.size > 3) continue;
       this.loading.add(p);
       call('messages.page', q, p * PAGE, PAGE).then(rows => {
         if (gen !== this.gen) return;
         this.loading.delete(p); this.pages.set(p, rows);
-        this.note(rows);
+        this.note(rows); this.redo(since);
         if (this.pages.size > 80) { const near = this.visiblePages(), far = [...this.pages.keys()].filter(k => !near.has(k))[0]; if (far !== undefined) { for (const r of this.pages.get(far)!) { this.rows.delete(r.id); if (r.conversation) this.heads.delete(r.conversation.id); } this.pages.delete(far); if (q.conversations) for (const p of this.pages.values()) this.note(p); void this.recall(); } }
         this.ensure(); this.emit();
       }, () => { if (gen === this.gen) { this.loading.delete(p); setTimeout(() => { if (gen === this.gen) this.ensure(); }, 1000); } });
@@ -304,7 +304,7 @@ class MailList {
     if (this.refreshing || this.opening) { this.again = true; return; }
     if (!this.layout) return void this.open(this.asked.get(this.q) ?? this.q);
     this.refreshing = true;
-    const epoch = this.epoch, was = this.q, q = this.next, before = this.geo;
+    const epoch = this.epoch, was = this.q, q = this.next, before = this.geo; let since = this.changes;
     if (q !== was && q.conversations) this.asked.set(q, this.asked.get(was)!);
     let ok = false, late = false;
     try {
@@ -313,7 +313,7 @@ class MailList {
       const find = (id: number | null | undefined, head: boolean | 'around') => id === null || id === undefined ? Promise.resolve(-1) : call('messages.locate', q, id, head);
       const picked = () => Promise.all([find(focused, head), anchor && (anchor.id !== focused || anchor.head !== head) ? find(anchor.id, anchor.head) : -1]);
       const read = async () => {
-        const at = before.at(this.top), edgeRow = at && 'row' in at && this.top > 0 ? this.row(at.row) : undefined;
+        since = this.changes; const at = before.at(this.top), edgeRow = at && 'row' in at && this.top > 0 ? this.row(at.row) : undefined;
         // Scrolled past the top of a conversation that is closed now: its own row takes the place of the message that was at the edge.
         const instead = edgeRow?.within && !q.open?.includes(edgeRow.within.id) ? this.heads.get(edgeRow.within.id) : undefined;
         const [layout, edge, places] = await Promise.all([call('messages.layout', q), find((instead ?? edgeRow)?.id, !!instead || !edgeRow?.within), picked()]), geo = this.measured(layout, q.sort);
@@ -347,7 +347,7 @@ class MailList {
       if (was !== this.q) { this.again = true; return; }
       // A message was read meanwhile, and isn't in this answer any more. It would be gone for a moment, so ask once more.
       if (this.held !== null && this.live.keep !== q.keep) { late = true; return; }
-      this.gen++; this.q = q; ok = true; this.layout = layout; this.error = ''; this.put(pages); this.measure();
+      this.gen++; this.q = q; ok = true; this.layout = layout; this.error = ''; this.put(pages); if (this.redo(since)) this.again = true; this.measure();
       if (shift) { this.top += shift; this.jump++; }
       this.clamp();
       if (!elsewhere() && focused !== null) {
@@ -541,18 +541,28 @@ class MailList {
 
   /** Show a change at once, ahead of the engine confirming it. */
   patch(ids: number[], change: Partial<MessageRow>, tag?: Tag) {
-    if (this.q.conversations) this.patchAll(new Set(ids), change, tag);
+    this.changes++; this.recent = [...this.recent.slice(-19), { ids, change, tag }]; this.apply(ids, change, tag);
+    // Reading a message in an unread-only list mustn't pull it out from under the reader.
+    if (change.isRead && (this.q.filter === 'unread' || /is:unread/i.test(this.q.search ?? '')) && ids.includes(this.reading ?? -1)) this.held = this.reading;
+    this.emit();
+  }
+  private recent: { ids: number[]; change: Partial<MessageRow>; tag?: Tag }[] = []; private changes = 0;
+  /**
+   * An answer that was on its way when something was changed here can still say how it was before. For a moment that would undo what was just
+   * done, and the next click would go by it. since: how many changes there had been when it was asked for. Returns whether there were any more.
+   */
+  private redo(since: number): boolean { const n = Math.min(this.changes - since, this.recent.length); if (n > 0) for (const r of this.recent.slice(-n)) this.apply(r.ids, r.change, r.tag, false); return n > 0; }
+  /** kept: also where only what is selected is remembered. It hasn't been read again, so there nothing is done twice. */
+  private apply(ids: number[], change: Partial<MessageRow>, tag?: Tag, kept = true) {
+    if (this.q.conversations) this.patchAll(new Set(ids), change, tag, kept);
     else for (const id of ids) {
       const r = this.rows.get(id); if (!r) { const k = this.kept.get(id); if (k) this.kept.set(id, { ...k, ...change, ...(tag ? { categories: tagged(k.categories, tag) } : {}) }); continue; }
       const next = { ...r, ...change, ...(tag ? { categories: tagged(r.categories, tag) } : {}) }; this.rows.set(id, next);
       for (const p of this.pages.values()) { const i = p.indexOf(r); if (i >= 0) { p[i] = next; break; } }
     }
-    // Reading a message in an unread-only list mustn't pull it out from under the reader.
-    if (change.isRead && (this.q.filter === 'unread' || /is:unread/i.test(this.q.search ?? '')) && ids.includes(this.reading ?? -1)) this.held = this.reading;
-    this.emit();
   }
   /** The same with conversations, where a message can be on two rows, and its conversation says how many are unread and the like. */
-  private patchAll(ids: Set<number>, change: Partial<MessageRow>, tag?: Tag) {
+  private patchAll(ids: Set<number>, change: Partial<MessageRow>, tag: Tag | undefined, keep: boolean) {
     const of = (r: MessageRow): Partial<MessageRow> => tag ? { categories: tagged(r.categories, tag) } : change;
     const list = (was: number[], id: number, on: boolean) => on ? was.includes(id) ? was : [...was, id] : was.filter(x => x !== id);
     const count = (c: Conversation, id: number, r: MessageRow | undefined, all: boolean): Conversation => {
@@ -566,7 +576,7 @@ class MailList {
     const about = new Map<number, Conversation>();
     const counted = (h: MessageRow) => { let c = h.conversation!; const mine = c.ids.filter(i => ids.has(i)), all = mine.length === c.ids.length; for (const id of mine) c = count(c, id, this.rows.get(id), all); return mine.length ? c : null; };
     for (const h of this.heads.values()) { const c = counted(h); if (c) about.set(c.id, c); }
-    const kept = new Map([...new Set(this.kept.values())].map(r => { const c = r.conversation && counted(r); return [r, c || ids.has(r.id) ? { ...r, ...(ids.has(r.id) ? of(r) : {}), ...(c ? { conversation: c } : {}) } : r]; })); this.kept = new Map([...this.kept].map(([i, r]) => [i, kept.get(r)!]));
+    if (keep) { const kept = new Map([...new Set(this.kept.values())].map(r => { const c = r.conversation && counted(r); return [r, c || ids.has(r.id) ? { ...r, ...(ids.has(r.id) ? of(r) : {}), ...(c ? { conversation: c } : {}) } : r]; })); this.kept = new Map([...this.kept].map(([i, r]) => [i, kept.get(r)!])); }
     for (const p of this.pages.values()) p.forEach((r, i) => { const c = r.conversation && about.get(r.conversation.id); if (c || ids.has(r.id)) p[i] = { ...r, ...(ids.has(r.id) ? of(r) : {}), ...(c ? { conversation: c } : {}) }; });
     this.rows = new Map(); this.heads = new Map(); for (const p of this.pages.values()) this.note(p);
   }

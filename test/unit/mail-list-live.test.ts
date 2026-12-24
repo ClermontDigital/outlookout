@@ -245,6 +245,19 @@ test('what is selected is known as well when the list has no row for it', async 
   assert.deepEqual(act.selected().rows.map(r => r.id), [id]); act.cycleFlag(act.selected()); await rest(); assert.equal(engine.store.message(id)!.flag, 1);
 });
 
+for (const conversations of [false, true]) test(`what was just done is not undone for a moment by an answer from before${conversations ? ', with conversations' : ''}`, async () => {
+  const m = await mailbox(conversations), row = conversations ? m.at : 5; await list.pick({ row }); await rest(); const { id } = list.row(row)!, look = () => { const r = list.row(row)!, c = r.conversation; return [c ? c.flagged.includes(id) : r.flag === 1, c ? c.done.includes(id) : r.flag === 2, c ? c.unread : Number(!r.isRead), Object.keys(c ? c.categories : Object.fromEntries(r.categories.map(x => [x, 1]))).length].join(); };
+  const all = conversations ? 60 : 1, steps: [what: string, run: () => unknown, then: string][] = [['flag', () => act.cycleFlag(act.selected()), 'true,false,0,0'], ['done', () => act.cycleFlag(act.selected()), 'false,true,0,0'], ['unread', () => act.toggleRead(act.selected()), `false,true,${all},0`], ['category', () => act.categorize(act.selected(), 'Red category'), `false,true,${all},1`], ['read', () => act.toggleRead(act.selected()), 'false,true,0,1']];
+  for (const early of [0, 2, 5]) {
+    for (const [what, run, then] of steps) {
+      // The list is being read again, and some of the answers are there already.
+      slow = 12; void list.refresh(); for (let i = 0; i < early; i++) await pause(4); void run(); assert.equal(look(), then, `${what}, at once`);
+      const seen = new Set<string>(), stop = list.subscribe(() => { seen.add(look()); }); await rest(); stop(); assert.deepEqual([...seen].filter(x => x !== then), [], `${what}, ${early}`); assert.equal(look(), then); assert.deepEqual([engine.store.message(id)!.flag, engine.store.message(id)!.isRead], [what === 'flag' ? 1 : 2, !/^(unread|category)$/.test(what)]);
+    }
+    act.setFlag(act.selected(), 0); await rest(); await act.categorize(act.selected(), 'Red category'); await rest(); assert.equal(look(), 'false,false,0,0');
+  }
+});
+
 test('until conversations are together, the list, the button and a note say so', async () => {
   const { query, talk } = await mailbox(false), { conversations } = await import('../../src/renderer/mail/tabs.ts'), step = store.gather; listeners.add(e => { if (e.type === 'grouping') set({ grouping: { ready: e.ready, share: e.share } }); });
   store.setSettings({ conversations: false }); while (gather()); store.gather = () => { gather(0); return true; }; set({ toasts: [], grouping: { ready: false, share: 0 } });
