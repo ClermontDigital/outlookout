@@ -66,7 +66,7 @@ test('answers are understood however they are written', async t => {
   assert.equal(await at('2027-01-15T09:00:00.0000000', 'W. Europe Standard Time'), Date.UTC(2027, 0, 15, 8)); assert.equal(await at('2027-07-15T09:00:00', 'Europe/Berlin'), Date.UTC(2027, 6, 15, 7));
   assert.equal(await at('2027-01-15T09:00:00Z', 'Pacific Standard Time'), Date.UTC(2027, 0, 15, 9)); assert.equal(await at('2027-01-15T09:00:00+02:00'), Date.UTC(2027, 0, 15, 7)); assert.equal(await at('2027-01-15T09:00'), Date.UTC(2027, 0, 15, 9));
   assert.equal(await at('2027-01-15T09:00:00', '(UTC+01:00) Amsterdam, Berlin, Bern, Rome'), Date.UTC(2027, 0, 15, 8)); assert.equal(await at('2027-01-15T09:00:00', 'Customized Time Zone'), Date.UTC(2027, 0, 14, 22), 'the clock on this computer');
-  assert.equal((await answer({ status: 'somethingNew' })).status, 'off');
+  assert.equal((await answer({ status: 'somethingNew' })).status, 'off'); assert.equal((await answer({ externalAudience: 'somethingNew' })).outsiders, 'none', 'nobody is said to get replies who may not'); assert.equal((await answer({ externalAudience: undefined })).outsiders, 'none');
   x.server.fail(/^GET .*automaticRepliesSetting/, { status: 200, body: {} }); await assert.rejects(x.replies.get(x.id), /can't be shown right now/);
 });
 
@@ -141,6 +141,26 @@ test('when the connection drops after the change got there, the truth is found o
   await assert.rejects(x.replies.set(x.id, ON), /couldn't be saved/); assert.deepEqual([x.replies.on(), x.server.replies.status], [[], 'alwaysEnabled']);
   await x.replies.look(); assert.deepEqual(x.replies.on(), [x.id]);
   x.server.fail(/^PATCH/, 'drop'); await x.replies.set(x.id, { ...ON, status: 'off' }); assert.equal(x.server.replies.status, 'disabled', 'a connection that died while the computer slept is no reason to bother anyone');
+});
+
+test('after a failed save the server is asked at the next look, not a quarter of an hour later', async t => {
+  const x = await setup(t); await x.replies.look(); assert.equal(x.asked(), 1); await x.replies.look(); assert.equal(x.asked(), 1, 'it was only just asked');
+  x.server.fail(/^PATCH/, 'lose', 2); await assert.rejects(x.replies.set(x.id, ON), /couldn't be saved\. /); assert.deepEqual([x.replies.on(), x.server.replies.status], [[], 'alwaysEnabled'], 'it got there, but nobody here knows');
+  await x.replies.look(); assert.deepEqual([x.asked(), x.replies.on()], [2, [x.id]]);
+});
+
+test('one change at a time: the next is not sent before the last has its answer', async t => {
+  const x = await setup(t), inner = x.replies as unknown as { o: { graph: (id: string) => GraphHttp } }, graph = inner.o.graph, order: string[] = []; let n = 0;
+  inner.o.graph = id => { const g = graph(id), send = g.call.bind(g); g.call = async (...a: Parameters<typeof send>) => { const k = ++n; order.push(`sent ${k}`); try { return await send(...a); } finally { await new Promise(r => setTimeout(r, 30)); order.push(`answered ${k}`); } }; return g; };
+  x.server.fail(/^PATCH/, { status: 403, body: { error: { code: 'ErrorAccessDenied' } } }); // the first fails, which holds up nobody
+  const all = await Promise.allSettled([x.replies.set(x.id, ON), x.replies.set(x.id, { ...ON, inside: '<p>Two</p>' }), x.replies.set(x.id, { ...ON, inside: '<p>Three</p>' })]);
+  assert.deepEqual(order, ['sent 1', 'answered 1', 'sent 2', 'answered 2', 'sent 3', 'answered 3']); assert.deepEqual(all.map(r => r.status), ['rejected', 'fulfilled', 'fulfilled']); assert.equal(x.replies.known(x.id)!.inside, '<p>Three</p>');
+});
+
+test('a server that refuses is left alone for six hours, unless somebody asks', async t => {
+  const x = await setup(t); t.mock.timers.enable({ apis: ['Date'], now: Date.now() }); x.server.settings = 'none';
+  await x.replies.look(); await x.replies.look(); assert.equal(x.asked(), 1); t.mock.timers.tick(5.9 * HOUR); await x.replies.look(); assert.equal(x.asked(), 1); t.mock.timers.tick(.2 * HOUR); await x.replies.look(); assert.equal(x.asked(), 2);
+  t.mock.timers.tick(6000); await x.replies.look(undefined, true); assert.equal(x.asked(), 3, 'Send/Receive'); x.server.settings = 'write'; await x.replies.get(x.id); assert.equal(x.asked(), 4); t.mock.timers.tick(16 * MINUTE); await x.replies.look(); assert.equal(x.asked(), 5, 'and then as before');
 });
 
 test('changes made elsewhere are noticed, without asking all the time', async t => {
