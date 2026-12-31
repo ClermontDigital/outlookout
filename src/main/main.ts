@@ -9,7 +9,7 @@ import { APP_ID, APP_NAME } from '../shared/brand.ts';
 import type { EngineApi, Handlers, HostApi, Method } from '../shared/api.ts';
 import type { OutlookoutEvent, Reminder, Settings, Unsent } from '../shared/types.ts';
 import { TEXT_SIZES } from '../shared/themes.ts';
-import { canOpen, fileName } from '../shared/unsafe.ts';
+import { canOpen, fileName, needsMark } from '../shared/unsafe.ts';
 import { EngineHost } from './engine-host.ts';
 import { findWords, turnPage } from './message-frame.ts';
 import { source, Updates, type Hop } from './update.ts';
@@ -240,24 +240,26 @@ async function clearLeftovers() {
 }
 const MIME: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.pdf': 'application/pdf', '.txt': 'text/plain', '.csv': 'text/csv', '.html': 'text/html', '.zip': 'application/zip', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
 
-/** Mark a file as coming from the internet, so Windows and macOS apply their own protections to it. */
-async function markFromInternet(file: string) {
-  if (win) await writeFile(`${file}:Zone.Identifier`, '[ZoneTransfer]\r\nZoneId=3\r\n').catch(() => {});
-  else if (mac) await new Promise<void>(r => execFile('xattr', ['-w', 'com.apple.quarantine', `0081;${Math.floor(Date.now() / 1000).toString(16)};${APP_NAME};`, file], () => r()));
+/** Mark a file as coming from the internet, so Windows and macOS apply their own protections to it. Whether that worked: a disk that isn't Windows' or Apple's own kind may not keep such a mark. */
+async function markFromInternet(file: string): Promise<boolean> {
+  if (win) return writeFile(`${file}:Zone.Identifier`, '[ZoneTransfer]\r\nZoneId=3\r\n').then(() => true, () => false);
+  if (mac) return new Promise<boolean>(r => execFile('/usr/bin/xattr', ['-w', 'com.apple.quarantine', `0081;${Math.floor(Date.now() / 1000).toString(16)};${APP_NAME};`, file], e => r(!e)));
+  return false;
 }
-async function writeUnique(dir: string, name: string, data: Uint8Array) {
+/** opening: it is about to be opened, not just kept. */
+async function writeUnique(dir: string, name: string, data: Uint8Array, opening = false) {
   const ext = path.extname(name), stem = name.slice(0, name.length - ext.length);
   let file = path.join(dir, name);
   for (let i = 1; existsSync(file); i++) file = path.join(dir, `${stem} (${i})${ext}`);
   await writeFile(file, data, { flag: 'wx' });
-  await markFromInternet(file);
+  if (!await markFromInternet(file) && opening && needsMark(name)) { await rm(file, { force: true }); throw new Error(`${APP_NAME} couldn't mark ${name} as coming from outside, and without that mark it would open unprotected. Save it first if you trust it.`); }
   return file;
 }
 type Part = Awaited<ReturnType<EngineApi['attachments.read']>>;
 async function openPart(a: Part) {
   const name = fileName(a.name);
   if (!canOpen(name)) throw new Error(`${APP_NAME} doesn't open this type of file straight from a message, because it could be unsafe. Save ${name} first if you trust it.`);
-  const problem = await shell.openPath(await writeUnique(await openFolder(), name, a.data));
+  const problem = await shell.openPath(await writeUnique(await openFolder(), name, a.data, true));
   if (problem) throw new Error(problem);
 }
 async function savePart(a: Part) {

@@ -4,7 +4,7 @@ import { Worker } from 'node:worker_threads';
 import { bodyDocument, buildMail, hasRemoteImages, htmlToText, innerHtml, parseMail, summarize, withDirections } from '../../src/engine/mime.ts';
 import { direction } from '../../src/shared/direction.ts';
 import { readMailto } from '../../src/engine/compose.ts';
-import { canOpen, fileName } from '../../src/shared/unsafe.ts';
+import { canOpen, fileName, needsMark } from '../../src/shared/unsafe.ts';
 
 const html = (h: string) => parseMail(Buffer.from(`From: a@example.com\r\nSubject: x\r\nContent-Type: text/html; charset=utf-8\r\n\r\n${h}`));
 const me = { name: 'Zoë "Z" O\'Neil', address: 'zoe@example.com' };
@@ -106,6 +106,8 @@ test('marks that turn text around are taken out of names and addresses', async (
 test('only ordinary documents, pictures, recordings and archives open straight from a message', () => {
   for (const n of ['a.pdf', 'Plan.DOCX', 'old.xls', 'photo.JPG', 'talk.mp3', 'clip.mov', 'all.zip', 'Message.eml', 'a.b.csv', 'Übersicht 第1.pdf', 'invite.ics', 'x.pdf.', 'x.pdf ']) assert.equal(canOpen(n), true, n);
   for (const n of ['evil.reg', 'evil.reg.', 'evil.reg ', 'evil.inf. .', 'a.pdf.exe', 'a.pdf\u202Eexe', 'a.exe:x.pdf:$DATA', 'pdf', '.pdf', '', 'a', 'a.pdf\u00a0', ...'html htm svg xhtml mht docm xlsm xlsb pptm dotm slk iqy one xml rdp library-ms searchConnector-ms search-ms appref-ms application appinstaller website webloc inetloc fileloc tool command sh py pyw psm1 ps1 xbap mobileconfig theme themepack scf gadget ws wsf js vbs hta lnk url iso img vhd dmg pkg mpkg app applescript scpt terminal workflow jar msi exe com bat cmd scr cpl dll chm m3u ps swf ttf webarchive'.split(' ').map(x => `a.${x}`)].filter(x => x !== 'a.exe:x.pdf:$DATA')) assert.equal(canOpen(n), false, n);
+  for (const n of ['old.doc', 'Plan.DOCX', 'sums.xls', 'talk.pps', 'letter.rtf', 'x.doc.']) assert.equal(needsMark(n), true, n);
+  for (const n of ['a.pdf', 'photo.jpg', 'a.doc.pdf', 'doc']) assert.equal(needsMark(n), false, n);
   assert.equal(fileName('../../a\\b:c?.txt. .'), '_.._a_b_c_.txt'); assert.equal(fileName('...'), 'attachment');
 });
 
