@@ -7,6 +7,9 @@
 - **What you click stays as you clicked it.** A flag, category or read mark could jump back for a moment while the list was being updated, and a second click then acted on the old state.
 - **Finding words in a message (F4) keeps trying.** If the message was still being opened, the search could stay without an answer.
 - **A way in without the app.** With the recovery key, a small script gets every readable message out of a mailbox as an ordinary `.eml` file.
+- **Typed work isn't lost unasked.** A half-filled contact, group or appointment now asks before another part of Outlookout takes its place.
+- **Smaller fixes.** A meeting answer isn't sent twice after a dropped connection. With IMAP, one change the server keeps refusing no longer holds up the changes after it. A task's notes changed on your phone aren't overwritten by the old ones. A date typed without a year means the nearest one, so "5 Jan" in December is next month. Two pasted addresses with only a space between them are two people.
+- **Office files from mail open in Protected View.** If Outlookout can't mark a Word, Excel or PowerPoint attachment as coming from the internet, it doesn't open it and says so. You can still save it.
 
 **What happens to the mail you have**
 
@@ -17,6 +20,12 @@
 Encryption doesn't protect against programs that run as you, or against somebody using your computer while you're signed in. Attachments you open and mail you export aren't encrypted. Keep BitLocker or FileVault on as well.
 
 Microsoft 365 has been tested against a stand-in for Microsoft's servers, and not yet with a real organisation. So try it with a test mailbox first.
+
+**Known problems**
+
+- Dates and times follow the language Windows is shown in, not the regional format. With English (United States) as display language you see 12/31/2026 even if your region is Australia.
+- With IMAP accounts (not Microsoft 365): a message you send through Gmail can take up to five minutes to show in Sent Items, and its Bcc line isn't kept there. Rules run again on a message that another device moves back into the Inbox. A reply to an invitation may not update the organiser's calendar.
+- Not tried yet: a real screen reader, touch and pen on a Surface, Windows on ARM, and a mailbox of a million messages on Windows (on a Mac it was).
 
 **Download**
 
