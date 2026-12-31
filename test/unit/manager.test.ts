@@ -57,10 +57,10 @@ const waiting = (s: MailStore, id: number) => { const o = s.db.get<{ state: stri
 const dateOn = (s: MailStore, id: number) => Date.parse(/^Date: (.*)$/m.exec(s.raw(id)!.toString('latin1'))![1]!);
 
 test('a message for later goes at the chosen time and not before, also after a restart', async t => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'outlookout-later-')), at = Date.now() + 5000; let sent: number[] = [], open = true;
+  const dir = mkdtempSync(path.join(tmpdir(), 'outlookout-later-')); let at = 0, sent: number[] = [], open = true;
   const over = { send: async () => { sent.push(Date.now()); return { savedToSent: false }; } };
   const x = setup({ after: () => {} }, over, dir), close = async () => { if (open) { open = false; await x.manager.stop(); x.store.close(); } }; t.after(close); x.manager.start();
-  const [early, late] = [await write(x.composer), await write(x.composer)]; await x.composer.send(early.id, at); await x.composer.send(late.id, at + 86_400_000 * 30);
+  const [early, late] = [await write(x.composer), await write(x.composer)]; at = Date.now() + 5000; /* counted from here: a slow computer may take seconds to get this far */ await x.composer.send(early.id, at); await x.composer.send(late.id, at + 86_400_000 * 30);
   assert.deepEqual(waiting(x.store, early.id), { state: 'queued', due: at, chosen: at });
   await new Promise(r => setTimeout(r, 1200)); assert.deepEqual(sent, [], 'it waits');
   // Closed while the time goes by: it goes as soon as Outlookout runs again, once, and the other one still waits.
