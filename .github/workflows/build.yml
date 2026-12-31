@@ -57,14 +57,18 @@ jobs:
       - run: npm ci
       - run: npm run dist:${{ matrix.target }}
       - run: node scripts/check-package.mjs release 2
+      # Handed over before anything else is run here, so nothing that is tried out below can change what gets released.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "Outlookout-${{ matrix.target }}", path: "release/*.${{ matrix.target == 'win' && 'exe' || 'dmg' }}", if-no-files-found: error }
       # Install it the way people do, start it, and remove it again. It goes over 0.1.0, which can't update itself: whoever has that does this by hand.
       - name: Try the installer (Windows)
         if: matrix.target == 'win'
         shell: pwsh
-        env: { GH_TOKEN: "${{ github.token }}" }
+        env: { GH_TOKEN: "${{ github.token }}", FIRST: b4b36aee02cbfd0f22c46f4ec18dcbdcf9a921a05211546aaba2231a3f191a50 } # the installer of 0.1.0 as it was published, and nothing else is run
         run: |
           $ErrorActionPreference = 'Stop'; $at = "$env:LOCALAPPDATA\Programs\Outlookout"
           gh release download v0.1.0 --pattern Outlookout-Windows-x64.exe --dir first; if ($LASTEXITCODE) { exit 1 }
+          if ((Get-FileHash first\Outlookout-Windows-x64.exe -Algorithm SHA256).Hash -ne $env:FIRST) { throw 'The installer of 0.1.0 is not the one that was published' }
           foreach ($from in 'first', 'release') { $p = Start-Process "$from\Outlookout-Windows-x64.exe" -ArgumentList '/S', '/currentuser' -Wait -PassThru; if ($p.ExitCode) { throw "The installer in $from ended with $($p.ExitCode)" } }
           $is = (Get-Item "$at\Outlookout.exe").VersionInfo.ProductVersion; $new = (Get-Content package.json | ConvertFrom-Json).version; if (-not "$is.".StartsWith("$new.")) { throw "It is $is, and should be $new" }
           node scripts/smoke.mjs "$at\Outlookout.exe"; if ($LASTEXITCODE) { exit 1 }
@@ -80,8 +84,6 @@ jobs:
       # Two versions that only trust each other: the older one is installed, finds the newer one, and has to end up as it.
       - name: Try an update
         run: node scripts/try-update.ts "${{ runner.temp }}/try-update"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: "Outlookout-${{ matrix.target }}", path: "release/*.${{ matrix.target == 'win' && 'exe' || 'dmg' }}", if-no-files-found: error }
   # Makes the release, but nobody sees it yet.
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
