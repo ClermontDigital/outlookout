@@ -155,3 +155,11 @@
 
 .mw-message-window { display: grid; height: 100%; grid-template-rows: var(--title-h) auto minmax(0, 1fr); grid-template-areas: "title" "ribbon" "body"; background: var(--app-bg); } .mw-message-window > .mw-reading { grid-area: body; margin: var(--gap); }
 @media (max-width: 1000px) { .mw-title-bar { gap: 8px; } .mw-cols, .mw-row.mw-wide { grid-template-columns: 50px minmax(100px, 1.1fr) minmax(140px, 3fr) 150px 56px 20px; } }
+
+/* Windows High Contrast replaces background colours, so what is selected says so in the system's own colours. */
+@media (forced-colors: active) {
+  .mw-row.mw-sel { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .mw-row.mw-sel * { color: HighlightText; }
+  .mw-row.mw-unread::before { forced-color-adjust: none; background: Highlight; }
+  .mw-row.mw-sel.mw-unread::before { background: HighlightText; }
+}

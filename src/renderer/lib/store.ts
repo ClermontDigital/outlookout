@@ -28,8 +28,18 @@ let state = {
 const listeners = new Set<() => void>();
 
 export const get = () => state;
+/** Forms that can hold work nobody has saved. Each is asked before the window shows something else. */
+export const unsaved = new Set<{ dirty(): boolean; /** Ask the person. True: it may go. */ leave(): Promise<boolean> }>();
+/** False when the person would rather keep what they were typing. */
+export async function leave(): Promise<boolean> { for (const f of unsaved) if (f.dirty() && !await f.leave()) return false; return true; }
 export function set(patch: Partial<State> | ((s: State) => Partial<State>)) {
-  state = { ...state, ...(typeof patch === 'function' ? patch(state) : patch) };
+  const next = typeof patch === 'function' ? patch(state) : patch;
+  // Going to another module takes a half-filled form off the screen, so it asks first.
+  if (next.module !== undefined && next.module !== state.module && [...unsaved].some(f => f.dirty())) { void leave().then(ok => { if (ok) put(next); }); return; }
+  put(next);
+}
+function put(next: Partial<State>) {
+  state = { ...state, ...next };
   for (const l of listeners) l();
 }
 const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };

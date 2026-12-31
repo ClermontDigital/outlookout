@@ -82,7 +82,7 @@ export function FolderPane() {
     else if (k === 'ArrowLeft') { if (l.open) toggle(l.key, false); else focusLine(lines.slice(0, i).findLast(p => p.depth < l.depth)); }
     else if (k === 'Enter' || k === ' ') { if (l.folder || l.all) go(l); else toggle(l.key); }
     else if (k === 'F2' && l.folder && !l.folder.role) renameFolder(l.folder.id); else if (k === 'F2' && isShared(l.account)) setUi({ naming: { kind: 'mailbox', id: l.account!.id } });
-    else if (k === 'Delete' && l.folder) void deleteFolder(l.folder.id);
+    else if (k === 'Delete') { if (l.folder) void deleteFolder(l.folder.id); /* and never the message in the list */ }
     else if (k === 'Backspace') { /* must not archive the message in the list */ }
     else if (k.length === 1) {
       const t = timers.current; clearTimeout(t.type); t.typed += k.toLowerCase(); t.type = window.setTimeout(() => { t.typed = ''; }, 700);

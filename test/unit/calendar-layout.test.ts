@@ -125,6 +125,8 @@ else {
     assert.equal(p('3/4/2027', 'en-US'), T(2027, 3, 4));
     assert.equal(p('2027-04-03'), T(2027, 4, 3));
     assert.equal(p('24 dec'), T(2026, 12, 24));
+    // Without a year it is the nearest one, so that January typed in December isn't eleven months ago.
+    assert.equal(p('5 jan'), T(2027, 1, 5)); assert.equal(p('5/1'), T(2027, 1, 5)); assert.equal(p('1/5', 'en-US'), T(2027, 1, 5)); assert.equal(p('1/7'), T(2026, 7, 1)); assert.equal(p('5/1/2026'), T(2026, 1, 5));
     assert.equal(p('Thu, 24 December 2026'), T(2026, 12, 24));
     assert.equal(p('Thu, Dec 24, 2026', 'en-US'), T(2026, 12, 24));
     assert.equal(p('tomorrow'), T(2026, 12, 24));

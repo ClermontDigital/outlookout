@@ -4,7 +4,7 @@ import type { Account, Answer, CalendarEvent, Category, EventInput } from '../..
 import { contrast, parse } from '../../shared/themes.ts';
 import { ask } from '../dialogs/ask.tsx';
 import { call, on } from '../lib/api.ts';
-import { attempt, get as app, set as go, toast, useStore } from '../lib/store.ts';
+import { attempt, get as app, leave, set as go, toast, unsaved, useStore } from '../lib/store.ts';
 import { createRows, createStore } from '../lib/rows.ts';
 import { focusAfter } from '../lib/ui.tsx';
 import { zone } from '../lib/zone.ts';
@@ -82,7 +82,11 @@ function draftFrom(slot: L.Span, patch: Partial<EventInput> = {}): EventInput | 
   if (!account) { toast('Add an account first, so there is a calendar to save to.', { error: true }); return null; }
   return { accountId: account.id, subject: '', location: '', notes: '', start: slot.start, end: slot.end, allDay: slot.allDay, showAs: slot.allDay ? 'free' : 'busy', category: '', reminderMinutes: isShared(account) ? null : slot.allDay ? 1080 : 15, attendees: [], repeat: null, ...patch };
 }
-export function newEvent(patch: Partial<EventInput> = {}, slot = cal.get().slot ?? defaultSlot()) {
+/** Set by the appointment window while it holds changes nobody has saved: asks whether they may go. */
+export const eventForm: { leave: null | (() => Promise<boolean>) } = { leave: null };
+unsaved.add({ dirty: () => !!eventForm.leave, leave: async () => { const ok = !eventForm.leave || await eventForm.leave(); if (ok) { eventForm.leave = null; cal.set({ editor: null }); } return ok; } });
+export async function newEvent(patch: Partial<EventInput> = {}, slot = cal.get().slot ?? defaultSlot()) {
+  if (eventForm.leave && !await eventForm.leave()) return;
   const draft = draftFrom(slot, patch);
   if (draft) cal.set({ editor: { event: null, draft, part: 'one' }, peek: null });
 }
@@ -99,6 +103,7 @@ export async function edit(event: CalendarEvent) {
   if (part) await openEditor(event, part);
 }
 export async function openEditor(event: CalendarEvent, part: Part) {
+  if (eventForm.leave && !await eventForm.leave()) return; // an appointment that is being written isn't replaced unasked
   cal.set({ peek: null, selected: event.id });
   const before = cal.get().editor, e = part === 'one' ? await events.known(event) : await attempt(call('events.series', event.id, part === 'following'));
   // Never in the place of something that was opened or chosen while this was on its way.
@@ -107,7 +112,7 @@ export async function openEditor(event: CalendarEvent, part: Part) {
 }
 /** Show an event that was asked for somewhere else, such as in the reminders window. */
 export async function openEvent(id: number) {
-  const e = await attempt(call('events.get', id)); if (e === undefined) return;
+  const e = await attempt(call('events.get', id)); if (e === undefined || !await leave()) return;
   go({ module: 'calendar' });
   if (!e) { toast('That event is no longer in your calendar.'); return; }
   goTo(e.start); await openEditor(e, 'one');

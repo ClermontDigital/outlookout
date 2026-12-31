@@ -39,7 +39,11 @@ export function parseList(text: string): Address[] {
     if (quoted && c === '\\' && i + 1 < text.length) { cur += c + text[++i]; continue; }
     if (c === '"') quoted = !quoted;
     else if (!quoted && c === '<') angle = true;
-    else if (!quoted && c === '>') angle = false;
+    else if (!quoted && c === '>') {
+      // "Jane <jane@x.com> Bob <bob@x.com>": two people with nothing but a space between them.
+      if (angle && /^[ \t]+[^\s,;(]/.test(text.slice(i + 1, i + 50))) { parts.push({ text: (cur + c).trim(), comma }); comma = false; cur = ''; angle = false; continue; }
+      angle = false;
+    }
     if (c === '\n' || c === '\r' || (!quoted && !angle && (c === ',' || c === ';' || c === '\t'))) { parts.push({ text: cur.trim(), comma }); comma = c === ','; cur = ''; quoted = angle = false; } else cur += c;
   }
   parts.push({ text: cur.trim(), comma });

@@ -1,7 +1,7 @@
 import { ownAccounts } from '../../shared/accounts.ts';
 import type { Address, Contact, ContactGroup, ContactInput, DirectoryPerson } from '../../shared/types.ts';
 import { call } from '../lib/api.ts';
-import { attempt, get as app, toast } from '../lib/store.ts';
+import { attempt, get as app, toast, unsaved } from '../lib/store.ts';
 import { createRows, createStore } from '../lib/rows.ts';
 import { newEvent } from '../calendar/store.ts';
 import { asContact } from './lookup.tsx';
@@ -52,6 +52,7 @@ export async function leaveForm(): Promise<boolean> {
 }
 /** Set by the form while it holds changes nobody has saved. */
 export const form = { dirty: false };
+unsaved.add({ dirty: () => form.dirty && !!people.get().editing, leave: leaveForm });
 
 export async function select(id: number | null) { if (id !== people.get().selected && await leaveForm()) people.set({ selected: id }); }
 export async function newContact() {

@@ -203,10 +203,12 @@ export function parseDate(text: string, today: number, locale?: string): number 
     const r = new Date(y < 100 ? y + 2000 : y, m, d);
     return r.getFullYear() >= 1900 && r.getFullYear() < 3000 && r.getMonth() === m && r.getDate() === d ? r.getTime() : null;
   };
+  // Without a year it is the nearest one: "5 Jan" typed in December is next month, not eleven months ago.
+  const near = (m: number, d: number) => { const t = make(now.getFullYear(), m, d); return t !== null && base - t > 183 * DAY ? make(now.getFullYear() + 1, m, d) ?? t : t; };
   const month = find({ month: 'long' }, 12, i => new Date(2024, i, 1));
   if (month >= 0) {
     const [day = 1, year] = numbers[0]! > 31 ? [1, numbers[0]] : numbers;
-    return make(year ?? now.getFullYear(), month, day);
+    return year === undefined ? near(month, day) : make(year, month, day);
   }
   if (!numbers.length) {
     const weekday = find({ weekday: 'long' }, 7, i => new Date(2024, 0, 7 + i));
@@ -217,7 +219,8 @@ export function parseDate(text: string, today: number, locale?: string): number 
   if (numbers.length > 3) return null;
   if (a > 31) return c === undefined ? null : make(a, b - 1, c);
   const dayFirst = new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'numeric' }).formatToParts(now).find(p => p.type !== 'literal')!.type === 'day';
-  return dayFirst ? make(c ?? now.getFullYear(), b - 1, a) : make(c ?? now.getFullYear(), a - 1, b);
+  const [m, d] = dayFirst ? [b - 1, a] : [a - 1, b];
+  return c === undefined ? near(m, d) : make(c, m, d);
 }
 
 // ---- to-do groups --------------------------------------------------------------------------------

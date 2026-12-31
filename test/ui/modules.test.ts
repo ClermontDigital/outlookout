@@ -242,6 +242,18 @@ test('a form for someone new stays when the contact before it has been deleted',
   await page.keyboard.press('Escape'); await page.locator('.person-form').waitFor({ state: 'detached' }); await page.getByLabel('Search people').fill('');
 });
 
+test('a half-filled contact is not lost by going to another module: it asks first, and stays when the answer is to keep editing', async () => {
+  const mail = page.getByRole('navigation', { name: 'Apps' }).getByRole('button', { name: 'Mail' });
+  await module('People'); await page.locator('.people-search').getByRole('button', { name: 'New contact' }).click(); await page.getByLabel('Name', { exact: true }).fill('Half Written');
+  try {
+    await answer(false); await mail.click();
+    await until('the question', async () => (await answer(false)).includes('Discard your changes?'));
+    assert.equal(await page.locator('.mod.people').count(), 1); assert.equal(await page.getByLabel('Name', { exact: true }).inputValue(), 'Half Written');
+    await answer(true); await mail.click(); await page.locator('.mod.people').waitFor({ state: 'detached' });
+  } finally { await answer(true); }
+  await module('People'); assert.equal(await page.locator('.person-form').count(), 0);
+});
+
 test('a group brought back twice in a row keeps its own number', async () => {
   const mine = async () => (await call<ContactGroup[]>('groups.list')).filter(g => g.name === 'Ladder people'); await module('People');
   await call('groups.save', { name: 'Ladder people', members: [{ name: '', address: 'ana@example.com' }] }); const [{ id }] = await mine() as [ContactGroup];
