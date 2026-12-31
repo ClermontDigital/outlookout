@@ -9,7 +9,7 @@ import { APP_ID, APP_NAME } from '../shared/brand.ts';
 import type { EngineApi, Handlers, HostApi, Method } from '../shared/api.ts';
 import type { OutlookoutEvent, Reminder, Settings, Unsent } from '../shared/types.ts';
 import { TEXT_SIZES } from '../shared/themes.ts';
-import { canOpen, fileName } from '../shared/unsafe.ts';
+import { canOpen, fileName, needsMark } from '../shared/unsafe.ts';
 import { EngineHost } from './engine-host.ts';
 import { findWords, turnPage } from './message-frame.ts';
 import { source, Updates, type Hop } from './update.ts';
@@ -240,24 +240,26 @@ async function clearLeftovers() {
 }
 const MIME: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.pdf': 'application/pdf', '.txt': 'text/plain', '.csv': 'text/csv', '.html': 'text/html', '.zip': 'application/zip', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
 
-/** Mark a file as coming from the internet, so Windows and macOS apply their own protections to it. */
-async function markFromInternet(file: string) {
-  if (win) await writeFile(`${file}:Zone.Identifier`, '[ZoneTransfer]\r\nZoneId=3\r\n').catch(() => {});
-  else if (mac) await new Promise<void>(r => execFile('xattr', ['-w', 'com.apple.quarantine', `0081;${Math.floor(Date.now() / 1000).toString(16)};${APP_NAME};`, file], () => r()));
+/** Mark a file as coming from the internet, so Windows and macOS apply their own protections to it. Whether that worked: a disk that isn't Windows' or Apple's own kind may not keep such a mark. */
+async function markFromInternet(file: string): Promise<boolean> {
+  if (win) return writeFile(`${file}:Zone.Identifier`, '[ZoneTransfer]\r\nZoneId=3\r\n').then(() => true, () => false);
+  if (mac) return new Promise<boolean>(r => execFile('/usr/bin/xattr', ['-w', 'com.apple.quarantine', `0081;${Math.floor(Date.now() / 1000).toString(16)};${APP_NAME};`, file], e => r(!e)));
+  return false;
 }
-async function writeUnique(dir: string, name: string, data: Uint8Array) {
+/** opening: it is about to be opened, not just kept. */
+async function writeUnique(dir: string, name: string, data: Uint8Array, opening = false) {
   const ext = path.extname(name), stem = name.slice(0, name.length - ext.length);
   let file = path.join(dir, name);
   for (let i = 1; existsSync(file); i++) file = path.join(dir, `${stem} (${i})${ext}`);
   await writeFile(file, data, { flag: 'wx' });
-  await markFromInternet(file);
+  if (!await markFromInternet(file) && opening && needsMark(name)) { await rm(file, { force: true }); throw new Error(`${APP_NAME} couldn't mark ${name} as coming from outside, and without that mark it would open unprotected. Save it first if you trust it.`); }
   return file;
 }
 type Part = Awaited<ReturnType<EngineApi['attachments.read']>>;
 async function openPart(a: Part) {
   const name = fileName(a.name);
   if (!canOpen(name)) throw new Error(`${APP_NAME} doesn't open this type of file straight from a message, because it could be unsafe. Save ${name} first if you trust it.`);
-  const problem = await shell.openPath(await writeUnique(await openFolder(), name, a.data));
+  const problem = await shell.openPath(await writeUnique(await openFolder(), name, a.data, true));
   if (problem) throw new Error(problem);
 }
 async function savePart(a: Part) {
@@ -349,6 +351,8 @@ const host: Handlers<HostApi> = {
   'host.turnPage': (messageId, pages) => { const c = caller.getStore(); return c ? turnPage(c, messageId, pages) : Promise.resolve(null); },
   'host.findInMessage': (messageId, words, nth) => { const c = caller.getStore(); return c ? findWords(c, messageId, words, nth) : Promise.resolve(null); },
   'host.showDataFolder': () => { void shell.openPath(dataDir); },
+  'host.engine': () => ({ state: engine.state.state, message: engine.state.message }),
+  'host.restart': () => { if (quitting) return; again = STAY; app.quit(); },
   'host.update': () => updates.status,
   'host.checkUpdate': () => updates.check(true),
   'host.installUpdate': async () => { if (quitting || !await updates.prepare() || quitting) return; again = STAY; app.quit(); },
@@ -408,6 +412,8 @@ function start() {
     // Only our own top-level pages may call in; a message body never can.
     if (!e.senderFrame || e.senderFrame.parent || !e.senderFrame.url.startsWith(`${APP_ORIGIN}/`)) throw new Error('Not allowed');
     if (!Array.isArray(args)) throw new Error('Bad request');
+    // The recovery key is for the main window only. Others show mail from strangers in an editor, and have no use for it.
+    if (/^key\.(?!status$)/.test(method) && e.sender !== main?.webContents) throw new Error('Please do this in the main window.');
     if (method === 'import.start') args = [args[0], [args[1]].flat().map(asChosen)];
     if (method === 'export.start') args = [args[0], args[1], asChosen(args[2])];
     const fn = Object.hasOwn(host, method) ? (host as Record<string, (...a: unknown[]) => unknown>)[method] : undefined;
@@ -498,7 +504,7 @@ let asking: BrowserWindow | null = null, answer: ((go: boolean) => void) | null 
  */
 const isGoingDown = () => performance.now() - goingDown < 60_000; // someone may have called the shutdown off since
 async function mayQuit(): Promise<boolean> {
-  if (isGoingDown()) return true;
+  if (isGoingDown() || engine.state.state === 'locked') return true;
   const unsent = await Promise.race([engine.call('outbox.unsent', []) as Promise<Unsent[]>, new Promise<null>(r => setTimeout(r, 2000, null))]).catch(() => null);
   if (!unsent?.length) return true;
   const go = await new Promise<boolean>(done => {

@@ -9,9 +9,10 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { chromium, type Page } from 'playwright-core';
 import { LISTED } from '../src/main/update-install.ts';
+import { Key } from '../src/engine/store/keys.ts';
+import { Look } from '../test/support/mailbox.ts';
 import { sigstore } from '../test/support/sigstore.ts';
 // @ts-expect-error Plain JavaScript, because the job that makes a release runs it without installing anything.
 import { list, offer } from './update-file.mjs';
@@ -84,7 +85,8 @@ const kept = () => { try { return JSON.parse(readFileSync(path.join(data, 'Updat
 const left = () => win ? [] : readdirSync(home).filter(f => f !== 'Outlookout.app');
 /** Something of a person's own, which has to be there afterwards too. */
 const GROUP = { name: 'Crew', members: [{ name: 'Ana Example', address: 'ana@contoso.com' }] };
-const groups = () => { const db = new DatabaseSync(path.join(data, 'Mail', 'mail.db'), { readOnly: true }); try { return (db.prepare("SELECT COUNT(*) n FROM kv WHERE value LIKE '%ana@contoso.com%'").get() as { n: number }).n; } finally { db.close(); } };
+let recovery = '';
+const groups = () => { const db = new Look(path.join(data, 'Mail', 'index.db'), Key.read(recovery)); try { return (db.prepare("SELECT COUNT(*) n FROM kv WHERE value LIKE '%ana@contoso.com%'").get() as { n: number }).n; } finally { db.close(); } };
 
 interface Copy { pid: number; page: Page; call: <T = unknown>(method: string, ...args: unknown[]) => Promise<T>; close: () => Promise<void> }
 async function start(env: NodeJS.ProcessEnv = {}): Promise<Copy> {
@@ -95,7 +97,7 @@ async function start(env: NodeJS.ProcessEnv = {}): Promise<Copy> {
   const page = await until('its window', () => browser.contexts()[0]?.pages().find(p => p.url().includes('view=main')) ?? null, 60);
   await page.waitForFunction(() => 'outlookout' in window);
   const call = <T,>(method: string, ...a: unknown[]) => page.evaluate(([m, x]) => window.outlookout.call(m as string, x as unknown[]), [method, a] as const) as Promise<T>;
-  await call('settings.get'); await until('it to have started', () => kept()?.ran, 60);
+  recovery = await call<string>('key.show'); await until('it to have started', () => kept()?.ran, 60);
   return { pid: running()[0]!, page, call, close: () => browser.close().catch(() => {}) };
 }
 type Status = { state: string; version: string | null; message: string | null };

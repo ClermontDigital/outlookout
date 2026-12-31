@@ -6,7 +6,7 @@ import { get, set, useStore } from '../lib/store.ts';
 import { openMenu, type MenuItem } from '../lib/ui.tsx';
 import { folderById, folderIcon } from './folders.ts';
 import { leaveSearch, list, setQuery } from './list.ts';
-import { recall, remember } from './ui-state.ts';
+import { forgetSearches, recall, remember } from './ui-state.ts';
 
 type Scope = NonNullable<MessageQuery['scope']>;
 type Hint = { icon: string; text: string; note?: string; /** Replaces the word being typed. */ insert: string; run?: boolean };
@@ -37,6 +37,8 @@ export function SearchBox() {
   const [, redraw] = useState(0), [picked, setPicked] = useState<Scope | null>(null), scope = picked ?? usual();
   const input = useRef<HTMLInputElement>(null), box = useRef<HTMLDivElement>(null), timer = useRef(0), id = useId();
 
+  const [old, setOld] = useState<string[]>([]);
+  useEffect(() => { forgetSearches(); void call('searches.list').then(setOld, () => {}); }, []);
   useEffect(() => on('command', e => { if (e.command === 'search') { input.current?.focus(); input.current?.select(); } }), []);
   // Changing folder clears the search; "Find related" fills it in.
   useEffect(() => { setText(t => query.search === undefined ? (document.activeElement === input.current && get().query.folder === query.folder && t.trim().length === 1 ? t : '') : t.trim() === query.search ? t : query.search); if (query.search === undefined) { setPicked(null); clearTimeout(timer.current); /* Left before the last letters were searched for. */ } }, [query]);
@@ -63,11 +65,10 @@ export function SearchBox() {
     return () => { live = false; clearTimeout(t); };
   }, [open, part]);
 
-  const old = recall<string[]>('searches', []);
   const hints: Hint[] = !text.trim() ? [...old.slice(0, 4).map(s => ({ icon: 'clock', text: s, insert: s, run: true })), ...FILTERS]
     : [...DATES.filter(d => d.insert !== low && (d.insert.startsWith(low) || (low.length > 2 && d.text.slice(9).startsWith(low)))).slice(0, low.includes(':') ? 8 : 2),
       ...(low.startsWith('in:') ? inFolder(low.slice(3).replace(/"/g, '')) : []), ...people.map(p => ({ icon: 'person', text: p.name || p.address, note: p.name ? p.address : undefined, insert: `${field ?? 'from:'}${p.address}`, run: true })), ...FILTERS.filter(f => !field && word && (f.insert.startsWith(low) || f.text.toLowerCase().startsWith(low)) && f.insert !== low)];
-  const save = (s: string) => { if (s.trim().length > 1) remember('searches', [s.trim(), ...old.filter(x => x !== s.trim())].slice(0, 8)); };
+  const save = (s: string) => { if (s.trim().length > 1) void call('searches.add', s).then(setOld, () => {}); };
   const choose = (h: Hint) => {
     const value = text.slice(0, text.length - word.length) + h.insert + (h.run ? ' ' : '');
     setText(value); setAt(-1); input.current?.focus();

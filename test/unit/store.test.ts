@@ -5,13 +5,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { summarize } from '../../src/engine/mime.ts';
-import { DatabaseSync } from 'node:sqlite';
 import { Reminders } from '../../src/engine/reminders.ts';
 import { imapKey, MailStore, type RemoteMessage } from '../../src/engine/store/mailstore.ts';
 import type { MessageQuery } from '../../src/shared/types.ts';
+import { INDEX, INDEXES, Look } from '../support/mailbox.ts';
 
 const temp = (t: { after(fn: () => void): void }) => { const d = mkdtempSync(path.join(tmpdir(), 'outlookout-store-')); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
-const verify = async (f: string) => { const d = new DatabaseSync(f); try { return d.prepare('PRAGMA integrity_check').all().map(r => r.integrity_check as string).filter(x => x !== 'ok'); } catch (e) { return [(e as Error).message]; } finally { d.close(); } };
+const verify = async (f: string) => { const d = new Look(f); try { return d.prepare('PRAGMA integrity_check').all().map(r => r.integrity_check as string).filter(x => x !== 'ok'); } catch (e) { return [(e as Error).message]; } finally { d.close(); } };
 const mail = (n: number, extra: Partial<RemoteMessage> = {}): RemoteMessage => ({ remoteId: `r${n}`, messageId: `<m${n}@example.com>`, subject: `Subject ${n}`, from: { name: `Sender ${n % 7}`, address: `s${n % 7}@example.com` }, to: [{ name: 'Me', address: 'me@example.com' }], received: Date.now() - n * 60_000, size: 1000, isRead: n % 3 !== 0, flag: 0, hasAttachments: n % 5 === 0, ...extra });
 const raw = (n: number) => Buffer.from(`From: Sender ${n} <s${n}@example.com>\r\nTo: me@example.com\r\nSubject: Subject ${n}\r\nMessage-ID: <m${n}@example.com>\r\nDate: Tue, 22 Dec 2026 10:00:00 +1000\r\n\r\nBody number ${n} ${'text '.repeat(200)}`);
 const q = (folder: number | 'inboxes', extra: Partial<MessageQuery> = {}): MessageQuery => ({ folder, filter: 'all', sort: 'date', desc: true, ...extra });
@@ -124,8 +124,8 @@ test('a damaged index is replaced by the last good backup, then topped up from s
   const save = (from: number, to: number) => { for (let n = from; n < to; n++) { const [id] = s.upsert(a.inbox, [mail(n)]); s.saveBodies([{ id: id!, raw: raw(n) }]); } };
   save(0, 60); assert.equal(await s.backup(verify), 'ok');
   save(60, 100); // arrived after the backup
-  s.db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); s.content.close(); s.db.close(); // no clean-shutdown mark, as after a crash
-  scribble(path.join(dir, 'mail.db'));
+  s.db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); s.content.close(); s.db.close(); s.vault.release(); // no clean-shutdown mark, as after a crash
+  scribble(path.join(dir, INDEX));
   s = new MailStore(dir);
   assert.equal(s.vault.restored, true);
   assert.equal(await s.reconcile(summarize), 40);
@@ -139,7 +139,7 @@ test('with the index and every backup gone, mail and accounts come back from the
   const dir = temp(t); let s = new MailStore(dir); const a = graph(s), local = s.localId(), top = s.createFolder(local, null, 'old.pst'), folder = s.createFolder(local, top.id, 'Inbox');
   for (let n = 0; n < 40; n++) { const id = s.insert(local, folder.id, { ...mail(n), remoteId: null }); s.saveBodies([{ id, raw: raw(n) }]); }
   s.setSettings({ theme: 'clermont-digital' }); s.close();
-  for (const f of ['mail.db', 'search.db']) rmSync(path.join(dir, f)); rmSync(path.join(dir, 'backup'), { recursive: true });
+  for (const f of [...INDEXES, 'search.db']) rmSync(path.join(dir, f)); rmSync(path.join(dir, 'backup'), { recursive: true });
   s = new MailStore(dir); await s.reconcile(summarize);
   assert.deepEqual(s.accounts().map(x => x.email).sort(), ['', 'me@example.com']);
   assert.equal(s.settings().theme, 'clermont-digital');
@@ -213,7 +213,7 @@ test('the days of a follow-up come back with the mail when the index is lost, an
   // On another device: the first one goes to another folder, and turns up there with a flag and without content.
   s.removeRemote(inbox, [imapKey(inbox, 1)]); const [moved] = s.upsert(other, [at(1, other, 70)]); assert.equal(s.message(moved!)!.flagDue, null);
   s.saveBodies([{ id: moved!, raw: raw(1) }]); assert.deepEqual(follow(s, moved!), [1, day(1), day(4), 99]);
-  s.close(); for (const f of ['mail.db', 'search.db']) rmSync(path.join(dir, f)); rmSync(path.join(dir, 'backup'), { recursive: true, force: true });
+  s.close(); for (const f of [...INDEXES, 'search.db']) rmSync(path.join(dir, f)); rmSync(path.join(dir, 'backup'), { recursive: true, force: true });
   s = new MailStore(dir); await s.reconcile(summarize);
   assert.deepEqual([1, 2, 3].map(n => follow(s, named(n))), [[1, day(1), day(4), 99], [1, null, null, null], [1, day(1), day(4), 99]]);
   s.upsert(other, [at(1, other, 70)]); assert.deepEqual(follow(s, named(1)), [1, day(1), day(4), 99]);
@@ -223,7 +223,7 @@ test('the days of a follow-up come back with the mail when the index is lost, an
 test('a second copy of the app cannot open the same mailbox', t => {
   const dir = temp(t), s = new MailStore(dir);
   assert.throws(() => new MailStore(dir), /already using this mailbox/);
-  assert.equal(existsSync(path.join(dir, 'quarantine', 'mail.db')), false);
+  assert.equal(existsSync(path.join(dir, 'quarantine')), false);
   s.close();
 });
 

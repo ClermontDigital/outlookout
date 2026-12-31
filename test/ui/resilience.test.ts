@@ -47,7 +47,7 @@ test('with the database file wrecked, the next start repairs it and every messag
   await first.page.waitForSelector('[role=option]'); const before = await totals(first.page);
   await call(first.page, 'health.backup'); await first.app.close();
   const mail = path.join(first.data, 'Mail'); assert.ok(existsSync(path.join(mail, 'closed-cleanly')), 'closing the app closes the mail store properly');
-  const file = path.join(mail, 'mail.db'), size = statSync(file).size, fd = openSync(file, 'r+');
+  const file = path.join(mail, 'index.db'), size = statSync(file).size, fd = openSync(file, 'r+');
   for (let at = 0; at < size; at += 16384) writeSync(fd, Buffer.alloc(6000, 0x5a), 0, 6000, at); closeSync(fd);
 
   const again = await launch({ data: first.data });
@@ -62,7 +62,7 @@ test('with the database and its backups gone, mail comes back while the app is i
   const first = await launch();
   await first.page.waitForSelector('[role=option]'); const before = (await totals(first.page)).filter(f => f[1]);
   await first.app.close(); const mail = path.join(first.data, 'Mail');
-  for (const f of ['mail.db', 'search.db', 'backup']) rmSync(path.join(mail, f), { recursive: true, force: true });
+  for (const f of ['index.db', 'mail.db', 'search.db', 'backup']) rmSync(path.join(mail, f), { recursive: true, force: true });
   const again = await launch({ data: first.data });
   await until(async () => (await call<{ events: { text: string }[] }>(again.page, 'health.status')).events.some(e => /^Put back/.test(e.text)));
   const sum = (list: unknown[][]) => list.reduce((n, f) => n + (f[1] as number), 0);

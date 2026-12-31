@@ -197,9 +197,9 @@ test('stopping a file part way keeps what is in', async () => {
 });
 
 test('the worker waits for a slow reader, and a crash or a hang costs one item', async () => {
-  const file = save(writePst(many())), never = new AbortController().signal, real = JSON.stringify(new URL('../../src/engine/importers/pst-items.ts', import.meta.url).href), all: PstItem[] = []; for await (const i of streamPst(file, never)) if (i.type === 'message') all.push(i); assert.equal(all.length, 350);
+  const file = save(writePst(many())), never = new AbortController().signal, all: PstItem[] = []; for await (const i of streamPst(file, never)) if (i.type === 'message') all.push(i); assert.equal(all.length, 350);
   // The same worker, except that it dies at one item and hangs at another.
-  const bad = path.join(dir, 'bad-worker.ts'); writeFileSync(bad, readFileSync(new URL('../../src/engine/worker.ts', import.meta.url), 'utf8').replace(/from '\.\/importers\/pst-items\.ts'/, `from ${real}`).replace('Atomics.store(shared, AT, at);', 'Atomics.store(shared, AT, at); if (at === 40) process.exit(1); if (at === 200) for (;;);'));
+  const bad = path.join(dir, 'bad-worker.ts'); writeFileSync(bad, readFileSync(new URL('../../src/engine/worker.ts', import.meta.url), 'utf8').replace(/from '(\.\/[^']+)'/g, (_, f: string) => `from ${JSON.stringify(new URL(`../../src/engine/${f}`, import.meta.url).href)}`).replace('Atomics.store(shared, AT, at);', 'Atomics.store(shared, AT, at); if (at === 40) process.exit(1); if (at === 200) for (;;);'));
   const got: number[] = [], lost: number[] = []; for await (const i of streamPst(file, never, { worker: bad, stall: 1500 })) if (i.type === 'message') got.push(i.at); else if (i.type === 'bad') lost.push(i.at);
   assert.deepEqual(lost, [40, 200]); assert.deepEqual(got, all.map(i => i.at).filter(a => a !== 40 && a !== 200));
   const stop = new AbortController(); let k = 0; await assert.rejects(async () => { for await (const _ of streamPst(file, stop.signal)) if (++k === 60) stop.abort(); }, { name: 'AbortError' });

@@ -326,6 +326,16 @@ export interface Detected {
   /** Microsoft only lets registered apps sign in, and this copy of Outlookout doesn't have its registration's ID. */ needsId?: boolean;
 }
 
+export type EngineState = 'ready' | 'restarting' | 'repairing' | 'locked';
+/** How the mail on this computer is protected. */
+export interface KeyStatus {
+  /** on: all of it is encrypted. going: what is left from before is being encrypted. next: it begins when the app is next opened. off: this computer can't keep a key. */
+  state: 'on' | 'going' | 'next' | 'off';
+  /** Why it isn't encrypted. */ why?: string; /** Files that anyone can still read. */ left: number;
+  /** When the recovery key was last saved somewhere else. */ kept: string | null; /** Messages that are only on this computer. */ alone: number;
+  /** The key that was saved earlier is no longer the one in use. */ changed?: boolean;
+}
+
 export type OutlookoutEvent =
   | { type: 'folders' }
   | { type: 'accounts' }
@@ -345,7 +355,8 @@ export type OutlookoutEvent =
   | { type: 'update'; update: UpdateStatus }
   /** What is due now, soonest first. fresh: the keys of those that have only just come up. */
   | { type: 'reminders'; due: Reminder[]; fresh: string[] }
-  | { type: 'engine'; state: 'ready' | 'restarting' | 'repairing'; message?: string }
+  /** locked: the mail is encrypted and the key can't be had. */
+  | { type: 'engine'; state: EngineState; message?: string }
   | { type: 'link-hover'; url: string }
   | { type: 'command'; command: string }
   /** A shortcut pressed while focus was inside a message body. mod is Ctrl, or Cmd on a Mac. */

@@ -12,6 +12,7 @@ import { Appearance, Segments } from './Appearance.tsx';
 import { Updates } from '../mail/Updates.tsx';
 import { useInfo } from './Help.tsx';
 import { RepliesTiles } from './RepliesTiles.tsx';
+import { Security } from './Security.tsx';
 import { Signatures } from './Signatures.tsx';
 
 const num = (label: string, value: number, options: [number, string][], onChange: (n: number) => void, hint?: string) => <Field label={label} hint={hint}><select value={value} onChange={e => onChange(Number(e.target.value))}>{(options.some(o => o[0] === value) ? options : [...options, [value, String(value)] as [number, string]]).map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select></Field>;
@@ -69,7 +70,7 @@ function Advanced() {
 
 const PAGES: [string, string, string, (p: { accountId?: string }) => ReactNode][] = [
   ['general', 'General', 'settings', () => <General />], ['accounts', 'Accounts', 'person', p => <AccountList highlight={p.accountId} />], ['appearance', 'Appearance', 'color', () => <Appearance />], ['mail', 'Mail', 'mail', () => <Mail />],
-  ['compose', 'Compose & signatures', 'signature', () => <Compose />], ['calendar', 'Calendar', 'calendar', () => <Calendar />], ['notifications', 'Notifications', 'alert', () => <Notifications />], ['advanced', 'Advanced', 'options', () => <Advanced />],
+  ['compose', 'Compose & signatures', 'signature', () => <Compose />], ['calendar', 'Calendar', 'calendar', () => <Calendar />], ['notifications', 'Notifications', 'alert', () => <Notifications />], ['security', 'Security', 'shield_lock', () => <Security />], ['advanced', 'Advanced', 'options', () => <Advanced />],
 ];
 
 /** page and tab mean the same thing. */

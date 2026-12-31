@@ -93,6 +93,13 @@ test('calendar: whole days stay whole days in the mailbox\'s own time zone', asy
   for (const x of [day(4), Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())]) assert.equal(dayOf(iso(x)), day(4));
 });
 
+test('invitations: an answer whose confirmation was lost on the way is not given a second time', async t => {
+  const c = await connect(t), { server } = c, k = server.addEvent({ subject: 'A', ...span(day(1)), isOrganizer: false, organizer: { emailAddress: { name: 'Jo', address: 'jo@x.co' } }, showAs: 'tentative' });
+  await c.sync(); c.store.queue(c.account, 'event-respond', null, null, { uid: `uid-${k}`, response: 'accepted' });
+  server.fail(/POST \/me\/events\/[^/]+\/accept$/, 'lose'); await assert.rejects(c.flush()); assert.equal(c.store.pendingOps(c.account), 1);
+  await c.sync(); assert.deepEqual(server.answers, [{ event: k, how: 'accept' }]); assert.equal(c.store.pendingOps(c.account), 0);
+});
+
 test('calendar: editing the notes of an online meeting keeps the way in', async t => {
   const c = await connect(t), { server } = c, pim = new Pim(c.store), k = server.addEvent({ subject: 'Call', ...span(day(1)), isOnlineMeeting: true, body: { contentType: 'html', content: '<p>Agenda</p><div>________________</div><a href="https://join.example/1">Join</a>' } });
   await c.sync(); const [e] = pim.events(day(0), day(9)); pim.saveEvent({ ...e!, notes: 'New <agenda>' }); await c.sync();

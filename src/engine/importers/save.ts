@@ -21,5 +21,8 @@ export function saveBatch(store: MailStore, accountId: string, items: Incoming[]
     return { raw, gz, origin };
   }));
   const added = store.db.tx(() => fresh.map((i, n) => store.insert(accountId, i.folderId, { ...i.meta, size: i.raw.length, content: refs[n]! })));
+  // The same message in a second folder shares what is stored with the first. Its label has to name both, or a rebuild knows only one.
+  const twins = added.filter((id, n) => store.db.get('SELECT 1 FROM messages WHERE content_hash=? AND id<>?', refs[n]!.hash, id));
+  if (twins.length) store.relabel(twins);
   return { added, known: items.length - fresh.length };
 }

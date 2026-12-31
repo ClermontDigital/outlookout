@@ -13,6 +13,7 @@ import { migrate } from '../../src/engine/store/schema.ts';
 import { MOST, topic } from '../../src/engine/store/threads.ts';
 import type { MessageFilter, MessageQuery, MessageRow } from '../../src/shared/types.ts';
 import { older } from '../support/older.ts';
+import { INDEX, INDEXES, lockOf } from '../support/mailbox.ts';
 
 type T = { after(fn: () => void): void };
 /** What is open goes first: Windows removes no folder with a file in it that is in use. */
@@ -21,7 +22,7 @@ const temp = (t: T) => { const d = mkdtempSync(path.join(tmpdir(), 'outlookout-c
 const opened = (t: T, dir = temp(t), on = true) => { const s = new MailStore(dir); stores.set(dir, [...stores.get(dir) ?? [], s]); if (on) begin(s); return s; };
 /** With the view on, and everything that is there put into conversations. */
 const begin = (s: MailStore) => { s.setSettings({ conversations: true }); while (s.gather()); assert.ok(s.grouping.ready); };
-const crash = (s: MailStore) => { s.careful.close(); s.content.close(); s.db.close(); };
+const crash = (s: MailStore) => { s.careful.close(); s.content.close(); s.db.close(); s.vault.release(); };
 const account = (s: MailStore, kind: 'imap' | 'graph' = 'imap', email = 'me@contoso.com') => { const id = s.addAccount({ kind, email, name: 'Me', config: {} }); return { id, inbox: s.role(id, 'inbox').id, sent: s.role(id, 'sent').id, trash: s.role(id, 'trash').id, junk: s.role(id, 'junk').id, drafts: s.role(id, 'drafts').id }; };
 const NOW = Date.now(), who = (name: string) => ({ name, address: `${name.toLowerCase()}@contoso.com` });
 /** Message `id`, `at` minutes after a fixed moment, answering `to` and mentioning `refs`. */
@@ -191,7 +192,7 @@ test('a message that is being read stays where it was in a list it no longer fit
 });
 
 /** What the version before this left behind: every message with the one key that had then. */
-function before(dir: string) { const s = new MailStore(dir), refs = s.db.all<{ id: number; k: string | null }>('SELECT id, message_id k FROM messages'); crash(s); return { db: older(path.join(dir, 'mail.db'), 5), refs }; }
+function before(dir: string) { const s = new MailStore(dir), refs = s.db.all<{ id: number; k: string | null }>('SELECT id, message_id k FROM messages'); crash(s); return { db: older(path.join(dir, INDEX), 5), refs }; }
 function old(t: T, n: number) {
   const dir = temp(t), s = opened(t, dir), a = account(s), g = account(s, 'graph', 'me@fabrikam.com'), keys: [string | null, string][] = [];
   const add = (acc: typeof a, folder: number, m: RemoteMessage, body = false) => { const [id] = s.upsert(folder, [m]); keys.push([m.conversation ?? m.references?.[0] ?? m.inReplyTo ?? m.messageId ?? null, m.remoteId]); if (body) s.saveBodies([{ id: id!, raw: Buffer.from(`From: a@contoso.com\r\nSubject: ${m.subject}\r\nMessage-ID: ${m.messageId}\r\n${m.inReplyTo ? `In-Reply-To: ${m.inReplyTo}\r\n` : ''}${m.references?.length ? `References: ${m.references.join('\r\n ')}\r\n` : ''}\r\n${m.remoteId} ${'text '.repeat(900)}`) }]); };
@@ -226,8 +227,8 @@ test('mail that arrives before the older mail has been gone through finds its pl
 });
 
 test('killed at any moment while an older mailbox is brought up to date, it carries on where it was', { timeout: 60_000 }, async t => {
-  const { dir, want, a } = old(t, 60), src = path.resolve('src/engine/store/mailstore.ts');
-  const code = `const { MailStore } = await import(${JSON.stringify('file://' + src)}); const s = new MailStore(process.argv[1]); s.setSettings({ conversations: true }); while (s.gather(0.01)); process.stdout.write('done'); s.close();`;
+  const { dir, want, a } = old(t, 60), from = (f: string) => JSON.stringify(`file://${path.resolve(f)}`);
+  const code = `const { MailStore } = await import(${from('src/engine/store/mailstore.ts')}); await import(${from('test/support/mailbox.ts')}); const s = new MailStore(process.argv[1]); s.setSettings({ conversations: true }); while (s.gather(0.01)); process.stdout.write('done'); s.close();`;
   let killed = 0;
   for (let ms = 60; ; ms = Math.ceil(ms * 1.2)) { // a slow computer needs seconds for it, and small steps would mean starting it dozens of times
     const p = spawn(process.execPath, ['--no-warnings', '--input-type=module', '-e', code, dir], { stdio: ['ignore', 'pipe', 'inherit'] }); let out = ''; p.stdout.on('data', d => out += d);
@@ -242,7 +243,7 @@ test('a rebuilt index, and one from a backup made by an earlier version, end up 
   const raw = (id: string, up: string[]) => Buffer.from(`From: Ann <ann@contoso.com>\r\nSubject: ${up.length ? 'Re: ' : ''}Budget\r\nMessage-ID: <${id}@contoso.com>\r\n${up.length ? `In-Reply-To: <${up.at(-1)}@contoso.com>\r\nReferences: ${ref(...up).join(' ')}\r\n` : ''}\r\n${id}`);
   const put = (id: string, at: number, up: string[], folder = f) => { const i = s.insert(local, folder, { ...(up.length ? reply(id, at, up) : mail(id, at)), remoteId: null }); s.saveBodies([{ id: i, raw: raw(id, up) }]); return i; };
   put('a', 1, []); put('b', 2, ['a'], sent); put('c', 3, ['a', 'b']); put('x', 4, []); const want = ['a b c', 'x']; assert.deepEqual(sets(s), want); s.close();
-  const early = temp(t); cpSync(dir, early, { recursive: true }); for (const f of ['mail.db', 'search.db']) rmSync(path.join(dir, f));
+  const early = temp(t); cpSync(dir, early, { recursive: true }); for (const f of [...INDEXES, 'search.db']) rmSync(path.join(dir, f));
   let r = opened(t, dir); assert.equal(await r.reconcile(summarize), 4); assert.deepEqual(sets(r), want); verify(r, [f, sent]); r.close();
   const { db } = before(early); db.run("UPDATE messages SET thread_key='<a@contoso.com>' WHERE subject='RE: Budget'"); db.run('DELETE FROM messages WHERE message_id=?', '<c@contoso.com>'); db.close(); // and one that came after the backup
   r = opened(t, early, false); (r.vault as unknown as { restored: boolean }).restored = true; assert.equal(await r.reconcile(summarize), 1); begin(r); assert.deepEqual(sets(r), want); verify(r, [f, sent]); r.close();
@@ -255,7 +256,7 @@ const nothing = (s: MailStore) => { assert.deepEqual(KEEPS.map(k => s.db.get<{ n
 test('whoever doesn\'t look at conversations doesn\'t pay for them, whether they never did or no longer do', t => {
   // What 0.1.0 wrote for the same mail: rows changed, and bytes in the log, which hang on nothing but the mail itself.
   const s = opened(t, temp(t), false), plain = triggers(s), about = (n: number, k: string) => mail(`${k}${n}`, n, { subject: `Topic ${n - n % 3}`, inReplyTo: n % 3 ? ref(`${k}${n - n % 3}`)[0] : null, isRead: false, hasAttachments: n % 5 === 0, preview: 'Some words of it. '.repeat(10) });
-  const log = () => { s.db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); return s.db.get<{ n: number }>('SELECT total_changes() n')!.n; }, spent = (was: number, n: number) => [(s.db.get<{ n: number }>('SELECT total_changes() n')!.n - was) / n, statSync(path.join(s.dir, 'mail.db-wal')).size / n];
+  const log = () => { s.db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); return s.db.get<{ n: number }>('SELECT total_changes() n')!.n; }, spent = (was: number, n: number) => [(s.db.get<{ n: number }>('SELECT total_changes() n')!.n - was) / n, statSync(path.join(s.dir, `${INDEX}-wal`)).size / n];
   const cost = (k: string, N = 900) => {
     const a = account(s, 'imap', `${k}@contoso.com`), out: number[][] = []; s.role(a.id, 'archive'); let was = log();
     s.upsert(a.inbox, Array.from({ length: N }, (_, i) => about(i, k))); out.push(spent(was, N)); const ids = s.ids({ folder: a.inbox, filter: 'all', sort: 'date', desc: true }, 0, N);
@@ -289,7 +290,7 @@ test('turned off and on again at any moment, conversations are right and leave n
 });
 
 test('a mailbox an unfinished build of this version has had is put right', t => {
-  const { dir, want, a } = old(t, 6), db = new Db(path.join(dir, 'mail.db'));
+  const { dir, want, a } = old(t, 6), db = new Db(path.join(dir, INDEX), { lock: lockOf(INDEX) });
   db.exec(`ALTER TABLE messages ADD COLUMN thread INTEGER; UPDATE messages SET thread=7 WHERE id>7; DROP INDEX messages_thread; CREATE INDEX messages_conversation ON messages(ifnull(thread, id), folder_id); CREATE TABLE names(key INTEGER PRIMARY KEY, thread INTEGER NOT NULL);
     CREATE TABLE conversations(folder_id INTEGER, filter INTEGER, thread INTEGER, received INTEGER, id INTEGER, n INTEGER); CREATE TABLE conversation_counts(folder_id INTEGER, filter INTEGER, n INTEGER); INSERT INTO conversations VALUES(1,0,7,1,7,1);
     CREATE INDEX messages_unnumbered ON messages(folder_id, message_id) WHERE remote_id IS NULL AND message_id IS NOT NULL; INSERT INTO kv VALUES('threads', '{"at":3,"to":9}'); PRAGMA user_version=6;`);
@@ -318,7 +319,7 @@ test('no list of conversations goes through a whole folder, and one new message 
     for (const at of [0, n >> 1, n - 3]) { s.page(query, Math.max(0, at), 100); s.ids(query, Math.max(0, at), 5); } s.locate(query, s.page(query, 0, 1)[0]?.id ?? 0); s.locate(query, 1, true);
   }
   const reads = [...seen].filter(x => /^SELECT|^WITH/.test(x) && /messages|conversations|grouped/.test(x)); assert.ok(reads.length > 10);
-  for (const sql of reads) for (const { detail } of s.db.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`)) assert.doesNotMatch(detail, /SCAN (?!json_each|o\b|l\b|h\b|.*VIRTUAL TABLE)|TEMP B-TREE FOR ORDER BY/, sql);
+  for (const sql of reads) for (const { detail } of s.db.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, ...(sql.match(/\?/g) ?? []).map(() => null))) assert.doesNotMatch(detail, /SCAN (?!json_each|o\b|l\b|h\b|.*VIRTUAL TABLE)|TEMP B-TREE FOR ORDER BY/, sql);
   const cost = () => { const was = s.db.get<{ n: number }>('SELECT total_changes() n')!.n; s.upsert(a.inbox, [reply(`new${was}`, 99_999, [`${a.id}0`], { remoteId: `new${was}`, subject: 'T 0' })]); return s.db.get<{ n: number }>('SELECT total_changes() n')!.n - was; };
   const few = cost(); for (let i = 0; i < 100; i++) cost(); assert.equal(cost(), few, 'the same in a long conversation'); assert.ok(few <= 8, String(few));
 });

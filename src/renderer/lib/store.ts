@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
-import type { Account, Category, Folder, MessageQuery, Settings } from '../../shared/types.ts';
+import type { Account, Category, EngineState, Folder, MessageQuery, Settings } from '../../shared/types.ts';
+import { DEFAULT_SETTINGS } from '../../shared/settings.ts';
 import { call, on } from './api.ts';
 import { applyTheme } from './theme.ts';
 
@@ -12,7 +13,7 @@ export interface State {
   selection: number[]; focused: number | null;
   dialog: { name: string; props?: Record<string, unknown> } | null;
   toasts: { id: number; text: string; action?: { label: string; run: () => void }; error?: boolean; leaving?: boolean }[];
-  engine: { state: 'ready' | 'restarting' | 'repairing'; message?: string };
+  engine: { state: EngineState; message?: string };
   linkHover: string;
   /** How far the engine is with putting conversations together. */
   grouping: { ready: boolean; share: number };
@@ -27,8 +28,18 @@ let state = {
 const listeners = new Set<() => void>();
 
 export const get = () => state;
+/** Forms that can hold work nobody has saved. Each is asked before the window shows something else. */
+export const unsaved = new Set<{ dirty(): boolean; /** Ask the person. True: it may go. */ leave(): Promise<boolean> }>();
+/** False when the person would rather keep what they were typing. */
+export async function leave(): Promise<boolean> { for (const f of unsaved) if (f.dirty() && !await f.leave()) return false; return true; }
 export function set(patch: Partial<State> | ((s: State) => Partial<State>)) {
-  state = { ...state, ...(typeof patch === 'function' ? patch(state) : patch) };
+  const next = typeof patch === 'function' ? patch(state) : patch;
+  // Going to another module takes a half-filled form off the screen, so it asks first.
+  if (next.module !== undefined && next.module !== state.module && [...unsaved].some(f => f.dirty())) { void leave().then(ok => { if (ok) put(next); }); return; }
+  put(next);
+}
+function put(next: Partial<State>) {
+  state = { ...state, ...next };
   for (const l of listeners) l();
 }
 const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
@@ -81,5 +92,9 @@ on('settings', e => { applyTheme(e.settings); set({ settings: e.settings }); });
 on('grouping', ({ ready, share }) => set({ grouping: { ready, share } }));
 on('accounts', () => { void call('accounts.list').then(accounts => set({ accounts })); });
 on('folders', () => { void call('folders.list').then(folders => set({ folders })); void undoable(); });
-on('engine', e => { set({ engine: e }); if (e.state === 'ready' && state.ready) void load().catch(() => {}); });
+// Said before this window was there to hear it.
+let heard = false; void call('host.engine').then(engine => { if (!heard && !state.ready) told(engine); }, () => {});
+/** The chosen look is in the mail itself, so while that is locked it's the usual one. */
+const told = (engine: { state: EngineState; message?: string }) => { if (engine.state === 'locked') applyTheme(DEFAULT_SETTINGS); set({ engine }); };
+on('engine', e => { heard = true; told(e); if (e.state === 'ready' && state.ready) void load().catch(() => {}); });
 on('link-hover', e => set({ linkHover: e.url }));

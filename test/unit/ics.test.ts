@@ -24,6 +24,12 @@ test('an Outlook invitation, with a Windows time zone name, folded lines and esc
   assert.equal(e.attendees[0]!.name, 'Robin');
 });
 
+test('a series that claims to have begun a thousand years ago holds nobody up', () => {
+  const t = performance.now(); starts('DTSTART:10000101T090000Z\nRRULE:FREQ=DAILY;COUNT=2000000000', '2026-01-01', '2026-02-12');
+  assert.ok(performance.now() - t < 1000, `${Math.round(performance.now() - t)} ms`);
+  assert.equal(starts('DTSTART:20200101T090000Z\nRRULE:FREQ=DAILY;COUNT=3000', '2028-03-17', '2028-03-25').length, 2, 'an ordinary long series is still counted through, to its last date');
+});
+
 test('time zones by every kind of name', () => {
   const at = (tz: string, before = '') => iso(readEvents(cal(`DTSTART;TZID=${tz}:20260115T120000`, 'REQUEST', before)).events[0]!.start);
   assert.equal(at('Australia/Sydney'), '2026-01-15T01:00:00Z');

@@ -86,5 +86,8 @@ test('what went wrong, in words a person can use and a kind the app can act on',
     [no('Too many keywords in mailbox', 'LIMIT'), 'rejected', /Too many keywords/], [no('Too many mailboxes'), 'rejected', /Too many mailboxes/], [no('Message too big', 'TOOBIG'), 'rejected', /larger than the server accepts/], [p({ serverResponseCode: 'APPENDLIMIT' }), 'rejected', /larger than/],
     [no('Account exceeded command or bandwidth limits', 'OVERQUOTA'), 'retry', /busy/], [no('Server busy, try again later', 'UNAVAILABLE'), 'retry', /busy/], [no('x', 'INUSE'), 'retry', /busy/], [p({ authenticationFailed: true, serverResponseCode: 'LIMIT', responseText: 'Too many logins' }), 'retry', /right now/],
     [p({ code: 'ETHROTTLE', throttleReset: 5000 }), 'retry', /pause/]] as const) { assert.equal(got[0], kind, got[1]); assert.match(got[1], text); }
+  // A server that fails on one request is told apart from one that asks everybody for patience: only the first is given up on.
+  const fault = (text: string, code?: string) => imapProblem({ responseStatus: 'NO', responseText: text, serverResponseCode: code }, 'h', 993).fault;
+  assert.deepEqual([fault('Internal error, try again', 'SERVERBUG'), fault('Temporary failure'), fault('Server busy, try again later', 'UNAVAILABLE'), fault('Too many simultaneous connections'), fault('x', 'THROTTLED'), fault('Account exceeded command or bandwidth limits', 'OVERQUOTA')], [true, true, false, false, false, false]);
   const damage = Object.assign(new Error('database disk image is malformed'), { code: 'ERR_SQLITE_ERROR', errcode: 11 }); assert.throws(() => imapProblem(damage, 'h', 1), e => e === damage, 'trouble that isn\'t the server\'s is never dressed up as if it were');
 });

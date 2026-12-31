@@ -38,8 +38,8 @@ async function mail(body: string, heads: string[] = [], type = 'text/html; chars
   return until('the message to arrive', async () => { const f = (await call<Folder[]>(page, 'folders.list')).find(f => f.name === 'Imported messages'); return f && (await call<MessageRow[]>(page, 'messages.page', { folder: f.id, filter: 'all', sort: 'date', desc: true }, 0, 200)).find(m => m.subject === subject)?.id; });
 }
 async function show(id: number, look: (w: Page) => Promise<void>) {
-  const [w] = await Promise.all([app.waitForEvent('window', { timeout: 15_000 }), call(page, 'host.openMessage', id)]);
-  await w.locator('.mw-msg-body iframe').waitFor({ timeout: 15_000 }); await w.frameLocator('.mw-msg-body iframe').locator('body').waitFor();
+  const [w] = await Promise.all([app.waitForEvent('window', { timeout: 60_000 }), call(page, 'host.openMessage', id)]);
+  await w.locator('.mw-msg-body iframe').waitFor({ timeout: 60_000 }); await w.frameLocator('.mw-msg-body iframe').locator('body').waitFor();
   try { await look(w); } finally { await w.close(); }
 }
 

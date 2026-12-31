@@ -11,6 +11,7 @@ import { MailError, type Provider } from '../../src/engine/provider.ts';
 import { Refusals } from '../../src/engine/refusals.ts';
 import { imapKey, MailStore, type RemoteMessage } from '../../src/engine/store/mailstore.ts';
 import { older } from '../support/older.ts';
+import { INDEX, INDEXES } from '../support/mailbox.ts';
 
 const until = async (f: () => unknown, ms = 60_000) => { const end = Date.now() + ms; while (!f()) { if (Date.now() > end) throw new Error('timed out waiting for ' + f); await new Promise(r => setTimeout(r, 20)); } };
 const rest = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -96,7 +97,7 @@ test('opening a message that can\'t be downloaded says why, and trying again tri
 
 test('mail an earlier version gave up on is fetched after all', t => {
   const x = open(t), [a] = x.s.upsert(x.box('inbox'), [mail(x.box('inbox'), 1)]) as [number];
-  x.s.close(); const db = older(path.join(x.dir, 'mail.db'), 2); db.run("UPDATE messages SET body_state=2, body_error='No.' WHERE id=?", a); db.raw.close();
+  x.s.close(); const db = older(path.join(x.dir, INDEX), 2); db.run("UPDATE messages SET body_state=2, body_error='No.' WHERE id=?", a); db.raw.close();
   assert.deepEqual(open(t, x.dir).s.wanted(x.id).map(m => m.id), [a]);
 });
 
@@ -159,7 +160,7 @@ test('mail that came from the server is known as such after the index is put bac
   const x = open(t), sent = x.box('sent'), [there] = x.s.upsert(sent, [mail(sent, 1)]) as [number]; x.s.saveBodies([{ id: there, raw: raw(1) }]);
   const own = x.s.insert(x.id, sent, { ...mail(sent, 2), remoteId: null, uid: undefined }); x.s.saveBodies([{ id: own, raw: raw(2) }]);
   const filed = x.s.insert(x.id, x.box('archive'), { ...mail(sent, 3), remoteId: null, uid: undefined }); x.s.saveBodies([{ id: filed, raw: raw(3) }]); x.s.close();
-  for (const f of ['mail.db', 'search.db', 'backups']) rmSync(path.join(x.dir, f), { recursive: true, force: true });
+  for (const f of [...INDEXES, 'search.db', 'backups']) rmSync(path.join(x.dir, f), { recursive: true, force: true });
   x.s = open(t, x.dir).s; await x.s.reconcile(summarize);
   const all = () => x.s.db.all<{ subject: string }>("SELECT subject FROM messages ORDER BY subject").map(m => m.subject); assert.deepEqual(all(), ['Letter 1', 'Letter 2', 'Letter 3']);
   x.s.db.run('DELETE FROM ops'); for (const f of x.s.folders()) x.s.dropUnmatched(f.id); assert.deepEqual(all(), ['Letter 2', 'Letter 3']);

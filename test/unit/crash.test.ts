@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { MailStore } from '../../src/engine/store/mailstore.ts';
+import '../support/mailbox.ts';
 
 const ROUNDS = Number(process.env.CRASH_ROUNDS ?? 15);
 

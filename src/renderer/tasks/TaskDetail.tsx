@@ -16,6 +16,10 @@ export function TaskDetail({ task, now }: { task: Task; now: number }) { return 
 function Own({ task }: { task: Task; now: number }) {
   const accounts = ownAccounts(useStore(s => s.accounts)), account = accounts.find(a => a.id === task.accountId);
   const [subject, setSubject] = useState(task.subject), [notes, setNotes] = useState(task.notes);
+  // What another device changed is taken over, unless something else was typed here meanwhile. Otherwise the old text would be saved over it.
+  const from = useRef({ subject: task.subject, notes: task.notes });
+  if (task.subject !== from.current.subject) { if (subject === from.current.subject) setSubject(task.subject); from.current.subject = task.subject; }
+  if (task.notes !== from.current.notes) { if (notes === from.current.notes) setNotes(task.notes); from.current.notes = task.notes; }
   const latest = useRef({ task, subject, notes });
   latest.current = { task, subject, notes };
   const save = () => { const { task: t, subject: s, notes: n } = latest.current, name = s.trim() || t.subject; if (name !== t.subject || n !== t.notes) void change(t, { subject: name, notes: n }); };

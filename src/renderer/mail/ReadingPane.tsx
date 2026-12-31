@@ -29,7 +29,7 @@ export function useDetail(id: number | null) {
     if (id === null) return;
     let live = true;
     const load = (bump = 0) => call('messages.get', id).then(d => { if (!live) return; if (d) keep(d); setState(s => ({ id, detail: d, missing: !d, error: '', body: s.body + bump })); },
-      e => { if (live) setState(s => ({ ...s, id, error: (e as Error).message })); });
+      e => { if (live) setState(s => s.id === id ? { ...s, error: (e as Error).message } : { id, detail: null, missing: false, error: (e as Error).message, body: s.body }); }); // never another message under this one's name
     void load();
     const offs = [on('body-ready', e => { if (e.id === id) void load(1); }), on('messages', e => { const f = recent.get(id)?.folderId; if (f === undefined || e.folderIds.includes(f)) void load(); }), on('calendar', () => { if (recent.get(id)?.invite) void load(); }), on('engine', e => { if (e.state === 'ready') void load(); })];
     return () => { live = false; for (const off of offs) off(); };

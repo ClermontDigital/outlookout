@@ -4,7 +4,8 @@
 npm install
 npm run dev -- --demo   # sample mailbox, rebuilds as you edit; reload the window to see changes
 npm run typecheck
-npm test                # store, sync, parsing: under a minute
+npm test                # store, sync, parsing: a few minutes
+npm run test:encrypted  # the same, with every mailbox encrypted
 npm run test:imap       # against a real Dovecot server; needs Docker
 npm run test:ui         # drives the real app
 ```

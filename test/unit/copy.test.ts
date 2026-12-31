@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { closeSync, mkdtempSync, openSync, rmSync, statSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { INDEX, INDEXES, Look } from '../support/mailbox.ts';
 import { test } from 'node:test';
 import { summarize } from '../../src/engine/mime.ts';
 import { MailStore, type RemoteMessage } from '../../src/engine/store/mailstore.ts';
@@ -40,7 +40,7 @@ test('whichever of the two is deleted for good, the other keeps its text, until 
 test('with index and backups gone, a message and its copies are all back, each where it was', async t => {
   const { s, dir, two, three, ids } = start(t); s.copy(ids, two); s.copy([ids[0]], three);
   const [a, b] = inside(s, two) as [number, number]; s.setRead([a], false); s.move([b], three); s.remove([ids[2]], true); const was = places(s); s.close();
-  for (const f of ['mail.db', 'search.db']) rmSync(path.join(dir, f), { force: true });
+  for (const f of [...INDEXES, 'search.db']) rmSync(path.join(dir, f), { force: true });
   const back = new MailStore(dir); await back.reconcile(summarize); assert.deepEqual(places(back), was); assert.equal(was.length, 6);
   for (const m of back.messages(back.db.all<{ id: number }>('SELECT id FROM messages').map(m => m.id))) assert.equal(back.raw(m.id)!.toString(), raw(Number(m.subject.split(' ')[1])).toString());
   await back.reconcile(summarize); assert.deepEqual(places(back), was, 'and once only'); back.close();
@@ -48,9 +48,9 @@ test('with index and backups gone, a message and its copies are all back, each w
 
 test('with an index from a backup, copies made since are there and moved ones are where they were put', async t => {
   const { s, dir, two, three, ids } = start(t); s.copy([ids[0]], two); const [a] = inside(s, two) as [number];
-  assert.equal(await s.backup(async f => { const d = new DatabaseSync(f); try { return d.prepare('PRAGMA integrity_check').all().map(r => r.integrity_check as string).filter(x => x !== 'ok'); } finally { d.close(); } }), 'ok');
-  s.copy([ids[1]], two); s.move([a], three); const was = places(s); s.careful.close(); s.content.close(); s.db.close();
-  const f = path.join(dir, 'mail.db'), fd = openSync(f, 'r+'); for (let at = 4096; at < statSync(f).size; at += 8192) writeSync(fd, Buffer.alloc(3000, 0xa5), 0, 3000, at); closeSync(fd);
+  assert.equal(await s.backup(async f => { const d = new Look(f); try { return d.prepare('PRAGMA integrity_check').all().map(r => r.integrity_check as string).filter(x => x !== 'ok'); } finally { d.close(); } }), 'ok');
+  s.copy([ids[1]], two); s.move([a], three); const was = places(s); s.careful.close(); s.content.close(); s.db.close(); s.vault.release();
+  const f = path.join(dir, INDEX), fd = openSync(f, 'r+'); for (let at = 4096; at < statSync(f).size; at += 8192) writeSync(fd, Buffer.alloc(3000, 0xa5), 0, 3000, at); closeSync(fd);
   const back = new MailStore(dir); assert.equal(back.message(a)!.folderId, two, 'the backup is older'); await back.reconcile(summarize); assert.deepEqual(places(back), was);
   await back.reconcile(summarize); assert.deepEqual(places(back), was); back.close();
 });

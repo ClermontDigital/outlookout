@@ -16,7 +16,7 @@ const DIALOGS: Record<string, Body> = {
   'rules': load(() => import('./Rules.tsx'), 'Rules'), 'categories': load(() => import('./Categories.tsx'), 'Categories'),
   'new-folder': load(() => import('./Folders.tsx'), 'NewFolder'), 'rename-folder': load(() => import('./Folders.tsx'), 'RenameFolder'), 'move-to': load(() => import('./Folders.tsx'), 'MoveTo'),
   'follow-up': load(() => import('./FollowUp.tsx'), 'FollowUp'),
-  'health': load(() => import('./Health.tsx'), 'Health'),
+  'health': load(() => import('./Health.tsx'), 'Health'), 'recovery-key': load(() => import('./Security.tsx'), 'RecoveryKey'),
   'import': load(() => import('./Transfer.tsx'), 'Import'), 'export': load(() => import('./Transfer.tsx'), 'Export'),
   'shortcuts': load(() => import('./Help.tsx'), 'Shortcuts'), 'about': load(() => import('./Help.tsx'), 'About'),
   'send-later': load(() => import('./SendLater.tsx'), 'SendLater'),

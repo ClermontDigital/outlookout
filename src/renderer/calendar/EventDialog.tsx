@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { isShared, writableCalendars } from '../../shared/accounts.ts';
 import type { EventInput, EventSeries } from '../../shared/types.ts';
 import { call } from '../lib/api.ts';
@@ -10,7 +10,7 @@ import * as L from './layout.ts';
 import { AttendeeField, DateField, TimeField, type PeopleHandle } from './pickers.tsx';
 import { dayFrom, follow, repeatText } from './repeat.ts';
 import { RepeatFields } from './RepeatFields.tsx';
-import { REMINDERS, SHOW_AS, accountLabel, cal, defaultSlot, eventColor, events, lengthText, openEditor, reminderText, remove, respond, type Editor } from './store.ts';
+import { REMINDERS, SHOW_AS, accountLabel, cal, defaultSlot, eventColor, eventForm, events, lengthText, openEditor, reminderText, remove, respond, type Editor } from './store.ts';
 
 /** The appointment window. Render it once in any module that can create or open events. */
 export function EventDialog() {
@@ -56,13 +56,14 @@ function Form({ event, draft, part }: Editor) {
   }
   const leave = async () => !dirty || !!await attempt(call('host.confirm', { message: 'Discard your changes?', detail: 'This event has changes that haven’t been saved.', ok: 'Discard', cancel: 'Keep editing', danger: true }));
   const close = async () => { if (await leave()) cal.set({ editor: null }); };
+  useEffect(() => { eventForm.leave = dirty && !saving ? leave : null; return () => { eventForm.leave = null; }; });
   // Only Microsoft 365 sends invitations itself; elsewhere the list of people is just a note.
   const account = accounts.find(a => a.id === e.accountId), sends = e.attendees.length > 0 && account?.kind === 'graph', shared = isShared(account);
   // Some calendars can only be looked at. The form is still the place to read everything about an event.
   const locked = event !== null && Boolean(account?.calendar), calendars = accounts.filter(a => a.id === e.accountId || writableCalendars(accounts).includes(a));
   const kind = e.attendees.length ? 'Meeting' : e.allDay ? 'Event' : 'Appointment';
   return <Dialog title={`${e.subject.trim() || 'Untitled'} – ${kind}`} onClose={() => void close()} width={800} className="event-dialog">
-    <form ref={form} onSubmit={ev => void save(ev)} onKeyDown={ev => { if ((ev.ctrlKey || ev.metaKey) && (ev.key === 's' || ev.key === 'Enter')) { ev.preventDefault(); void save(); } }}>
+    <form ref={form} onSubmit={ev => void save(ev)} onKeyDown={ev => { if ((ev.ctrlKey || ev.metaKey) && (ev.key === 's' || ev.key === 'Enter')) { ev.preventDefault(); const at = document.activeElement as HTMLElement | null; at?.blur(); at?.focus(); /* a date or time that was just typed counts */ void save(); } }}>
       <div className="ed-tools" role="toolbar" aria-label="Event">
         <Button primary icon="save" type="submit" disabled={saving === 'event' || locked}>{saving === 'event' ? 'Saving…' : saving ? 'Checking names…' : sends ? 'Save & Send' : 'Save & Close'}</Button>
         {event && <Button icon="delete" disabled={locked} onClick={() => { cal.set({ editor: null }); void remove(event, event.recurring ? part : undefined); }}>{event.cancelled ? 'Remove from calendar' : 'Delete'}</Button>}

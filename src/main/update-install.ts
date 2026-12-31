@@ -35,7 +35,10 @@ const RUNNING = 'installer.pid', OPEN = 'open';
 /** Where the installer writes down what it put where. electron-builder makes this number out of APP_ID. */
 export const LISTED = 'Software\\76ef0737-bf5e-53ab-b706-da9431464b17';
 /** Only whether it's there: what it says isn't in letters that can be read here, if there's an é in it. */
-const listed = (...what: string[]) => run('reg', ['query', ...what], undefined, 10_000).then(() => true, () => false);
+/** Windows' own tools by their full path. A bare name would also be looked for in the folder Outlookout was started from. */
+// Windows' own, by their full path: never a program of the same name that happens to be found first. (Anywhere else only the tests come here.)
+const own = (tool: string) => process.platform === 'win32' ? path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', tool) : path.basename(tool, '.exe');
+const listed = (...what: string[]) => run(own('reg.exe'), ['query', ...what], undefined, 10_000).then(() => true, () => false);
 
 function windows(exe: string, dir: string): Installer {
   const everyone = `${APP_NAME} was installed for everyone who uses this computer, so an administrator has to install new versions.`;
@@ -65,7 +68,7 @@ export async function makingWay(dir: string): Promise<boolean> {
   const at = path.join(dir, RUNNING), pid = Number(await readFile(at, 'utf8').catch(() => '')); if (!pid) return false;
   try { process.kill(pid, 0); } catch { await rm(at, { force: true }).catch(() => {}); return false; }
   // A number like that may belong to something else by now.
-  if (!(await run('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], undefined, 10_000).catch(() => '')).includes(`${APP_NAME}-Windows`)) return false;
+  if (!(await run(own('tasklist.exe'), ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], undefined, 10_000).catch(() => '')).includes(`${APP_NAME}-Windows`)) return false;
   await writeFile(path.join(dir, OPEN), ''); return existsSync(at);
 }
 

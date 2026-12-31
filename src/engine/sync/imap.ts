@@ -40,6 +40,7 @@ interface Mark {
   rematch?: boolean;
 }
 const PAGE = 250, LOCAL = 10_000, SWEEP = 5 * 60_000, DAY = 86_400_000;
+const HOPELESS = 10; // tries of one change, with longer and longer pauses between them: about half an hour
 const ROW = { uid: true, flags: true, internalDate: true, size: true, envelope: true, bodyStructure: true, headers: HEADERS };
 const tick = () => new Promise<void>(r => setImmediate(r));
 
@@ -443,6 +444,15 @@ export class ImapProvider implements Provider {
 
   // ---- changes made here -------------------------------------------------------------------------------
   async execute(op: Op): Promise<void> {
+    try { await this.attempt(op); }
+    catch (e) {
+      // "Try later" has to be true. If the server keeps failing on this one change while it answers other things, it won't ever take it, and everything behind it is stuck.
+      if (!(e instanceof MailError && e.kind === 'retry' && e.fault) || op.attempts + 1 < HOPELESS) throw e;
+      const c = await this.main.get().catch(() => null); if (!c || !await c.noop().then(() => true, () => false)) throw e;
+      throw new MailError('rejected', `${this.ctx.store.account(this.ctx.accountId).config.imap?.host ?? 'The server'} could not make that change.`);
+    }
+  }
+  private async attempt(op: Op): Promise<void> {
     let tries = 0;
     await this.steady(this.main, 1, async () => {
       // The server may still be busy with what it was sent just before the connection broke, and the same move twice at once makes two copies.
@@ -499,7 +509,7 @@ export class ImapProvider implements Provider {
   async send(raw: Buffer, envelope: Envelope): Promise<{ savedToSent: boolean }> {
     if (!this.smtp) throw new MailError('rejected', 'This account has no outgoing mail server, so it can\'t send.');
     await sendMail(this.smtp, await this.login(), raw, envelope, { tlsOptions: this.o.tlsOptions, signal: this.ctx.signal });
-    return { savedToSent: /(^|\.)(gmail|googlemail)\.com$/i.test(this.smtp.host) };
+    return { savedToSent: /^smtp\.(gmail|googlemail)\.com$/i.test(this.smtp.host) }; // not its relay for organisations, which keeps no copy
   }
   async close(): Promise<void> { await Promise.all([this.main.stop(), this.content.stop()]); }
 }

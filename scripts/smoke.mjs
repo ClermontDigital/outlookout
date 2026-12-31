@@ -4,7 +4,8 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { kindOf } from '../src/engine/store/db.ts';
+import { Look, sampleKey } from '../test/support/mailbox.ts';
 
 const program = process.argv[2], data = mkdtempSync(path.join(tmpdir(), 'outlookout-smoke-')), wait = ms => new Promise(r => setTimeout(r, ms));
 const app = spawn(program, [`--data=${data}`, '--hidden=1', '--demo'], { stdio: 'inherit' });
@@ -14,7 +15,7 @@ const shown = path.join(data, 'look.json');
 for (const until = Date.now() + 90_000; !ended && !existsSync(shown) && Date.now() < until;) await wait(500);
 await wait(3000); const problem = ended ?? (existsSync(shown) ? null : 'no window after 90 seconds');
 app.kill(); await wait(2000);
-let mail = 0; if (!problem) { const db = new DatabaseSync(path.join(data, 'Mail', 'mail.db')); mail = db.prepare('SELECT COUNT(*) n FROM messages').get().n; db.close(); }
+let mail = 0; if (!problem) { const at = path.join(data, 'Mail'), key = sampleKey(at), file = path.join(at, 'index.db'), db = new Look(file, key); if (kindOf(file, key.lock('index')) !== 'sealed') throw new Error('The mail is not encrypted'); mail = db.prepare('SELECT COUNT(*) n FROM messages').get().n; db.close(); }
 if (problem || !mail) { console.error(`Outlookout did not start: ${problem ?? 'there is no sample mail'}`); process.exit(1); }
-console.log(`Outlookout starts, and shows ${mail} sample messages. Theme: ${readFileSync(shown, 'utf8').slice(0, 60)}`);
+console.log(`Outlookout starts, and shows ${mail} sample messages, which are encrypted. Theme: ${readFileSync(shown, 'utf8').slice(0, 60)}`);
 rmSync(data, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });

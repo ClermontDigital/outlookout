@@ -62,7 +62,9 @@ export async function copy(t: Target, folderId: number) {
 export const pickCopy = (t: Target) => { const from = new Set(t.rows.map(r => r.folderId)); if (t.ids.length) setUi({ picker: { title: t.ids.length === 1 ? 'Copy message' : `Copy ${items(t)}`, ok: 'Copy', accountId: accountOf(t), exclude: from.size === 1 && complete(t) ? [...from] : [], pick: id => { noteRecent(id); void copy(t, id); } } }); };
 export const pickMove = (t: Target) => { if (t.ids.length) setUi({ picker: { title: t.ids.length === 1 ? 'Move message' : `Move ${items(t)}`, ok: 'Move', accountId: accountOf(t), pick: id => void move(t, id) } }); };
 
-export function setRead(t: Target, isRead: boolean) { if (t.ids.length) { if (!isRead && t.one !== undefined) list.keepUnread = t.one; list.patch(t.ids, { isRead }); void attempt(call('messages.setRead', t.ids, isRead)); } }
+/** A change that was shown before it was made, and then wasn't made: the list goes back to what is so. */
+const back = (e: unknown) => { list.changed(); throw e; };
+export function setRead(t: Target, isRead: boolean) { if (t.ids.length) { if (!isRead && t.one !== undefined) list.keepUnread = t.one; list.patch(t.ids, { isRead }); void attempt(call('messages.setRead', t.ids, isRead).catch(back)); } }
 export const anyUnread = (t: Target) => t.rows.some(r => r.conversation ? r.conversation.unread > 0 : !r.isRead);
 export const toggleRead = (t: Target) => setRead(t, anyUnread(t));
 /** As Outlook does it: a flag on a conversation goes on its newest message, and what is done to that flag is done to the message that has it. */
@@ -73,7 +75,7 @@ function flagged(t: Target, flag: FlagState) {
 export function setFlag(t: Target, flag: FlagState, when?: Partial<FollowUp>) {
   const ids = flagged(t, flag); if (!ids.length) return;
   list.patch(ids, { flag, ...(flag === 0 ? { flagStart: null, flagDue: null, remindAt: null } : flag === 2 ? { remindAt: null } : when) });
-  void attempt(call('messages.setFlag', ids, flag, when));
+  void attempt(call('messages.setFlag', ids, flag, when).catch(back));
 }
 /** One click flags; the next marks it done; the next flags it again. */
 export const cycleFlag = (t: Target) => setFlag(t, !t.rows.length || t.rows.some(r => r.conversation ? !r.conversation.flagged.length : r.flag !== 1) ? 1 : 2);
@@ -84,7 +86,7 @@ export async function categorize(t: Target, name: string | null) {
   if (!t.ids.length) return;
   // Shown straight away if everything it takes to know the outcome is here.
   if (complete(t)) list.patch(t.ids, {}, { name, on: name !== null && t.rows.some(r => !isAll(r, name)) });
-  await attempt(call('messages.categorize', t.ids, name));
+  await attempt(call('messages.categorize', t.ids, name).catch(back));
 }
 
 export function compose(mode: ComposeMode, t?: Target) {

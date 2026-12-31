@@ -134,7 +134,7 @@ export function MessageList() {
     el.addEventListener('scroll', onScroll, { passive: true });
     return () => { el.removeEventListener('scroll', onScroll); clearTimeout(a.idle); };
   }, [map, place]);
-  useEffect(() => { const t = setInterval(() => redraw(n => n + 1), 60_000); return () => clearInterval(t); }, []);
+  useEffect(() => { let day = new Date().getDate(); const t = setInterval(() => { redraw(n => n + 1); if (day !== (day = new Date().getDate())) list.changed(); /* Today has become Yesterday */ }, 60_000); return () => clearInterval(t); }, []);
 
   const picked = useMemo(() => new Set(selection), [selection]);
   const folder = folders.find(f => f.id === query.folder), role = folder?.role, toMe = role === 'sent' || role === 'drafts' || role === 'outbox';

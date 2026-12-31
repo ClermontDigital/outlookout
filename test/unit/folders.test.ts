@@ -1,12 +1,14 @@
 // Moving, renaming and deleting folders, and what follows them: the mail inside, rules, favourites, labels and changes still waiting for the server.
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { summarize } from '../../src/engine/mime.ts';
 import { Rules } from '../../src/engine/rules.ts';
 import { MailStore, type RemoteFolder, type RemoteMessage } from '../../src/engine/store/mailstore.ts';
+import { Cabinet } from '../../src/engine/store/keys.ts';
+import { INDEXES, KEY } from '../support/mailbox.ts';
 
 type T = { after(fn: () => void): void };
 const temp = (t: T) => { const d = mkdtempSync(path.join(tmpdir(), 'outlookout-folders-')); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
@@ -79,8 +81,8 @@ test('labels on stored mail follow a folder that is moved or renamed, so a rebui
   s.moveFolder(jobs, old); await until(async () => (await labels()).join() === 'Old/Jobs,Old/Jobs/Bridge'); s.renameFolder(old, 'Years ago'); await until(async () => (await labels()).join() === 'Years ago/Jobs,Years ago/Jobs/Bridge');
   await s.deleteFolder(bridge); s.close(); // before it got round to all of them
   s = new MailStore(dir); await s.finishLabels(); assert.deepEqual(await labels(), ['Deleted Items/Bridge', 'Years ago/Jobs']); assert.equal(s.kv('relabel'), null);
-  s.close(); for (const f of ['mail.db', 'mail.db-wal', 'mail.db-shm', 'search.db', 'backups']) rmSync(path.join(dir, f), { recursive: true, force: true });
-  const profile = path.join(dir, 'profile.json'); writeFileSync(profile, JSON.stringify({ ...JSON.parse(readFileSync(profile, 'utf8')), folders: [] }));
+  s.close(); for (const f of [...INDEXES.flatMap(f => [f, `${f}-wal`, `${f}-shm`]), 'search.db', 'backups']) rmSync(path.join(dir, f), { recursive: true, force: true });
+  const c = new Cabinet(dir, KEY); c.write('profile', JSON.stringify({ ...JSON.parse(c.read('profile')!), folders: [] }));
   s = new MailStore(dir); assert.equal(await s.reconcile(summarize), 450); const at = (name: string) => s.folders().filter(f => f.name === name).map(f => `${s.folderPath(f.id).join('/')} ${f.total}`);
   assert.deepEqual([at('Jobs'), at('Bridge')], [['Years ago/Jobs 50'], ['Deleted Items/Bridge 400']]); s.close();
 });

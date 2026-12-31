@@ -1,0 +1,21 @@
+name: Scale
+# A million messages, encrypted, written to and damaged on purpose, on the systems people use. It takes too long for every change:
+# start it by hand under Actions before a release that touches the mail store, or push to a branch called scale-test.
+on:
+  workflow_dispatch:
+    inputs: { messages: { description: How many messages, default: "1000000" } }
+  push: { branches: [scale-test] }
+permissions: { contents: read }
+jobs:
+  scale:
+    strategy: { fail-fast: false, matrix: { include: [{ os: windows-latest, at: "C:/scale" }, { os: macos-latest, at: /tmp/scale }] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: df -h; node --no-warnings test/scale/scale.ts "$AT" "$MESSAGES"
+        shell: bash
+        env: { AT: "${{ matrix.at }}", MESSAGES: "${{ inputs.messages || '1000000' }}", ROUNDS: "12" }

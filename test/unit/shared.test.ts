@@ -11,6 +11,7 @@ import { buildMail, newMessageId } from '../../src/engine/mime.ts';
 import type { MailError } from '../../src/engine/provider.ts';
 import { adminConsentUrl, GRAPH_SCOPES, PERMISSIONS } from '../../src/engine/sync/oauth.ts';
 import { connect, GraphServer, type Msg, type Rights } from '../support/graph-server.ts';
+import { INDEXES } from '../support/mailbox.ts';
 
 const INFO = 'info@contoso.com', ANN = { name: 'Ann', address: 'ann@fabrikam.com' }, HOUR = 3_600_000, DAY = 24 * HOUR;
 const until = async (done: () => unknown, what: string, ms = 12_000) => { for (const end = Date.now() + ms; !await done();) { if (Date.now() > end) assert.fail(`Waited too long for ${what}`); await new Promise(r => setTimeout(r, 25)); } };
@@ -370,7 +371,7 @@ for (const backup of [false, true]) test(`with the index lost ${backup ? 'and th
   const dir = mkdtempSync(path.join(tmpdir(), 'outlookout-shared-')), server = await new GraphServer().start(), a1 = await start(t, { dir, server }); t.after(async () => { await server.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); });
   const { box } = server.share(INFO); box.add('inbox', { subject: 'Sundays?' }); server.add('inbox', { subject: 'Mine' }); if (backup) { await until(() => a1.subjects(a1.me, 'inbox').length, 'my mail'); await a1.call('health.backup'); }
   const a = await a1.call<Account>('accounts.addShared', a1.me, INFO); await until(() => a1.subjects(a.id, 'inbox').length && a1.s.db.get('SELECT 1 FROM messages WHERE account_id=? AND content_hash IS NOT NULL', a.id), 'the mail'); await a1.stop();
-  for (const f of ['mail.db', 'mail.db-wal', 'mail.db-shm', 'search.db', 'search.db-wal', 'search.db-shm']) rmSync(path.join(dir, f), { force: true });
+  for (const f of [...INDEXES.flatMap(f => [f, `${f}-wal`, `${f}-shm`]), 'search.db', 'search.db-wal', 'search.db-shm']) rmSync(path.join(dir, f), { force: true });
   const b = await start(t, { dir, server }); await until(async () => (await b.call<Account[]>('accounts.list')).filter(x => x.kind === 'graph' && x.status.state === 'idle').length === 2 && b.subjects(a.id, 'inbox').length === 1 && b.subjects(b.me, 'inbox').length === 1, 'everything to be back');
   const back = await b.account(); assert.deepEqual([back.id, back.config.sharedFrom, b.me], [a.id, a1.me, a1.me]); assert.deepEqual([b.subjects(a.id, 'inbox'), b.subjects(b.me, 'inbox'), b.s.inboxes().includes((await b.folder(a.id, 'inbox')).id)], [['Sundays?'], ['Mine'], false]);
   assert.deepEqual([box.messages.size, server.messages.size], [1, 1], 'and nothing was put on the server twice'); await b.stop();

@@ -1,9 +1,13 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync, statfsSync, writeSync } from 'node:fs';
+import { open as openFile } from 'node:fs/promises';
 import path from 'node:path';
 import { constants, gunzipSync, gzipSync } from 'node:zlib';
-import { Db, isDamage } from './db.ts';
-import { renamePatiently } from './files.ts';
+import { codeOf, Db, isDamage, kindOf, type Lock } from './db.ts';
+import { flush, renamePatiently } from './files.ts';
+import { genuine, judge, openFirst, PAGE, resize, sealFirst } from './firstpage.ts';
+import type { Key } from './keys.ts';
+import { salvage } from './salvage.ts';
 
 /** Where a message came from. Stored beside its content, so the index can be rebuilt from these files alone. */
 export interface Origin {
@@ -31,7 +35,8 @@ export const sha256 = (b: Uint8Array) => createHash('sha256').update(b).digest('
 const tick = () => new Promise<void>(r => setImmediate(r));
 const chunk = <X>(a: X[], n = 500) => Array.from({ length: Math.ceil(a.length / n) }, (_, i) => a.slice(i * n, i * n + n));
 const NOWHERE: Origin = { account: '', folder: '', role: null, remoteId: null, received: 0, isRead: true, flag: 0 };
-const OPEN_FILES = 6;
+const OPEN_FILES = 6, PARTS = ['', '-wal', '-shm'];
+const TABLE = 'CREATE TABLE IF NOT EXISTS blobs(hash TEXT PRIMARY KEY, size INTEGER NOT NULL, data BLOB NOT NULL, origin TEXT NOT NULL, stored INTEGER NOT NULL)';
 
 /** The item's bytes if they are exactly what was stored, otherwise null. */
 function whole(hash: string, data: Uint8Array): Buffer | null {
@@ -47,14 +52,21 @@ function whole(hash: string, data: Uint8Array): Buffer | null {
  * Two rules keep a small fault small. Only proven damage counts as damage: a file that can't be opened just now is left
  * alone and tried again later, and so is one that is missing. And a damaged file stays where it is until everything readable
  * in it has been copied and the index points at the copies.
+ *
+ * With a key every new file is encrypted. The files from before stay as they are, and in use, until seal() has replaced them one by one.
  */
 export class ContentStore {
-  private open = new Map<number, Db>();
+  private open = new Map<number, { db: Db; lenient: boolean }>();
   private dir: string;
   private quarantine: string;
   private limit: number;
   private current = 0;
   private bad = new Set<number>();
+  private key: Key | null;
+  /** Whether anyone can read a file, as far as that is known. Nothing new is put in those that anyone can. */
+  private plain = new Map<number, boolean>();
+  /** Of a file that is being replaced by an encrypted one, what has been changed or deleted in it since that began. */
+  private touched = new Map<number, Set<string>>();
   private dropped = new Map<number, Set<string>>();
   /** The highest number ever used, as far as anyone knows. A number is never used twice: its file may only be away. */
   highest = 0;
@@ -63,33 +75,50 @@ export class ContentStore {
   /** Told about a damaged file as soon as it is noticed. */
   onDamage: (shard: number) => void = () => {};
 
-  constructor(dir: string, quarantine: string, limit = 2 ** 30) {
-    this.dir = dir; this.quarantine = quarantine; this.limit = limit;
+  constructor(dir: string, quarantine: string, limit = 2 ** 30, key: Key | null = null) {
+    this.dir = dir; this.quarantine = quarantine; this.limit = limit; this.key = key;
     mkdirSync(dir, { recursive: true });
+    // What a crash left half written while a file was being replaced.
+    for (const f of readdirSync(dir)) if (/^\d+\.db\.(new|sample)(-wal|-shm|-journal)?$/.test(f)) try { rmSync(path.join(dir, f), { force: true }); } catch { /* next time */ }
+  }
+  private lock(n: number): Lock | null { return this.key?.lock(`content/${n}`) ?? null; }
+  /** The files that still have to be encrypted, the newest first: that is where the latest mail is. */
+  exposed() { return this.list().filter(n => { try { return !this.bad.has(n) && this.readable(n); } catch { return false; } }).reverse(); }
+  /** Whether anyone can read this file, though there is a key. Throws if that can't be told just now. */
+  private readable(n: number): boolean {
+    if (!this.key) return false; const known = this.plain.get(n); if (known !== undefined) return known;
+    const kind = kindOf(this.file(n), this.lock(n)); if (kind !== 'none') this.plain.set(n, kind === 'plain'); return kind === 'plain';
   }
 
   private file(n: number) { return path.join(this.dir, `${String(n).padStart(4, '0')}.db`); }
   list(): number[] { return readdirSync(this.dir).filter(f => /^\d+\.db$/.test(f)).map(f => parseInt(f)).sort((a, b) => a - b); }
   has(n: number) { return existsSync(this.file(n)); }
   /** Set aside here after a repair, so what isn't elsewhere by now really could not be saved. */
+  /** Every number that a file here has or had, those set aside included. */
+  used(): number[] { return [...this.list(), ...(existsSync(this.quarantine) ? readdirSync(this.quarantine).map(f => Number(/^content-(\d+)-/.exec(f)?.[1] ?? 0)) : [])]; }
   retired(n: number) { return existsSync(this.quarantine) && readdirSync(this.quarantine).some(f => f.startsWith(`content-${n}-`)); }
   sizes() { return this.list().map(n => ({ n, bytes: statSync(this.file(n)).size, ok: !this.bad.has(n) })); }
 
   /** Never keep what this returns across an await: only a few files stay open, and the one used longest ago is closed. */
   private shard(n: number, create = false): Db | null {
-    let db = this.open.get(n);
-    const there = this.has(n);
+    const was = this.open.get(n), there = this.has(n);
+    // Once a file is known to be damaged, nothing is written to it any more, and its damaged pages are read as well: every item is checked by
+    // itself, and one wrong byte must not take all the others on its page with it.
+    const lenient = this.bad.has(n);
     // Taken away while it was open. Anything written to it now would go nowhere.
-    if (db && !there) { this.open.delete(n); db.close(); return null; }
-    if (db) { this.open.delete(n); this.open.set(n, db); return db; }
+    if (was && !there) { this.shut(n); return null; }
+    if (was && was.lenient === lenient) { this.open.delete(n); this.open.set(n, was); return was.db; }
+    if (was) this.shut(n);
     if (!create && !there) return null;
-    db = new Db(this.file(n), { incremental: true, cache: 4000 });
-    try { db.exec('CREATE TABLE IF NOT EXISTS blobs(hash TEXT PRIMARY KEY, size INTEGER NOT NULL, data BLOB NOT NULL, origin TEXT NOT NULL, stored INTEGER NOT NULL)'); }
-    catch (e) { db.close(); throw e; }
-    this.open.set(n, db);
-    for (const [k, old] of this.open) { if (this.open.size <= OPEN_FILES) break; this.open.delete(k); old.close(); }
+    let db: Db | null = null;
+    // Read all the same, a damaged first page can say anything, even that the file is from a later SQLite.
+    try { db = new Db(this.file(n), { incremental: true, cache: 4000, lock: this.lock(n), lenient, plain: true }); db.exec(TABLE); }
+    catch (e) { db?.close(); throw lenient && codeOf(e) === 1 ? Object.assign(new Error((e as Error).message), { errcode: 11 }) : e; }
+    this.open.set(n, { db, lenient });
+    for (const k of this.open.keys()) { if (this.open.size <= OPEN_FILES) break; this.shut(k); }
     return db;
   }
+  private shut(n: number) { const was = this.open.get(n); this.open.delete(n); was?.db.close(); }
   /** Work on one file. Damage comes out as ContentDamaged, so it is never mistaken for damage to the index. */
   private use<T>(n: number, fn: (db: Db) => T): T {
     try { const db = this.shard(n); if (!db) throw new ContentAway(n); return fn(db); }
@@ -99,7 +128,7 @@ export class ContentStore {
 
   private writable(): number {
     this.current ||= this.list().at(-1) ?? 0;
-    if (this.current && !this.bad.has(this.current)) try { const db = this.shard(this.current); if (db && db.bytes() < this.limit) return this.current; } catch (e) { if (!isDamage(e)) throw e; this.damaged(this.current); }
+    if (this.current && !this.bad.has(this.current)) try { const db = this.readable(this.current) ? null : this.shard(this.current); if (db && db.bytes() < this.limit) return this.current; } catch (e) { if (!isDamage(e)) throw e; this.damaged(this.current); }
     const next = Math.max(this.current, this.highest, this.list().at(-1) ?? 0) + 1;
     this.onNew(next); this.shard(next, true);
     return this.current = this.highest = next;
@@ -125,14 +154,10 @@ export class ContentStore {
   }
 
   get(ref: Stored): Buffer {
-    const data = this.use(ref.shard, db => {
-      const r = db.get<{ data: Uint8Array }>('SELECT data FROM blobs WHERE hash=?', ref.hash);
-      if (r) return r.data;
-      // One wrong byte in the file's lookup table makes it say "not here" about something that is. Look without it before believing that.
-      const hidden = db.get<{ data: Uint8Array }>('SELECT data FROM blobs NOT INDEXED WHERE hash=?', ref.hash);
-      if (hidden) this.damaged(ref.shard);
-      return hidden?.data;
-    });
+    const read = (how = '') => this.use(ref.shard, db => db.get<{ data: Uint8Array }>(`SELECT data FROM blobs ${how} WHERE hash=?`, ref.hash)?.data); let data: Uint8Array | undefined;
+    try { data = read(); } catch (e) { if (!(e instanceof ContentDamaged)) throw e; }
+    // One wrong byte in the file's lookup table makes it say "not here" about something that is, or nothing at all. Look without it before believing that.
+    if (!data) { data = read('NOT INDEXED'); if (data) this.damaged(ref.shard); }
     if (!data) throw new ContentMissing(ref);
     const raw = whole(ref.hash, data);
     if (!raw) { this.damaged(ref.shard); throw new ContentDamaged(ref.shard, `item ${ref.hash.slice(0, 12)}`); }
@@ -189,7 +214,7 @@ export class ContentStore {
           for (const { ref, origin } of group) {
             const old = db.get<{ origin: string }>('SELECT origin FROM blobs WHERE hash=?', ref.hash);
             const next = old && JSON.stringify({ ...readOrigin(old.origin), gone: undefined, ...origin });
-            if (next && next !== old.origin) db.run('UPDATE blobs SET origin=? WHERE hash=?', next, ref.hash);
+            if (next && next !== old.origin) { db.run('UPDATE blobs SET origin=? WHERE hash=?', next, ref.hash); this.touched.get(n)?.add(ref.hash); }
           }
         }));
       } catch (e) { if (!(e instanceof ContentDamaged || e instanceof ContentAway)) throw e; }
@@ -198,9 +223,10 @@ export class ContentStore {
   remove(refs: Stored[]) {
     for (const [n, group] of Map.groupBy(refs, r => r.shard)) {
       // Nothing is taken out of a damaged file. Its repair leaves these behind.
-      if (this.bad.has(n)) { const all = this.dropped.get(n) ?? new Set(); for (const r of group) all.add(r.hash); this.dropped.set(n, all); continue; }
-      try { this.use(n, db => { db.tx(() => { for (const r of group) db.run('DELETE FROM blobs WHERE hash=?', r.hash); }); db.exec('PRAGMA incremental_vacuum(2000)'); }); }
-      catch (e) { if (!(e instanceof ContentDamaged || e instanceof ContentAway)) throw e; }
+      const drop = () => { const all = this.dropped.get(n) ?? new Set(); for (const r of group) all.add(r.hash); this.dropped.set(n, all); };
+      if (this.bad.has(n)) { drop(); continue; }
+      try { this.use(n, db => { db.tx(() => { for (const r of group) { db.run('DELETE FROM blobs WHERE hash=?', r.hash); this.touched.get(n)?.add(r.hash); } }); db.exec('PRAGMA incremental_vacuum(2000)'); }); }
+      catch (e) { if (e instanceof ContentDamaged) drop(); else if (!(e instanceof ContentAway)) throw e; }
     }
   }
 
@@ -239,6 +265,63 @@ export class ContentStore {
   }
 
   /**
+   * Replace a file that anyone can read by an encrypted one with the same in it. The old one stays in use until the very end, and every item is
+   * checked on the way, so this also finds damage; that is left to repair(), and what it saves goes into encrypted files anyway.
+   * rest: called after every small step, to let everything else go on. Returns false if it was stopped or the file turned out to be damaged.
+   */
+  async seal(n: number, rest: () => Promise<boolean>): Promise<boolean> {
+    if (this.bad.has(n) || !this.has(n) || !this.readable(n)) return false;
+    const file = this.file(n), next = `${file}.new`, clear = () => { for (const s of PARTS) rmSync(next + s, { force: true }); }, touched = new Set<string>();
+    const disk = statfsSync(this.dir); if (disk.bavail * disk.bsize < statSync(file).size * 1.1 + 100 * 2 ** 20) throw Object.assign(new Error('There is not enough free disk space to encrypt your mail.'), { code: 'ENOSPC' });
+    type Item = { rowid: number; hash: string; size: number; data: Uint8Array; origin: string; stored: number };
+    // Everything keeps its number: somebody may be going through the file by them just now, and must not miss anything when it is replaced.
+    const put = (r: Item) => out!.run('INSERT OR REPLACE INTO blobs(rowid, hash, size, data, origin, stored) VALUES(?,?,?,?,?,?)', r.rowid, r.hash, r.size, r.data, r.origin, r.stored);
+    clear(); let out: Db | null = new Db(next, { incremental: true, cache: 4000, lock: this.lock(n) }); this.touched.set(n, touched);
+    try {
+      // It is thrown away if anything gets in between, so only at the end does it have to be on the disk.
+      out.exec(`${TABLE}; PRAGMA synchronous=OFF`);
+      for (let last = 0; ;) {
+        const rows = this.use(n, db => { const some: Item[] = []; for (let size = 0, at = last; some.length < 50 && size < 4e6;) { const r = db.get<Item>('SELECT rowid, hash, size, data, origin, stored FROM blobs WHERE rowid>? ORDER BY rowid LIMIT 1', at); if (!r) break; some.push(r); at = r.rowid; size += r.data.length; } return some; }); if (!rows.length) break;
+        if (rows.some(r => !whole(r.hash, r.data))) { this.damaged(n); return false; }
+        out.tx(() => { for (const r of rows) put(r); }); last = rows.at(-1)!.rowid;
+        if (!await rest() || this.bad.has(n)) return false;
+      }
+      // Getting all of that onto a slow disk can take long, so it is done while everything else goes on.
+      out.exec('PRAGMA wal_checkpoint(TRUNCATE)'); const f = await openFile(next, 'r+'); try { await f.sync(); } finally { await f.close(); } if (!await rest() || this.bad.has(n)) return false;
+      // From here on nothing else happens until the new file is in place.
+      out.tx(() => { for (const h of touched) { const r = this.use(n, db => db.get<Item>('SELECT rowid, hash, size, data, origin, stored FROM blobs WHERE hash=?', h)); if (r) put(r); else out!.run('DELETE FROM blobs WHERE hash=?', h); } });
+      const count = (db: Db) => db.get<{ n: number }>('SELECT COUNT(*) n FROM blobs INDEXED BY sqlite_autoindex_blobs_1')!.n; // much quicker than going through the items, and those have just been gone through
+      if (this.use(n, count) !== count(out)) { this.damaged(n); return false; }
+      out.exec('PRAGMA wal_checkpoint(TRUNCATE)'); out.close(); out = null; flush(next);
+      this.shut(n);
+      // What is left of the old file's log must never be applied to the new one.
+      if (existsSync(`${file}-wal`) || existsSync(`${next}-wal`)) throw Object.assign(new Error('The mail file is in use.'), { code: 'EBUSY' });
+      renamePatiently(next, file); this.plain.delete(n); return true;
+    } catch (e) { if (e instanceof ContentDamaged) return false; throw e; }
+    finally { this.touched.delete(n); out?.close(); clear(); }
+  }
+
+  /** False if the first page of an encrypted file isn't what was written. Of another nobody can tell. */
+  private firstIsWhole(n: number): boolean {
+    const lock = this.lock(n), file = this.file(n); if (!lock || kindOf(file, lock) !== 'sealed') return true;
+    const one = Buffer.alloc(PAGE), fd = openSync(file, 'r'); try { return readSync(fd, one, 0, PAGE, 0) < PAGE || genuine(one, 1, lock); } finally { closeSync(fd); }
+  }
+  /** SQLite refuses a file whose first page is damaged, though everything else in it is fine. That page is the same in all of them but for the size, so it is made again. What was there is kept beside the file. */
+  private mendFirst(n: number): boolean {
+    const file = this.file(n), sample = `${file}.sample`, clear = () => { for (const s of PARTS) rmSync(sample + s, { force: true }); }, pages = Math.floor(statSync(file).size / PAGE); if (pages < 4) return false;
+    clear(); let fd: number | null = null, lock = this.lock(n);
+    try {
+      // Its beginning can't say any more whether it is encrypted. The pages after it can.
+      if (lock && judge(file, lock) !== 'sealed') lock = null;
+      const db = new Db(sample, { incremental: true, cache: 1000, lock }); try { db.exec(TABLE); } finally { db.close(); }
+      const one = Buffer.alloc(PAGE); fd = openSync(sample, 'r'); readSync(fd, one, 0, PAGE, 0); closeSync(fd); fd = null;
+      const plain = lock ? openFirst(one, lock) : one; if (!plain) return false; const made = resize(plain, pages), page = lock ? sealFirst(made, lock) : made;
+      fd = openSync(file, 'r+'); const was = Buffer.alloc(PAGE); readSync(fd, was, 0, PAGE, 0); const keep = openSync(`${file}.first`, 'w'); try { writeSync(keep, was); fsyncSync(keep); } finally { closeSync(keep); }
+      writeSync(fd, page, 0, PAGE, 0); fsyncSync(fd); return true;
+    } finally { if (fd !== null) closeSync(fd); clear(); }
+  }
+
+  /**
    * Copy every item that still checks out into a healthy file. `expected` are the items the index knows to be in here; they
    * are looked up one by one if walking through the file doesn't reach them. Reading from the file keeps working meanwhile.
    * If anything but damage gets in the way this throws, and the file stays exactly where it is, to be tried again.
@@ -251,19 +334,20 @@ export class ContentStore {
     const read = (sql: string, p: string | number): Item | null | 'broken' => {
       try { const db = this.shard(n); if (!db) throw new ContentAway(n); return db.get<Item>(sql, p) ?? null; } catch (e) { if (isDamage(e)) return 'broken'; throw e; }
     };
-    const got = new Set<string>(), batch: { raw: Buffer; origin: Origin; gz: Uint8Array }[] = []; let bytes = 0;
+    const got = new Set<string>(), batch: { raw: Buffer; origin: Origin; gz: Uint8Array }[] = []; let bytes = 0, broken = false;
     const flush = () => { for (const s of this.put(batch.splice(0))) saved.set(s.hash, s.shard); bytes = 0; };
-    const keep = (r: Item) => {
+    const keep = (r: Pick<Item, 'hash' | 'data' | 'origin'>) => {
       if (dropped.has(r.hash)) return; const raw = whole(r.hash, r.data); if (!raw) return;
       got.add(r.hash); batch.push({ raw, origin: readOrigin(r.origin), gz: r.data }); if (batch.length >= 100 || (bytes += r.data.length) > 4e6) flush();
     };
-    let opens = true; try { this.shard(n); } catch (e) { if (!isDamage(e)) throw e; opens = false; }
+    const reach = () => { try { this.shard(n); return true; } catch (e) { if (!isDamage(e)) throw e; return false; } };
+    this.shut(n); const opens = this.firstIsWhole(n) && reach() || this.mendFirst(n) && reach();
     // Walk in from both ends: a broken page stops one direction, not the other.
     for (const dir of opens ? ['>', '<'] as const : []) {
       for (let last = dir === '>' ? 0 : Number.MAX_SAFE_INTEGER, skips = 0, steps = 0; ;) {
         if (++steps % 50 === 0) await tick();
         const r = read(`SELECT rowid, hash, data, origin FROM blobs WHERE rowid${dir}? ORDER BY rowid ${dir === '>' ? '' : 'DESC'} LIMIT 1`, last);
-        if (r === 'broken') { if (++skips > 5000 || dir === '<') break; last++; continue; }
+        if (r === 'broken') { broken = true; if (++skips > 5000 || dir === '<') break; last++; continue; }
         if (!r) break;
         last = r.rowid;
         if (got.has(r.hash)) { if (dir === '<') break; continue; }
@@ -277,15 +361,19 @@ export class ContentStore {
       if (r && r !== 'broken') keep(r);
       if (++steps % 50 === 0) await tick();
     }
+    // What could not be reached that way may still be there: then every page is looked at by itself.
+    const wanted = (hash: string) => !got.has(hash) && !dropped.has(hash);
+    if (!opens || broken || expected.some(wanted)) for await (const r of salvage(file, kindOf(file, this.lock(n)) !== 'plain' && judge(file, this.lock(n)) === 'sealed' ? this.lock(n) : null, wanted)) keep(r);
     if (batch.length) flush();
     return { saved, dropped, finish: () => {
-      this.open.get(n)?.close(); this.open.delete(n); this.dropped.delete(n); this.highest = Math.max(this.highest, n);
+      this.shut(n); this.dropped.delete(n); this.highest = Math.max(this.highest, n);
       mkdirSync(this.quarantine, { recursive: true });
       const at = Date.now();
-      for (const s of ['', '-wal', '-shm']) if (existsSync(file + s)) renamePatiently(file + s, path.join(this.quarantine, `content-${n}-${at}.db${s}`));
+      for (const s of [...PARTS, '.first']) if (existsSync(file + s)) renamePatiently(file + s, path.join(this.quarantine, `content-${n}-${at}.db${s}`));
+      this.plain.delete(n);
     } };
   }
 
-  close() { for (const db of this.open.values()) db.close(); this.open.clear(); }
+  close() { for (const n of [...this.open.keys()]) this.shut(n); }
 }
 function readOrigin(text: string): Origin { try { return { ...NOWHERE, ...JSON.parse(text) }; } catch { return NOWHERE; } }

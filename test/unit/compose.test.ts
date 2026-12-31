@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { Composer, unsigned } from '../../src/engine/compose.ts';
 import { parseMail, summarize } from '../../src/engine/mime.ts';
 import { MailStore } from '../../src/engine/store/mailstore.ts';
+import { INDEXES } from '../support/mailbox.ts';
 
 type T = { after(fn: () => void): void };
 const temp = (t: T) => { const d = mkdtempSync(path.join(tmpdir(), 'outlookout-compose-')); t.after(() => rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })); return d; };
@@ -40,7 +41,7 @@ test('the signature people already chose stays in use for all their accounts, al
   s.setSettings({ signatureFor: { [a]: { new: null, reply: 'one' } } }); s.close(); s = new MailStore(dir);
   assert.deepEqual(s.settings().signatureFor, { [a]: { new: null, reply: 'one' } });
   // The readable copy still has the old form, and the index is lost before anything else was saved.
-  old(); for (const f of ['mail.db', 'search.db']) rmSync(path.join(dir, f)); rmSync(path.join(dir, 'backup'), { recursive: true, force: true });
+  old(); for (const f of [...INDEXES, 'search.db']) rmSync(path.join(dir, f)); rmSync(path.join(dir, 'backup'), { recursive: true, force: true });
   s = new MailStore(dir);
   assert.deepEqual([s.settings().signatureFor[a], s.settings().signatureFor[b]], [want, want]);
   s.close();
@@ -79,7 +80,7 @@ test('several messages go along whole in one new message, without giving away wh
   assert.deepEqual((await c.recall(outboxId))!.attachments.map(f => [f.name, f.mime, f.size]), files.map(f => [f.name, f.mime, f.data.length]));
 
   // The attached copy is the same bytes as the message itself, which must still be known as a message if everything has to be put back.
-  s.close(); for (const f of ['mail.db', 'search.db']) rmSync(path.join(dir, f)); rmSync(path.join(dir, 'backup'), { recursive: true, force: true });
+  s.close(); for (const f of [...INDEXES, 'search.db']) rmSync(path.join(dir, f)); rmSync(path.join(dir, 'backup'), { recursive: true, force: true });
   s = new MailStore(dir); await s.reconcile(summarize);
   assert.deepEqual(s.db.all('SELECT subject FROM messages ORDER BY subject').map(m => m.subject), ['', '', 'Only here', 'Plan: 1/2']);
   s.close();

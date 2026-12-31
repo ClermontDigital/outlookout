@@ -8,6 +8,7 @@ import { count } from './format.ts';
 import { useMailList } from './list.ts';
 import { ONE_BY_ONE } from './tabs.ts';
 import { CalendarSearch } from '../calendar/SearchBox.tsx';
+import { KeyBar } from './KeyBar.tsx';
 import { RepliesBar } from './RepliesBar.tsx';
 import { SearchBox } from './SearchBox.tsx';
 import { UpdateBar } from './Updates.tsx';
@@ -54,7 +55,7 @@ export function StatusBar() {
 /** What concerns the whole window, one bar below the other. */
 export function Banner() {
   const e = useStore(s => s.engine);
-  return <div className="mw-banners">{e.state !== 'ready' && <div className="mw-engine-banner" role="status"><Icon name={e.state === 'repairing' ? 'shield_checkmark' : 'arrow_sync'} size={16} />{e.message ?? (e.state === 'repairing' ? 'Checking your mailbox. Your mail is safe.' : 'Reconnecting to your mail…')}</div>}<RepliesBar /><UpdateBar /></div>;
+  return <div className="mw-banners">{e.state !== 'ready' && <div className="mw-engine-banner" role="status"><Icon name={e.state === 'repairing' ? 'shield_checkmark' : 'arrow_sync'} size={16} />{e.message ?? (e.state === 'repairing' ? 'Checking your mailbox. Your mail is safe.' : 'Reconnecting to your mail…')}</div>}<KeyBar /><RepliesBar /><UpdateBar /></div>;
 }
 
 type Sized = 'folderPaneWidth' | 'listWidth' | 'listHeight';

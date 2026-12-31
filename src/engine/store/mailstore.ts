@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { mkdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { dayStart, dayText } from '../../shared/days.ts';
 import { isShared } from '../../shared/accounts.ts';
+import { DEFAULT_SETTINGS } from '../../shared/settings.ts';
 import type * as T from '../../shared/types.ts';
 import { unturned } from '../../shared/unsafe.ts';
 import { isDue, LONGEST } from '../clock.ts';
@@ -13,7 +14,7 @@ import { Conversations, grouped } from './conversations.ts';
 import { Grouping } from './grouping.ts';
 import { Db, isDamage, isStorage, keptIn, OWN, trouble, type Param, type Row } from './db.ts';
 import { Diary } from './diary.ts';
-import { writeAtomic } from './files.ts';
+import type { Key } from './keys.ts';
 import { parseSearch, type ParsedSearch } from './query.ts';
 import { SearchIndex } from './search.ts';
 import { linksOf, Threads, type Links } from './threads.ts';
@@ -78,12 +79,6 @@ const CALLED: [T.FolderRole, RegExp][] = [['inbox', /^inbox$/], ['drafts', /^dra
 const simple = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
 const ORDER: Record<string, number> = { inbox: 0, drafts: 1, sent: 2, trash: 3, archive: 4, junk: 20000, outbox: 20001 };
 
-export const DEFAULT_SETTINGS: T.Settings = {
-  theme: 'colorful', customThemes: [], skin: 'modern', density: 'normal', animations: true, ribbon: 'classic', readingPane: 'right',
-  folderPaneWidth: 230, listWidth: 380, listHeight: 320, zoom: 100, textSize: 100, folderPaneOpen: true, remoteImages: 'ask', markReadSeconds: 0, undoSendSeconds: 10,
-  notifications: true, signatures: [], signatureFor: {}, replyFont: 'Aptos, Calibri, "Segoe UI", sans-serif', replySize: 11,
-  weekStart: 1, workStart: 8, workEnd: 17, conversations: false, conversationsElsewhere: true, updates: true, microsoftClientId: '', googleClientId: '', googleClientSecret: '',
-};
 export const DEFAULT_CATEGORIES: T.Category[] = [['Blue', '#3A96DD'], ['Green', '#5FBE7D'], ['Orange', '#FF8C00'], ['Purple', '#8764B8'], ['Red', '#E74856'], ['Yellow', '#E8C500']].map(([n, color]) => ({ name: `${n} category`, color: color! }));
 
 /** Something someone did to messages. ids: those it still speaks for. */
@@ -106,35 +101,35 @@ export class MailStore {
   private undoStack: Undo[] = [];
   /** Never one from before a restart: a notice on screen can still hold that. */
   private undoId = Date.now();
-  private profileFile: string;
   /** The copy of what is in the calendar, contacts and tasks only here. */
   diary!: Diary;
   private settingsCache: T.Settings | null = null;
 
   /** hung: the engine was stopped last time because it had stopped answering. */
-  constructor(dir: string, opts: { shardLimit?: number; hung?: boolean } = {}) {
-    this.dir = dir;
+  constructor(dir: string, opts: { shardLimit?: number; hung?: boolean; /** What to encrypt everything with. */ key?: Key | null } = {}) {
+    this.dir = dir; this.began = Date.now();
     mkdirSync(dir, { recursive: true }); keptIn(dir);
-    this.profileFile = path.join(dir, 'profile.json');
-    this.vault = new Vault(dir);
+    this.vault = new Vault(dir, opts.key);
     this.db = this.vault.open();
+    const { key } = this.vault;
     this.grouping = new Grouping(this.db);
     this.threads = new Threads(this.db, this.grouping, folders => { if (this.grouping.ready) this.onChange({ conversations: folders }); });
     this.conversations = new Conversations(this.db, () => this.inboxes(), () => this.binned());
     try {
-      this.content = new ContentStore(path.join(dir, 'content'), this.vault.quarantineDir, opts.shardLimit);
-      this.search = new SearchIndex(this.db, path.join(dir, 'search.db'));
+      this.content = new ContentStore(path.join(dir, 'content'), this.vault.quarantineDir, opts.shardLimit, key);
+      this.search = new SearchIndex(this.db, path.join(dir, 'search.db'), key?.lock('search'));
       this.careful = new Careful(dir, JSON.parse(this.kv('unreadable') ?? '{}'), s => this.setKv('unreadable', JSON.stringify(s)), Boolean(opts.hung));
       this.content.onDamage = n => void this.repairContent(n);
-      this.content.highest = Math.max(0, ...this.shards());
+      this.content.highest = Math.max(0, ...this.shards(), ...this.known(), ...this.content.used()); // a file of which nothing could be saved has left no message behind, and its number is still taken
       this.content.onNew = n => { if (!this.known().has(n)) this.setKnown([...this.known(), n]); };
-      if (this.kv('mail-files') === null) this.setKnown(this.vault.restored ? [] : this.content.list());
-      if (this.vault.replaced) this.restoreProfile();
+      if (this.kv('mail-files') === null) this.setKnown(this.vault.restored ? [] : this.shards()); // one that nothing refers to is gone through first
+      if (this.kv('profile-back')) this.restoreProfile();
       this.ensureLocal();
       this.carryOver();
-      this.diary = new Diary(this.db, path.join(dir, 'calendar.json'));
+      this.diary = new Diary(this.db, this.vault.cabinet);
       this.restoreDiary();
-    } catch (e) { if (isDamage(e)) this.vault.suspect(); this.db.close(); throw e; }
+      this.aliveBefore = Number(this.kv('alive-at')) || null; this.alive();
+    } catch (e) { if (isDamage(e)) this.vault.suspect(); this.db.close(); this.vault.release(); throw e; }
   }
 
   // ---- key/value and settings -------------------------------------------------------------------
@@ -163,21 +158,26 @@ export class MailStore {
   categories(): T.Category[] { return JSON.parse(this.kv('categories') ?? 'null') ?? DEFAULT_CATEGORIES; }
   setCategories(c: T.Category[]) { this.setKv('categories', JSON.stringify(c)); this.saveProfile(); }
   groups(): T.ContactGroup[] { return JSON.parse(this.kv('groups') ?? '[]'); }
+  searches(): string[] { return JSON.parse(this.kv('searches') ?? '[]') as string[]; }
+  noteSearch(text: string): string[] { const s = text.trim().slice(0, 300), all = [s, ...this.searches().filter(x => x !== s)].filter(Boolean).slice(0, 8); this.setKv('searches', JSON.stringify(all)); return all; }
   setGroups(g: T.ContactGroup[]) { this.setKv('groups', JSON.stringify(g)); this.saveProfile(); this.onChange({ contacts: true }); }
 
   /** Accounts, folders and settings in a small readable file, so even total loss of the index doesn't mean setting up again. */
   saveProfile() {
     const all = (t: string) => this.db.all(`SELECT * FROM ${t}`);
     // The index already has it, so not being able to write this copy just now must not make the action itself fail.
-    try { writeAtomic(this.profileFile, JSON.stringify({ version: 1, accounts: all('accounts'), folders: this.db.all('SELECT id, account_id, parent_id, name, role, remote_id, position, favorite, complete FROM folders'), rules: all('rules'), kv: this.db.all("SELECT * FROM kv WHERE key IN ('settings','categories','groups','removed-accounts')") }, null, 1)); this.profileWaiting = false; }
+    try { this.vault.cabinet.write('profile', JSON.stringify({ version: 1, accounts: all('accounts'), folders: this.db.all('SELECT id, account_id, parent_id, name, role, remote_id, position, favorite, complete FROM folders'), rules: all('rules'), kv: this.db.all("SELECT * FROM kv WHERE key IN ('settings','categories','groups','removed-accounts')") }, null, 1)); this.profileWaiting = false; }
     catch (e) { this.profileWaiting = true; console.error('could not save the account list copy', (e as Error).message); }
   }
   private profileWaiting = false;
   private removedAccounts(): string[] { return JSON.parse(this.kv('removed-accounts') ?? '[]'); }
+  /** After the index was replaced, before anything is added to it or the copy is written again. A copy that can't be read just now is waited for: starting without it would overwrite it. */
   private restoreProfile() {
-    if (!existsSync(this.profileFile)) return;
+    let text: string | null;
+    try { text = this.vault.cabinet.read('profile'); } catch (e) { if (isDamage(e) || isStorage(e) || (e as { code?: string }).code) throw e; text = null; this.vault.note('problem', `Account settings could not be read back (${(e as Error).message}).`); this.vault.cabinet.setAside('profile'); }
+    if (text === null) { this.setKv('profile-back', null); return; }
     try {
-      const p = JSON.parse(readFileSync(this.profileFile, 'utf8')) as { accounts: Row[]; folders?: Row[]; rules: Row[]; kv: Row[] };
+      const p = JSON.parse(text) as { accounts: Row[]; folders?: Row[]; rules: Row[]; kv: Row[] };
       // Mail kept only here is complete by definition; a server's folders are gone through again.
       const locals = new Set(p.accounts.filter(x => x.kind === 'local').map(x => x.id)), a = (f: Row) => Number(locals.has(f.account_id)), target = (r: Row): number | null => (JSON.parse(r.actions) as { moveTo?: number }).moveTo ?? null;
       this.db.tx(() => {
@@ -189,13 +189,13 @@ export class MailStore {
         for (const f of p.folders ?? []) this.db.run('INSERT OR IGNORE INTO folders(id,account_id,name,role,remote_id,position,favorite,complete) SELECT ?,id,?,?,?,?,?,? FROM accounts WHERE id=?', f.id, f.name, f.role, f.remote_id, f.position, f.favorite, a(f), f.account_id);
         for (const f of p.folders ?? []) this.db.run('UPDATE folders SET name=?, favorite=?, parent_id=(SELECT id FROM folders WHERE id=?) WHERE id=? AND account_id=?', f.name, f.favorite, f.parent_id, f.id, f.account_id);
         if (!this.db.get('SELECT 1 FROM rules')) for (const r of p.rules) this.db.run('INSERT INTO rules(id,name,enabled,position,stop,conditions,actions) VALUES(?,?,?,?,?,?,?)', r.id, r.name, this.db.get('SELECT 1 WHERE ? IS NULL OR ? IN (SELECT id FROM folders)', target(r), target(r)) ? r.enabled : 0, r.position, r.stop, r.conditions, r.actions);
+        this.setKv('profile-back', null);
       });
-    } catch (e) { this.vault.note('problem', `Account settings could not be read back (${(e as Error).message}).`); }
+    } catch (e) { if (isDamage(e) || isStorage(e)) throw e; this.vault.note('problem', `Account settings could not be read back (${(e as Error).message}).`); this.vault.cabinet.setAside('profile'); this.setKv('profile-back', null); }
   }
 
   /** Once for every time the index was replaced, however often it takes to get there. */
   private restoreDiary() {
-    if (this.vault.replaced) this.setKv('calendar-back', null);
     if (!this.vault.restored || this.kv('calendar-back')) return;
     try { this.diary.restore(); }
     catch (e) {
@@ -245,11 +245,15 @@ export class MailStore {
     for (;;) {
       const rows = this.db.all<Row>('SELECT id, content_hash h, content_shard s FROM messages WHERE account_id=? LIMIT 1000', id);
       if (!rows.length) break;
+      const files = chunk(rows.map(r => r.id as number)).flatMap(c => this.db.all<Row>(`SELECT content_hash h, content_shard s FROM draft_files WHERE message_id IN (${marks(c.length)})`, ...c)); // what was attached to its drafts
       this.db.tx(() => { for (const r of rows) this.db.run('DELETE FROM messages WHERE id=?', r.id); });
-      this.dropContent(rows.filter(r => r.h).map(r => ({ hash: r.h, shard: r.s })));
+      this.dropContent([...rows.filter(r => r.h), ...files].map(r => ({ hash: r.h, shard: r.s })));
       await tick();
     }
+    // What the server had taken away is kept for a while in case it comes back. With the account gone it can't, so it goes now.
+    const kept = this.db.all<Row>('SELECT content_hash h, content_shard s FROM departed WHERE account_id=? AND content_hash IS NOT NULL', id).map(r => ({ hash: r.h as string, shard: r.s as number }));
     this.db.tx(() => { this.db.run('DELETE FROM accounts WHERE id=?', id); this.db.run('DELETE FROM departed WHERE account_id=?', id); this.db.run('DELETE FROM kv WHERE key LIKE ? OR key LIKE ? OR key=?', `graph:${id}:%`, `sort:${id}:%`, `flat-trash:${id}`); this.db.run("DELETE FROM kv WHERE key LIKE 'refused:%' AND CAST(substr(key,9) AS INTEGER) NOT IN (SELECT id FROM messages)"); this.setKv('forget', '1'); });
+    this.dropContent(kept);
     if (email) this.vault.forget(email);
     this.saveProfile();
     this.onChange({ calendar: true, contacts: true, tasks: true });
@@ -873,6 +877,21 @@ export class MailStore {
     }
   }
   private undeleted: Stored[] = [];
+  private began: number;
+  /** When this index last said that it was in use, before this start. null if it never did. */
+  private aliveBefore: number | null = null;
+  /** Said every minute and on closing, so that an index can tell what was stored after its time: see behind(). */
+  alive() { this.setKv('alive-at', String(Date.now())); }
+  private referred = (r: Stored) => !!this.db.get('SELECT 1 FROM messages WHERE content_hash=? AND content_shard=? UNION ALL SELECT 1 FROM draft_files WHERE content_hash=? AND content_shard=? UNION ALL SELECT 1 FROM departed WHERE content_hash=? AND content_shard=?', r.hash, r.shard, r.hash, r.shard, r.hash, r.shard);
+  /**
+   * Whether a mail file holds something that was stored while this index was not in use, and that it knows nothing of. Then the index is an older
+   * copy, put back by a backup or a sync tool, and what it doesn't know is mail to be put back and not what a deletion left behind.
+   */
+  private async behind(n: number): Promise<boolean> {
+    if (this.aliveBefore === null) return false;
+    for await (const page of this.content.walk(n)) if (page.some(b => b.stored > this.aliveBefore! && b.stored < this.began && !this.referred({ hash: b.hash, shard: n }))) return true;
+    return false;
+  }
   private deleting: NodeJS.Timeout | undefined;
   /** Clear out content left behind by deletions more than a week ago. Not while the index may still be missing mail that is only in there. */
   async tidy() {
@@ -881,7 +900,9 @@ export class MailStore {
     const old = Date.now() - 7 * 86_400_000;
     this.db.run('DELETE FROM departed WHERE at<?', old);
     const known = this.known(); // what the others hold hasn't been looked at yet
-    for (const n of this.content.list()) if (known.has(n)) try { for await (const page of this.content.walk(n)) this.dropContent(page.filter(b => b.stored < old).map(b => ({ hash: b.hash, shard: n }))); } catch (e) { if (e instanceof ContentAway) continue; if (!(e instanceof ContentDamaged)) throw e; await this.repairContent(n); }
+    for (const n of this.content.list()) if (known.has(n)) try {
+      if (await this.behind(n)) { this.setKnown([...this.known()].filter(k => k !== n)); this.vault.note('repair', 'The list of your messages was older than the mail itself, as after a restore from a backup. The mail it did not know is being put back.'); continue; } // gone through like a file that turns up
+      for await (const page of this.content.walk(n)) this.dropContent(page.filter(b => b.stored < old).map(b => ({ hash: b.hash, shard: n }))); } catch (e) { if (e instanceof ContentAway) continue; if (!(e instanceof ContentDamaged)) throw e; await this.repairContent(n); }
   }
   /**
    * After restoring an older index or starting a new one: put back every stored message the index doesn't know, and let go of
@@ -1318,11 +1339,12 @@ export class MailStore {
     this.diary.save();
     if (this.relabelling) this.relabelArrived();
     this.dropContent(this.undeleted.splice(0)); clearTimeout(this.deleting);
+    this.alive();
     this.careful.close();
     this.content.close();
     this.db.exec('PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE)');
     this.db.close();
-    this.vault.closed();
+    this.vault.closed(); this.vault.release();
   }
 }
 

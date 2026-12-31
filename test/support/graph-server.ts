@@ -577,7 +577,7 @@ export class GraphServer {
       if (method !== 'POST' || !['accept', 'tentativelyAccept', 'decline'].includes(s[2])) no(400, 'BadRequest');
       if (e.props.isOrganizer) no(400, 'ErrorInvalidRequest', "Your request can't be completed. You need to be an attendee.");
       this.answers.push({ event: key, how: s[2] });
-      if (s[2] === 'decline') this.dropEvent(key); else this.changeEvent(key, { showAs: s[2] === 'accept' ? 'busy' : 'tentative', responseStatus: { response: s[2] === 'accept' ? 'accepted' : 'tentativelyAccepted' } });
+      if (s[2] === 'decline') this.dropEvent(key); else this.changeEvent(key, { showAs: s[2] === 'accept' ? 'busy' : 'tentative', responseStatus: { response: s[2] === 'accept' ? 'accepted' : 'tentativelyAccepted', time: new Date().toISOString() } });
       return { status: 202 };
     }
     if (method === 'GET') return { status: 200, body: this.eventJson(id, { prefer: headers.prefer?.includes('timezone') ? headers.prefer : 'outlook.timezone="UTC"' })! };

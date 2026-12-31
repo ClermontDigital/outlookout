@@ -384,7 +384,7 @@ test('hundreds of folders: asked about in turn, within what Microsoft allows', a
   // Half an hour: a round every 20 seconds, a full pass every five minutes.
   server.requests = []; const keys = server.in('F300').concat(server.in('F400')).map(m => m.key); for (const k of keys) server.change(k, { flag: { flagStatus: 'flagged' } });
   // Every write on its own waits for the disk, which adds up to minutes on a slow one.
-  let most = 0, writes = 0; const run = store.db.run; store.db.run = (...a) => { if (!store.db.raw.isTransaction) writes++; return run.apply(store.db, a); };
+  let most = 0, writes = 0; const run = store.db.run; store.db.run = (...a) => { if (!store.db.raw.inTransaction) writes++; return run.apply(store.db, a); };
   for (let pass = 0; pass < 6; pass++) {
     const before = server.requests.length;
     store.db.run('UPDATE folders SET synced_at=synced_at-300000'); await c.sync();

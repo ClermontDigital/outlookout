@@ -113,7 +113,7 @@ export const RecipientField = forwardRef<FieldHandle, Props>(function RecipientF
       })}
       <input ref={input} className="bare" value={text} aria-label={label} role="combobox" aria-expanded={open} aria-controls={`${id}list`} aria-autocomplete="list" aria-activedescendant={open && at >= 0 ? `${id}${at}` : undefined} autoComplete="off" spellCheck={false}
         onChange={e => setText(e.target.value)} onKeyDown={inputKey} onBlur={() => void commit()}
-        onPaste={e => { const s = e.clipboardData.getData('text/plain'); if (/[,;\n\t<]|@.*\s.*@/.test(s.trim())) { e.preventDefault(); commit(text + s); } }} />
+        onPaste={e => { const s = e.clipboardData.getData('text/plain'); if (/[,;\n\t<]|@.*\s.*@/.test(s.trim())) { e.preventDefault(); commit(text.trim() && !/[,;]\s*$/.test(text) && /^\s*[^<\s][^<]*@/.test(s) ? `${text}; ${s}` : text + s); } }} />
       {/* Only a mouse that really moves chooses: the list may open under one that is resting. */}
       {open && <ul id={`${id}list`} className="cw-suggest" role="listbox" aria-label="Suggestions">
         {found.map((a, i) => <Fragment key={a.address || `group ${a.name}`}>{i === list.own && <li role="presentation" className="cw-from">{GAL}</li>}

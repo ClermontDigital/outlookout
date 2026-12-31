@@ -11,6 +11,8 @@ test('somebody turned into text is the same one person when it is read again, wh
   for (const between of ['; ', ', ']) for (const a of NAMES) for (const b of NAMES) assert.deepEqual(parseList(['Kit', written({ name: a, address }), 'eva@contoso.com', written({ name: b, address: 'y@contoso.com' })].join(between)),
     between === ', ' && !/^"/.test(written({ name: a, address })) ? [{ name: `Kit, ${clean(a)}`, address }, { name: '', address: 'eva@contoso.com' }, { name: clean(b), address: 'y@contoso.com' }] : [{ name: '', address: 'Kit' }, { name: clean(a), address }, { name: '', address: 'eva@contoso.com' }, { name: clean(b), address: 'y@contoso.com' }], `${a} ${b}`);
   // A name without an address yet.
+  assert.deepEqual(parseList('Jane <jane@x.com> Bob <bob@x.com>'), [{ name: 'Jane', address: 'jane@x.com' }, { name: 'Bob', address: 'bob@x.com' }], 'only a space between two people');
+  assert.deepEqual(parseList('"Doe, J" <j@x.com>  "Roe, K" <k@x.com>'), [{ name: 'Doe, J', address: 'j@x.com' }, { name: 'Roe, K', address: 'k@x.com' }]);
   for (const name of ['Kit Lambourne', 'Adair, Jordan', 'a "b"', 'x <y']) assert.deepEqual(parseList(written({ name: '', address: name })), [{ name: '', address: name }]);
 });
 

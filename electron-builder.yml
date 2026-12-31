@@ -3,8 +3,10 @@ productName: Outlookout
 copyright: Copyright © 2026 Outlookout contributors
 directories: { output: release, buildResources: build }
 # Everything is bundled into dist/, so no node_modules are shipped and nothing needs compiling per platform.
-files: ["dist/**/*", "package.json", "LICENSE", "THIRD-PARTY-NOTICES.txt", "!node_modules/**/*"]
+# Of the database library only the file for the computer it is going to. The system has to load that, which it can't from inside the archive.
+files: ["dist/**/*", "package.json", "LICENSE", "THIRD-PARTY-NOTICES.txt", "!node_modules/**/*", "!dist/engine/*.node"]
 asar: true
+asarUnpack: ["dist/engine/*.node"]
 npmRebuild: false
 electronLanguages: [en, en-US, en-GB]
 protocols: [{ name: Email address, schemes: [mailto] }]
@@ -18,6 +20,7 @@ electronFuses:
   grantFileProtocolExtraPrivileges: false
   resetAdHocDarwinSignature: true
 mac:
+  files: ["dist/engine/sqlite-darwin-${arch}.node"]
   category: public.app-category.productivity
   icon: build/icon.png
   target: [{ target: dmg, arch: [arm64, x64] }]
@@ -31,6 +34,7 @@ mac:
   entitlementsInherit: build/entitlements.mac.plist
   darkModeSupport: true
 win:
+  files: ["dist/engine/sqlite-win32-${arch}.node"]
   icon: build/icon.png
   target: [{ target: nsis, arch: [x64, arm64] }]
   artifactName: "Outlookout-Windows-${arch}.${ext}"

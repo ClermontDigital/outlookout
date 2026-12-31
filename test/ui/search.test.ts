@@ -52,13 +52,18 @@ test('leaving a search before its last letters were looked for does not bring it
 
 test('dates and folders are suggested while they are typed', async () => {
   await search('received:'); const hints = page.getByRole('option').filter({ hasText: 'Received' });
-  await until('the dates', async () => (await hints.count()) === 8); await shot('search-dates');
+  await until('the dates', async () => (await hints.count()) === 8).catch(async e => { throw new Error(`${e.message}, with “${await box().inputValue()}” in the box and ${await page.getByRole('option').count()} suggestions`); }); await shot('search-dates');
   await page.keyboard.type('last'); await until('fewer dates', async () => (await hints.count()) === 3);
   await page.waitForTimeout(500); assert.match((await status())!, /^Items/, 'half a date is not searched for');
   await page.getByRole('option', { name: /Received last month/ }).click(); await results(); assert.equal((await box().inputValue()).trim(), 'received:last month');
   await page.getByRole('button', { name: 'Clear search' }).click();
   await search('in:sen'); await page.locator('.mw-search-hints').getByRole('option', { name: /Sent Items/ }).click(); await results();
   for (const n of await page.locator('.mw-in').allTextContents()) assert.equal(n, 'Sent Items');
+});
+
+test('what was searched for is offered again, and kept with the mail rather than in the window', async () => {
+  await search('Riverbend'); await page.keyboard.press('Enter'); await results(); await page.keyboard.press(`${MOD}+e`); await page.keyboard.press('Escape'); await page.keyboard.press(`${MOD}+e`);
+  await page.getByRole('option', { name: 'Riverbend', exact: true }).first().waitFor(); assert.equal((await call<string[]>('searches.list'))[0], 'Riverbend'); assert.equal(await page.evaluate(() => JSON.stringify({ ...localStorage }).includes('Riverbend')), false);
 });
 
 test('something it can\'t read is named, with the rest still searched for', async () => {
