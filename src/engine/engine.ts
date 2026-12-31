@@ -192,7 +192,7 @@ export function createEngine(o: EngineOptions) {
     every(HOUR, async () => { if (Date.now() - (store.vault.backups()[0]?.at ?? 0) > 6 * HOUR && store.stats().messages) await backup(); }, 3 * 60_000);
     every(24 * HOUR, () => store.tidy(), 20 * 60_000);
     every(60_000, async () => {
-      store.diary.save();
+      store.diary.save(); store.alive();
       await store.watchFiles();
       if (!store.vault.restored && store.strangers().length) await (mending = putBack(() => {}).then(() => {}, e => { if (!isStorage(e)) throw e; }));
     }, 3000);

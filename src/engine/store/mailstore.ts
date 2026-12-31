@@ -107,7 +107,7 @@ export class MailStore {
 
   /** hung: the engine was stopped last time because it had stopped answering. */
   constructor(dir: string, opts: { shardLimit?: number; hung?: boolean; /** What to encrypt everything with. */ key?: Key | null } = {}) {
-    this.dir = dir;
+    this.dir = dir; this.began = Date.now();
     mkdirSync(dir, { recursive: true }); keptIn(dir);
     this.vault = new Vault(dir, opts.key);
     this.db = this.vault.open();
@@ -128,6 +128,7 @@ export class MailStore {
       this.carryOver();
       this.diary = new Diary(this.db, this.vault.cabinet);
       this.restoreDiary();
+      this.aliveBefore = Number(this.kv('alive-at')) || null; this.alive();
     } catch (e) { if (isDamage(e)) this.vault.suspect(); this.db.close(); this.vault.release(); throw e; }
   }
 
@@ -872,6 +873,21 @@ export class MailStore {
     }
   }
   private undeleted: Stored[] = [];
+  private began: number;
+  /** When this index last said that it was in use, before this start. null if it never did. */
+  private aliveBefore: number | null = null;
+  /** Said every minute and on closing, so that an index can tell what was stored after its time: see behind(). */
+  alive() { this.setKv('alive-at', String(Date.now())); }
+  private referred = (r: Stored) => !!this.db.get('SELECT 1 FROM messages WHERE content_hash=? AND content_shard=? UNION ALL SELECT 1 FROM draft_files WHERE content_hash=? AND content_shard=? UNION ALL SELECT 1 FROM departed WHERE content_hash=? AND content_shard=?', r.hash, r.shard, r.hash, r.shard, r.hash, r.shard);
+  /**
+   * Whether a mail file holds something that was stored while this index was not in use, and that it knows nothing of. Then the index is an older
+   * copy, put back by a backup or a sync tool, and what it doesn't know is mail to be put back and not what a deletion left behind.
+   */
+  private async behind(n: number): Promise<boolean> {
+    if (this.aliveBefore === null) return false;
+    for await (const page of this.content.walk(n)) if (page.some(b => b.stored > this.aliveBefore! && b.stored < this.began && !this.referred({ hash: b.hash, shard: n }))) return true;
+    return false;
+  }
   private deleting: NodeJS.Timeout | undefined;
   /** Clear out content left behind by deletions more than a week ago. Not while the index may still be missing mail that is only in there. */
   async tidy() {
@@ -880,7 +896,9 @@ export class MailStore {
     const old = Date.now() - 7 * 86_400_000;
     this.db.run('DELETE FROM departed WHERE at<?', old);
     const known = this.known(); // what the others hold hasn't been looked at yet
-    for (const n of this.content.list()) if (known.has(n)) try { for await (const page of this.content.walk(n)) this.dropContent(page.filter(b => b.stored < old).map(b => ({ hash: b.hash, shard: n }))); } catch (e) { if (e instanceof ContentAway) continue; if (!(e instanceof ContentDamaged)) throw e; await this.repairContent(n); }
+    for (const n of this.content.list()) if (known.has(n)) try {
+      if (await this.behind(n)) { this.setKnown([...this.known()].filter(k => k !== n)); this.vault.note('repair', 'The list of your messages was older than the mail itself, as after a restore from a backup. The mail it did not know is being put back.'); continue; } // gone through like a file that turns up
+      for await (const page of this.content.walk(n)) this.dropContent(page.filter(b => b.stored < old).map(b => ({ hash: b.hash, shard: n }))); } catch (e) { if (e instanceof ContentAway) continue; if (!(e instanceof ContentDamaged)) throw e; await this.repairContent(n); }
   }
   /**
    * After restoring an older index or starting a new one: put back every stored message the index doesn't know, and let go of
@@ -1317,6 +1335,7 @@ export class MailStore {
     this.diary.save();
     if (this.relabelling) this.relabelArrived();
     this.dropContent(this.undeleted.splice(0)); clearTimeout(this.deleting);
+    this.alive();
     this.careful.close();
     this.content.close();
     this.db.exec('PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE)');

@@ -131,6 +131,19 @@ test('putting mail back can be interrupted; until it is done nothing is cleared 
   await s.tidy(); assert.equal(s.db.all<{ id: number }>('SELECT id FROM messages').filter(m => s.raw(m.id)).length, 120); s.close();
 });
 
+test('an older copy of the index, put back by a backup tool, costs no mail that is only on this computer', async t => {
+  quiet(t); const dir = temp(t), aside = temp(t); let s = new MailStore(dir); const f = s.createFolder(s.localId(), null, 'Old job').id;
+  const add = (from: number) => { const some = Array.from({ length: 10 }, (_, k) => from + k), at = s.db.tx(() => some.map(n => s.insert(s.localId(), f, { ...mail(n), remoteId: null }))); s.saveBodies(at.map((id, k) => ({ id, raw: raw(some[k]!) }))); };
+  add(0); s.close(); for (const i of readdirSync(dir).filter(n => /^(index|mail)\.db/.test(n))) cpSync(path.join(dir, i), path.join(aside, i));
+  await new Promise(r => setTimeout(r, 20)); s = new MailStore(dir); add(10); s.close(); await new Promise(r => setTimeout(r, 20));
+  for (const i of readdirSync(dir).filter(n => /^(index|mail)\.db/.test(n))) rmSync(path.join(dir, i)); for (const i of readdirSync(aside)) cpSync(path.join(aside, i), path.join(dir, i));
+  s = new MailStore(dir); assert.equal(count(s), 10); const stored = async () => { let n = 0; for (const k of s.content.list()) for await (const p of s.content.walk(k)) n += p.length; return n; };
+  await s.tidy(); assert.equal(await stored(), 20, 'nothing is cleared out of the mail files'); assert.equal(s.strangers().length, 1);
+  await s.reconcile(summarize); assert.equal(count(s), 20); assert.equal(count(s, 'body_state=1'), 20); for (const m of s.db.all<{ id: number }>('SELECT id FROM messages')) assert.ok(s.raw(m.id));
+  // And an index that is up to date still clears out what deletions left behind.
+  await s.tidy(); assert.equal(s.strangers().length, 0); s.close();
+});
+
 test('a restored backup does not bring back what was deleted, removed or sent since', async t => {
   const dir = temp(t); let s = new MailStore(dir); const { ids } = keep(s, 10), a = account(s), old = s.addAccount({ kind: 'imap', email: 'old@example.com', name: 'Old', config: {}, secret: 'x' });
   s.setSettings({ undoSendSeconds: 0 }); const c = new Composer(s), d = await c.create({ mode: 'new', accountId: a.id, to: [{ name: '', address: 'bob@example.com' }] }); c.save({ ...d, subject: 'Order' }); await c.send(d.id);
