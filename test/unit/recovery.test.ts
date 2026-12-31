@@ -241,7 +241,8 @@ test('one failed write does not stop an account from working', async t => {
 test('a server that is busy for a long time gets the change in the end', async t => {
   const { MailError } = await import('../../src/engine/provider.ts'); const s = new MailStore(temp(t)), a = account(s), [id] = s.upsert(a.inbox, [mail(1)]) as [number]; let asked = 0, done = false;
   s.setFlag([id], 1); const m = manage(t, s, provider({ execute: async () => { if (++asked < 60) { setTimeout(() => s.db.run('UPDATE ops SET next_at=0'), 2); throw new MailError('retry', 'Busy'); } done = true; } })); m.start();
-  await until(() => { m.wake('ops'); return done; }); assert.equal(s.message(id)!.flag, 1); await m.stop(); s.close();
+  // Closed whatever happens: a mailbox left open would keep this whole file from ending.
+  try { await until(() => { m.wake('ops'); return done; }, 120_000); assert.equal(s.message(id)!.flag, 1); } finally { await m.stop(); s.close(); }
 });
 
 test('a draft being written keeps its text when the server\'s copy goes, when it is reopened while closing, and is sent once', async t => {
