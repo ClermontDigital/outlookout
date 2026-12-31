@@ -100,7 +100,8 @@ export function* repeats(rule: Rule, start: number, from = start): Generator<num
   let left = (rule.count ?? Infinity) - 1; const giveUp = rule.freq === 'YEARLY' ? 400 : 3000;
   yield start;
   // Without a count there is no need to step through the years before the part being looked at.
-  for (let k = rule.count ? 0 : Math.max(0, Math.floor((from / DAY - first) / length) - 1), empty = 0; k <= last && empty < giveUp && left > 0; k++) {
+  // With a count every one before has to be counted. Nobody's series is older than a century and a half of days, so one that claims to be is cut off there.
+  for (let k = rule.count ? 0 : Math.max(0, Math.floor((from / DAY - first) / length) - 1), empty = 0, steps = 0; k <= last && empty < giveUp && left > 0 && steps < 60_000; k++, steps++) {
     let days = period(k);
     if (rule.bySetPos) days = [...new Set(rule.bySetPos.map(p => days[p > 0 ? p - 1 : days.length + p]).filter(d => d !== undefined))].sort((a, b) => a - b);
     empty = days.length ? 0 : empty + 1;

@@ -62,6 +62,6 @@ export function imapProblem(error: unknown, host: string, port: number): MailErr
   // Gmail also says OVERQUOTA when someone has done a lot in a short time.
   if (!/bandwidth/i.test(said) && (code === 'OVERQUOTA' || /quota|mailbox (is )?full|storage limit/i.test(said))) return new MailError('rejected', 'The mailbox on the server is full. Delete some mail or ask for more space.');
   if (/^(NOPERM|ACL)$/.test(code) || /permission denied|not permitted|access denied/i.test(said)) return new MailError('rejected', 'The server doesn\'t allow that change in this folder.');
-  if (passing) return new MailError('retry', `${host} is busy${said ? `: "${said}"` : ''}.`);
+  if (passing) return Object.assign(new MailError('retry', `${host} is busy${said ? `: "${said}"` : ''}.`), { fault: !(/^(INUSE|THROTTLED)$/.test(code) || /too many|bandwidth|rate limit|throttl|\bbusy\b/i.test(said)) });
   return new MailError('rejected', `The server refused${said ? `: "${said}"` : ' the change'}.`);
 }

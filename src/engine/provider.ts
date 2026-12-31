@@ -10,6 +10,7 @@ export type ErrorKind = 'offline' | 'retry' | 'auth' | 'gone' | 'rejected' | 'cl
 export class MailError extends Error {
   kind: ErrorKind; retryAfter?: number;
   /** Something else has to finish first, however long that takes. Not a failed attempt. */ queued?: boolean;
+  /** The server failed on this one request, rather than asking everybody for patience. */ fault?: boolean;
   /** message is shown to people, so write it in plain language. */
   constructor(kind: ErrorKind, message: string, retryAfter?: number) { super(message); this.kind = kind; this.retryAfter = retryAfter; }
 }

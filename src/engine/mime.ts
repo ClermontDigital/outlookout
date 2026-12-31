@@ -17,6 +17,7 @@ export interface Parsed {
 const list = (a?: AddressObject | AddressObject[]): Address[] => (Array.isArray(a) ? a : a ? [a] : []).flatMap(x => x.value).flatMap(v => v.group ?? [v]).map(v => ({ name: unturned(v.name ?? '').trim(), address: unturned(v.address ?? '') })).filter(v => v.address || v.name);
 const cache = new Map<string, Parsed>();
 let cached = 0;
+const sizes = new Map<string, number>();
 
 export async function parseMail(raw: Buffer, key?: string): Promise<Parsed> {
   const hit = key && cache.get(key);
@@ -37,9 +38,9 @@ export async function parseMail(raw: Buffer, key?: string): Promise<Parsed> {
     importance: /high|\b[12]\b/i.test(prio) ? 2 : /low|\b[45]\b/i.test(prio) ? 0 : 1, header: head,
   };
   if (key && raw.length < 40e6) {
-    cache.set(key, p); cached += raw.length;
-    for (const k of cache.keys()) { if (cache.size <= 12 && cached < 120e6) break; if (k === key) break; cached -= raw.length; cache.delete(k); }
-    if (cache.size === 1) cached = raw.length;
+    cached += raw.length - (sizes.get(key) ?? 0); cache.delete(key); cache.set(key, p); sizes.set(key, raw.length);
+    // The oldest make way, each taking its own size with it.
+    for (const k of cache.keys()) { if (cache.size <= 12 && cached < 120e6 || k === key) break; cached -= sizes.get(k) ?? 0; sizes.delete(k); cache.delete(k); }
   }
   return p;
 }

@@ -311,7 +311,9 @@ export class GraphPim {
     if (!id && rid) id = (await this.http.get(`/me/messages/${enc(rid)}?$expand=microsoft.graph.eventMessage/event($select=id)&$select=id`).catch(e => { if (e instanceof MailError && ['rejected', 'gone'].includes(e.kind)) return null; throw e; }))?.event?.id;
     if (!id) throw new GraphError('gone', 'That meeting is no longer in your calendar.');
     const how = { accepted: 'accept', tentative: 'tentativelyAccept', declined: 'decline' }[p.response as 'accepted'];
-    await this.http.post(`/me/events/${enc(id)}/${how}`, { sendResponse: true });
+    // An answer goes out as mail, so it is given once. If the connection dropped the last time, the meeting itself says whether it arrived.
+    const is = (await this.http.get(`/me/events/${enc(id)}?$select=responseStatus`).catch(() => null))?.responseStatus;
+    if (!(ANSWERS[is?.response] === p.response && Date.parse(is?.time) >= op.created - 120_000)) await this.http.post(`/me/events/${enc(id)}/${how}`, { sendResponse: true }, { once: true });
     try { this.pim.putEvents(this.id, [toEvent(await this.http.get(`/me/events/${enc(id)}`, { prefer: EVENT }))], op.id); } catch (e) { if (!missing(e)) throw e; this.pim.drop('event', this.id, [id], op.id); }
   }
   /** Look for something we may already have made in an interrupted try, by the mark we put on it. */
