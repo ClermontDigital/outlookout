@@ -166,6 +166,20 @@ test('with index and backups gone, folders keep their place, name and favourites
   assert.equal(new Rules(s).list()[0]!.enabled, true); s.close();
 });
 
+test('a repair of the index that is cut short, or can\'t read the copy of the accounts just then, still brings every account back', { skip: !canLock }, async t => {
+  quiet(t); const dir = temp(t); let s = new MailStore(dir); const a = account(s, 'graph'); s.setSettings({ theme: 'clermont-digital' }); s.close();
+  const names = () => s.db.all<{ kind: string; secret: string | null }>('SELECT kind, secret FROM accounts ORDER BY kind').map(x => `${x.kind} ${x.secret ?? ''}`.trim()), copy = path.join(dir, readdirSync(dir).find(f => /^profile\./.test(f))!), was = readFileSync(copy);
+  for (const f of [...INDEXES, 'search.db']) rmSync(path.join(dir, f), { force: true });
+  // The engine ends right after the new index took its place.
+  const proto = MailStore.prototype as unknown as { restoreProfile(): void }, real = proto.restoreProfile; proto.restoreProfile = () => { throw Object.assign(new Error('the power went'), { code: 'EIO', syscall: 'read' }); };
+  try { assert.throws(() => new MailStore(dir)); } finally { proto.restoreProfile = real; }
+  // And the next time the copy can't be read: nothing is started without it, and it is not written over.
+  chmodSync(copy, 0); try { assert.throws(() => new MailStore(dir), /EACCES/); } finally { chmodSync(copy, 0o600); }
+  assert.deepEqual(readFileSync(copy), was);
+  s = new MailStore(dir); assert.deepEqual(names(), ['graph {}', 'local']); assert.equal(s.accounts().find(x => x.kind === 'graph')!.id, a.id); assert.equal(s.settings().theme, 'clermont-digital'); s.close();
+  s = new MailStore(dir); assert.deepEqual(names(), ['graph {}', 'local']); s.close();
+});
+
 test('groups of people are still there with index and backups gone', async t => {
   const dir = temp(t); let s = new MailStore(dir); s.setGroups([{ id: 5, name: 'Crew', members: [{ name: 'Ana', address: 'ana@example.com' }] }]); s.saveBodies([{ id: s.insert(s.localId(), s.role(s.localId(), 'inbox').id, { ...mail(1), remoteId: null }), raw: raw(1) }]); s.close();
   for (const f of [...INDEXES, 'search.db']) rmSync(path.join(dir, f));

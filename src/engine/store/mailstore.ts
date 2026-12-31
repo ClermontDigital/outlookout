@@ -123,7 +123,7 @@ export class MailStore {
       this.content.highest = Math.max(0, ...this.shards());
       this.content.onNew = n => { if (!this.known().has(n)) this.setKnown([...this.known(), n]); };
       if (this.kv('mail-files') === null) this.setKnown(this.vault.restored ? [] : this.shards()); // one that nothing refers to is gone through first
-      if (this.vault.replaced) this.restoreProfile();
+      if (this.kv('profile-back')) this.restoreProfile();
       this.ensureLocal();
       this.carryOver();
       this.diary = new Diary(this.db, this.vault.cabinet);
@@ -170,9 +170,12 @@ export class MailStore {
   }
   private profileWaiting = false;
   private removedAccounts(): string[] { return JSON.parse(this.kv('removed-accounts') ?? '[]'); }
+  /** After the index was replaced, before anything is added to it or the copy is written again. A copy that can't be read just now is waited for: starting without it would overwrite it. */
   private restoreProfile() {
+    let text: string | null;
+    try { text = this.vault.cabinet.read('profile'); } catch (e) { if (isDamage(e) || isStorage(e) || (e as { code?: string }).code) throw e; text = null; this.vault.note('problem', `Account settings could not be read back (${(e as Error).message}).`); this.vault.cabinet.setAside('profile'); }
+    if (text === null) { this.setKv('profile-back', null); return; }
     try {
-      const text = this.vault.cabinet.read('profile'); if (text === null) return;
       const p = JSON.parse(text) as { accounts: Row[]; folders?: Row[]; rules: Row[]; kv: Row[] };
       // Mail kept only here is complete by definition; a server's folders are gone through again.
       const locals = new Set(p.accounts.filter(x => x.kind === 'local').map(x => x.id)), a = (f: Row) => Number(locals.has(f.account_id)), target = (r: Row): number | null => (JSON.parse(r.actions) as { moveTo?: number }).moveTo ?? null;
@@ -185,13 +188,13 @@ export class MailStore {
         for (const f of p.folders ?? []) this.db.run('INSERT OR IGNORE INTO folders(id,account_id,name,role,remote_id,position,favorite,complete) SELECT ?,id,?,?,?,?,?,? FROM accounts WHERE id=?', f.id, f.name, f.role, f.remote_id, f.position, f.favorite, a(f), f.account_id);
         for (const f of p.folders ?? []) this.db.run('UPDATE folders SET name=?, favorite=?, parent_id=(SELECT id FROM folders WHERE id=?) WHERE id=? AND account_id=?', f.name, f.favorite, f.parent_id, f.id, f.account_id);
         if (!this.db.get('SELECT 1 FROM rules')) for (const r of p.rules) this.db.run('INSERT INTO rules(id,name,enabled,position,stop,conditions,actions) VALUES(?,?,?,?,?,?,?)', r.id, r.name, this.db.get('SELECT 1 WHERE ? IS NULL OR ? IN (SELECT id FROM folders)', target(r), target(r)) ? r.enabled : 0, r.position, r.stop, r.conditions, r.actions);
+        this.setKv('profile-back', null);
       });
-    } catch (e) { this.vault.note('problem', `Account settings could not be read back (${(e as Error).message}).`); }
+    } catch (e) { if (isDamage(e) || isStorage(e)) throw e; this.vault.note('problem', `Account settings could not be read back (${(e as Error).message}).`); this.vault.cabinet.setAside('profile'); this.setKv('profile-back', null); }
   }
 
   /** Once for every time the index was replaced, however often it takes to get there. */
   private restoreDiary() {
-    if (this.vault.replaced) this.setKv('calendar-back', null);
     if (!this.vault.restored || this.kv('calendar-back')) return;
     try { this.diary.restore(); }
     catch (e) {
