@@ -333,6 +333,7 @@ export interface KeyStatus {
   state: 'on' | 'going' | 'next' | 'off';
   /** Why it isn't encrypted. */ why?: string; /** Files that anyone can still read. */ left: number;
   /** When the recovery key was last saved somewhere else. */ kept: string | null; /** Messages that are only on this computer. */ alone: number;
+  /** The key that was saved earlier is no longer the one in use. */ changed?: boolean;
 }
 
 export type OutlookoutEvent =

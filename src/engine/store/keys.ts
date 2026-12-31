@@ -112,7 +112,7 @@ export interface Safe {
   /** On Windows, what it takes to open that safe if the app's note of it is lost. */
   spare?(): Promise<string | null>; decryptWith?(s: string, spare: string): Promise<string>;
 }
-interface Note { version: 1; made: string; /** The key, as only this computer and this person can open it. */ locked: string; check: string; spare?: string; /** It was opened again after the app had been closed. */ proved?: boolean; /** When the person last kept the recovery key. */ kept?: string }
+interface Note { version: 1; made: string; /** The key, as only this computer and this person can open it. */ locked: string; check: string; spare?: string; /** It was opened again after the app had been closed. */ proved?: boolean; /** It took the place of a key the person had saved, which opens nothing any more. */ replaced?: boolean; /** When the person last kept the recovery key. */ kept?: string }
 /** The mail is encrypted, and the key can't be had. Nothing may be touched until it can. */
 export class Locked extends Error {}
 
@@ -153,14 +153,14 @@ export class KeyRing {
       if (foreign(this.dir, key)) { trouble = new Error('The key that is kept here belongs to other mail.'); continue; }
       const note = { ...n, proved: n.proved || fresh || undefined }; if (note.proved !== n.proved) this.save(note); this.note = note; this.key = key;
       // The app has another safe now than when this was locked, so it is locked again with that one.
-      if (spare) await this.keep(key, { made: n.made, kept: n.kept, proved: note.proved }).catch(e => { console.error('the key could not be locked again', (e as Error).message); this.save(note); });
+      if (spare) await this.keep(key, { made: n.made, kept: n.kept, proved: note.proved, replaced: n.replaced }).catch(e => { console.error('the key could not be locked again', (e as Error).message); this.save(note); });
       else await this.refresh().catch(() => {}); // it may not have been written down yet when the key was made
       return { key, use: needed || !earlier || !!note.proved };
     }
     // A key that has been in use counts for more than an older index that was put here since.
     if (needed || notes.some(n => n.proved || n.kept || papers(this.dir).length) && sealed(this.dir, null).length) throw new Locked(notes.length ? (trouble as Error)?.message ?? '' : 'The file with the key is gone.');
     // Nothing depends on a key yet, so one that can't be opened is no loss. It is put away all the same if there is the least doubt about that.
-    try { if (notes.some(n => n.proved || n.kept) || list(this.dir, '', /\.sealed$/).length) for (const n of notes) writeAtomic(path.join(this.dir, `key-${n.check.slice(0, 8)}.json`), JSON.stringify(n, null, 1)); const key = new Key(); await this.keep(key); this.key = key; return { key, use: !earlier }; } catch (e) { this.why = (e as Error).message; return { key: null, use: false }; }
+    try { if (notes.some(n => n.proved || n.kept) || list(this.dir, '', /\.sealed$/).length) for (const n of notes) writeAtomic(path.join(this.dir, `key-${n.check.slice(0, 8)}.json`), JSON.stringify(n, null, 1)); const key = new Key(); await this.keep(key, notes.some(n => n.kept) ? { replaced: true } : {}); this.key = key; return { key, use: !earlier }; } catch (e) { this.why = (e as Error).message; return { key: null, use: false }; }
   }
   /** spare: it took what was kept for when the app's note of the safe is lost. */
   private async unlock(n: Note): Promise<{ key: Key; spare: boolean }> {
@@ -195,6 +195,7 @@ export class KeyRing {
     this.note = null; this.key = null; return to;
   }
   get kept() { return this.note?.kept ?? null; }
+  get replaced() { return !!this.note?.replaced && !this.note.kept; }
   /** The person has the recovery key somewhere else now. */
-  wasKept() { if (this.note) this.save({ ...this.note, kept: new Date().toISOString() }); }
+  wasKept() { if (this.note) this.save({ ...this.note, replaced: undefined, kept: new Date().toISOString() }); }
 }

@@ -52,6 +52,15 @@ test('a recovery key can be typed any way, and a typing mistake is noticed', () 
   assert.equal(missed, 0); assert.throws(() => Key.read(plain.slice(2, 4) + plain.slice(0, 2) + plain.slice(4)), /typing mistake/);
 });
 
+test('a saved recovery key that this computer had to replace before any mail depended on it is said to have changed, until the new one is saved', async t => {
+  const dir = temp(t), safeOf = (id: string) => ({ encrypt: async (x: string) => `${id}:${Buffer.from(x).toString('base64')}`, decrypt: async (x: string) => { if (!x.startsWith(`${id}:`)) throw new Error('Locked by another computer.'); return Buffer.from(x.slice(id.length + 1), 'base64').toString(); } });
+  let s = new MailStore(dir); s.upsert(s.role(s.localId(), 'inbox').id, [mail(1)]); s.close();
+  let ring = new KeyRing(dir, safeOf('A')); await ring.open(true); const first = ring.key!.toString(); ring.wasKept(); assert.equal(ring.replaced, false);
+  ring = new KeyRing(dir, safeOf('B')); await ring.open(true); assert.notEqual(ring.key!.toString(), first); assert.equal(ring.replaced, true);
+  ring = new KeyRing(dir, safeOf('B')); await ring.open(true); assert.equal(ring.replaced, true); ring.wasKept(); assert.equal(ring.replaced, false);
+  ring = new KeyRing(dir, safeOf('B')); await ring.open(true); assert.equal(ring.replaced, false);
+});
+
 test('every file has a key of its own, and a small file is only accepted whole and under its own name', () => {
   const locks = ['index', 'search', 'content/1', 'content/2'].map(f => key.lock(f)); assert.equal(new Set(locks.flatMap(l => [l.key, l.mark])).size, 8); assert.notEqual(new Key().lock('index').key, key.lock('index').key);
   const sealed = key.seal('profile', Buffer.from('Marmalade')); assert.equal(key.open('profile', sealed).toString(), 'Marmalade'); assert.ok(!sealed.includes('Marmalade'));

@@ -182,7 +182,7 @@ export function createEngine(o: EngineOptions) {
     const { key, later } = store.vault, { ring } = o, left = key ? unprotected() : 0;
     // Sample mailboxes are kept like mail that no server has.
     const local = o.demo ? [] : store.accounts().filter(a => a.kind === 'local' && !isShared(a)).map(a => a.id), alone = store.folders().filter(f => local.includes(f.accountId)).reduce((n, f) => n + f.total, 0);
-    return { state: key ? left ? 'going' : 'on' : ring?.key ? 'next' : 'off', why: (key ? null : later ?? ring?.why) ?? undefined, left, kept: ring?.kept ?? null, alone };
+    return { state: key ? left ? 'going' : 'on' : ring?.key ? 'next' : 'off', why: (key ? null : later ?? ring?.why) ?? undefined, left, kept: ring?.kept ?? null, alone, changed: ring?.replaced || undefined };
   }
   function begin() {
     if (o.key) every(10 * 60_000, protect, 15_000);
