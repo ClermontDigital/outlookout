@@ -72,10 +72,11 @@ export class Grouping {
       }
       if (s === 'ready') return s;
       const { to } = s; let { at } = s;
-      while (at < to && performance.now() < end) {
+      // At least one each time: on a slow computer the time may be up before the first, and then it would never end.
+      do {
         const next = this.db.get<{ id: number }>('SELECT id FROM messages WHERE id>? AND id<=? ORDER BY id LIMIT 1', at, to);
         if (next) place(next.id); at = next?.id ?? to;
-      }
+      } while (at < to && performance.now() < end);
       return this.become(at < to ? { at, to } : 'ready');
     });
     return wanted ? !this.ready : this.state !== null;
