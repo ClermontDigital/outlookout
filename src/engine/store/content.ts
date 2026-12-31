@@ -94,6 +94,8 @@ export class ContentStore {
   list(): number[] { return readdirSync(this.dir).filter(f => /^\d+\.db$/.test(f)).map(f => parseInt(f)).sort((a, b) => a - b); }
   has(n: number) { return existsSync(this.file(n)); }
   /** Set aside here after a repair, so what isn't elsewhere by now really could not be saved. */
+  /** Every number that a file here has or had, those set aside included. */
+  used(): number[] { return [...this.list(), ...(existsSync(this.quarantine) ? readdirSync(this.quarantine).map(f => Number(/^content-(\d+)-/.exec(f)?.[1] ?? 0)) : [])]; }
   retired(n: number) { return existsSync(this.quarantine) && readdirSync(this.quarantine).some(f => f.startsWith(`content-${n}-`)); }
   sizes() { return this.list().map(n => ({ n, bytes: statSync(this.file(n)).size, ok: !this.bad.has(n) })); }
 

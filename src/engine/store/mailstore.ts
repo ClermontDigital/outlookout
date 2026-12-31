@@ -120,7 +120,7 @@ export class MailStore {
       this.search = new SearchIndex(this.db, path.join(dir, 'search.db'), key?.lock('search'));
       this.careful = new Careful(dir, JSON.parse(this.kv('unreadable') ?? '{}'), s => this.setKv('unreadable', JSON.stringify(s)), Boolean(opts.hung));
       this.content.onDamage = n => void this.repairContent(n);
-      this.content.highest = Math.max(0, ...this.shards());
+      this.content.highest = Math.max(0, ...this.shards(), ...this.known(), ...this.content.used()); // a file of which nothing could be saved has left no message behind, and its number is still taken
       this.content.onNew = n => { if (!this.known().has(n)) this.setKnown([...this.known(), n]); };
       if (this.kv('mail-files') === null) this.setKnown(this.vault.restored ? [] : this.shards()); // one that nothing refers to is gone through first
       if (this.kv('profile-back')) this.restoreProfile();
@@ -245,11 +245,15 @@ export class MailStore {
     for (;;) {
       const rows = this.db.all<Row>('SELECT id, content_hash h, content_shard s FROM messages WHERE account_id=? LIMIT 1000', id);
       if (!rows.length) break;
+      const files = chunk(rows.map(r => r.id as number)).flatMap(c => this.db.all<Row>(`SELECT content_hash h, content_shard s FROM draft_files WHERE message_id IN (${marks(c.length)})`, ...c)); // what was attached to its drafts
       this.db.tx(() => { for (const r of rows) this.db.run('DELETE FROM messages WHERE id=?', r.id); });
-      this.dropContent(rows.filter(r => r.h).map(r => ({ hash: r.h, shard: r.s })));
+      this.dropContent([...rows.filter(r => r.h), ...files].map(r => ({ hash: r.h, shard: r.s })));
       await tick();
     }
+    // What the server had taken away is kept for a while in case it comes back. With the account gone it can't, so it goes now.
+    const kept = this.db.all<Row>('SELECT content_hash h, content_shard s FROM departed WHERE account_id=? AND content_hash IS NOT NULL', id).map(r => ({ hash: r.h as string, shard: r.s as number }));
     this.db.tx(() => { this.db.run('DELETE FROM accounts WHERE id=?', id); this.db.run('DELETE FROM departed WHERE account_id=?', id); this.db.run('DELETE FROM kv WHERE key LIKE ? OR key LIKE ? OR key=?', `graph:${id}:%`, `sort:${id}:%`, `flat-trash:${id}`); this.db.run("DELETE FROM kv WHERE key LIKE 'refused:%' AND CAST(substr(key,9) AS INTEGER) NOT IN (SELECT id FROM messages)"); this.setKv('forget', '1'); });
+    this.dropContent(kept);
     if (email) this.vault.forget(email);
     this.saveProfile();
     this.onChange({ calendar: true, contacts: true, tasks: true });

@@ -7,6 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { Composer } from '../../src/engine/compose.ts';
 import { createEngine } from '../../src/engine/engine.ts';
+import { saveBatch } from '../../src/engine/importers/save.ts';
 import { Manager } from '../../src/engine/manager.ts';
 import { isDamage } from '../../src/engine/store/db.ts';
 import { Pim } from '../../src/engine/store/pim.ts';
@@ -302,6 +303,29 @@ test('a mail file that comes back damaged is gone through as well', async t => {
 test('a new mail file never takes the number of one that is away', t => {
   const dir = temp(t); let { s, folder } = spread(dir, 60); const last = s.content.list().at(-1)!; s.close(); const file = path.join(dir, `content/${String(last).padStart(4, '0')}.db`); renameSync(file, file + '.away');
   s = new MailStore(dir, { shardLimit: 1 }); const id = s.insert(s.localId(), folder, { ...mail(800), remoteId: null }); s.saveBodies([{ id, raw: raw(800) }]); assert.equal(s.message(id)!.content!.shard, last + 1); s.close();
+});
+
+test('nor the number of one that was set aside with nothing saved from it', async t => {
+  const dir = temp(t); let s = new MailStore(dir); keep(s, 10); s.close(); const file = path.join(dir, 'content/0001.db'); writeFileSync(file, Buffer.alloc(statSync(file).size, 7)); rmSync(file + '-wal', { force: true });
+  const quiet = console.error; console.error = () => {}; t.after(() => { console.error = quiet; });
+  s = new MailStore(dir); try { s.raw(1); } catch { /* that is the damage */ } await s.repairContent(1); assert.deepEqual(s.content.list(), []); s.close();
+  s = new MailStore(dir); const id = s.insert(s.localId(), s.role(s.localId(), 'inbox').id, { ...mail(800), remoteId: null }); s.saveBodies([{ id, raw: raw(800) }]); assert.equal(s.message(id)!.content!.shard, 2); s.close();
+});
+
+test('a removed account takes along at once what was attached to its drafts and what its server had taken away', async t => {
+  const dir = temp(t), s = new MailStore(dir), a = account(s);
+  const ids = s.upsert(a.inbox, [mail(1), mail(2)]); s.saveBodies(ids.map((id, i) => ({ id, raw: raw(i, 5) })));
+  const draft = s.insert(a.id, a.drafts, { ...mail(3), remoteId: null, isDraft: true }), [file] = s.content.put([{ raw: Buffer.from('attached'), origin: { account: a.id, folder: 'Drafts', role: 'drafts', remoteId: null, received: 1, isRead: true, flag: 0, kind: 'file' } }]);
+  s.db.run('INSERT INTO draft_files(message_id,name,mime,size,content_hash,content_shard) VALUES(?,?,?,?,?,?)', draft, 'a.txt', 'text/plain', 8, file!.hash, file!.shard);
+  s.removeRemote(a.inbox, ['r1']); await s.removeAccount(a.id);
+  let left = 0; for await (const page of s.content.walk(1)) left += page.length; s.close(); assert.equal(left, 0);
+});
+
+test('a message imported into two folders is in both again after the index is lost', async t => {
+  const dir = temp(t); let s = new MailStore(dir); const me = s.localId(), one = s.createFolder(me, null, 'One').id, two = s.createFolder(me, null, 'Two').id, all = [1, 2, 3].map(n => raw(n, 5));
+  for (const folderId of [one, two]) saveBatch(s, me, all.map((r, n) => ({ folderId, raw: r, meta: { ...mail(n), remoteId: undefined } as never })));
+  s.close(); loseIndex(dir); s = new MailStore(dir); await s.reconcile(summarize);
+  assert.deepEqual(s.db.all<{ name: string; n: number }>("SELECT f.name, COUNT(*) n FROM messages m JOIN folders f ON f.id=m.folder_id WHERE f.name IN ('One','Two') GROUP BY f.name ORDER BY 1"), [{ name: 'One', n: 3 }, { name: 'Two', n: 3 }]); s.close();
 });
 
 test('one wrong byte in a mail file\'s lookup table hides nothing, and a check finds it', async t => {
