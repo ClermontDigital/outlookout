@@ -36,7 +36,8 @@ const RUNNING = 'installer.pid', OPEN = 'open';
 export const LISTED = 'Software\\76ef0737-bf5e-53ab-b706-da9431464b17';
 /** Only whether it's there: what it says isn't in letters that can be read here, if there's an é in it. */
 /** Windows' own tools by their full path. A bare name would also be looked for in the folder Outlookout was started from. */
-const own = (tool: string) => path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', tool);
+// Windows' own, by their full path: never a program of the same name that happens to be found first. (Anywhere else only the tests come here.)
+const own = (tool: string) => process.platform === 'win32' ? path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', tool) : path.basename(tool, '.exe');
 const listed = (...what: string[]) => run(own('reg.exe'), ['query', ...what], undefined, 10_000).then(() => true, () => false);
 
 function windows(exe: string, dir: string): Installer {
